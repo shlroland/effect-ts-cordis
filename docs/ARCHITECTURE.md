@@ -122,16 +122,41 @@ flowchart LR
 
 ## L2 原生 API 形态（Phase 1 对外）
 
+### 服务组合：Layer 与挂载双轨
+
+对外两种写法，**对内同一个 realm Registry**（不是两套实例库）：
+
+| 形式              | 谁用                 | 写法直觉                                          | 底层                                               |
+| ----------------- | -------------------- | ------------------------------------------------- | -------------------------------------------------- |
+| **挂载（mount）** | Cordis 语义 / 兼容层 | `provide("database", impl)` → 以后 `ctx.database` | 写入 Registry，触发 Instance epoch                 |
+| **Layer**         | 原生 Effect 插件     | `Layer.succeed(Database, impl)` / `Layer.effect`  | 构建/释放时同样 register/unregister；可用 Tag 直取 |
+
+要点：
+
+- Cordis 的「挂在 ctx 上」本质是 Proxy + reflect store；本引擎用 Registry +（Phase 2）Proxy 复现，而非真往对象上写死字段。
+- **Layer ≠ 自动热重载**。Layer 偏装配图；动态上下线由 Instance/`Scope` 包住 Layer 的 acquire/release，release 时注销并走 L-Unload。
+- Layer **不得绕过 Registry**：若只进 Effect `Context`、不进 Registry，mount 侧的 `inject` 看不到它，双模断裂。
+
+### 静态 `R` 与动态 `inject`：Tag 桥接
+
+|              | Effect `Effect<A, E, R>` | Cordis `inject`            |
+| ------------ | ------------------------ | -------------------------- |
+| 何时知道依赖 | 编译期                   | 运行期                     |
+| 何时满足     | Layer 一次装配齐         | 服务出现才加载、消失就卸载 |
+| 运行时痕迹   | 类型擦除，`R` 不在值里   | `inject` 是真值            |
+
+不能单靠 `R` 反推运行时等待列表，也不能单靠字符串 `inject` 做编译期查漏。用 **`Context` Tag（既是类型又是值）** 当共同词汇，并在插件边界提供抹平 API：
+
 ```ts
-// 概念 API，非最终签名
+// 概念 API：inject 用 Tag 值；run 的 R 由同一批 Tag 构成
 const BotPlugin = plugin({
   name: "bot",
-  inject: ["database"],
-  run: (ctx) =>
-    Effect.gen(function*() {
-      const db = yield* ctx.service("database")
-      yield* ctx.events.on("message", handler)
-    })
+  inject: [Database, Logger], // 运行时：Instance 等 Registry 里这些 Tag
+  run: Effect.gen(function*() {
+    const db = yield* Database // 编译期：R 含 Database | Logger
+    const log = yield* Logger
+    yield* events.on("message", handler)
+  })
 })
 
 const Main = Layer.empty.pipe(
@@ -140,8 +165,22 @@ const Main = Layer.empty.pipe(
 )
 ```
 
-- 无 Proxy；服务解析是显式 `ctx.service` / Effect Service Tag（首版先字符串名对齐 Cordis）。
-- 异步边界留在 Effect；不在内核调用 `Runtime.runPromise`。
+边界 API 职责：
+
+1. **声明**：`inject: Tag[]` —— Supervisor 用这份列表算 epoch / 等待图。
+2. **约束**：`run` 的 `R` ⊆ `inject` 提供的服务（可用类型把 `run` 推成 `Effect<A, E, ServicesOf<typeof inject>>`，避免重复手写）。
+3. **物化**：Instance 进入 Loading 时，从 committed view 取出实例，`Effect.provideService` 进局部 Context，再执行 `run`。
+
+与纯 Layer 组合的差别：
+
+- **Layer**：图先满足再跑 —— 适合稳定内核服务。
+- **plugin + inject**：`R` 只在**本次 Instance Active 期间**被局部满足 —— 适合可上下线的插件。
+
+字符串 `inject: ["database"]` 留给兼容层；原生路径优先 Tag。不必从 `R` 做宏反推 inject（运行时无 `R`）。
+
+其它约定：
+
+- 无 Proxy；异步边界留在 Effect；不在内核调用 `Runtime.runPromise`。
 - 原生插件与未来兼容插件共享同一 L1。
 
 ---
@@ -219,15 +258,17 @@ flowchart LR
 
 ## 相对早期草案的修正
 
-| 旧表述                       | 修正                                               |
-| ---------------------------- | -------------------------------------------------- |
-| InterceptChain = 方法 AOP    | 配置合并链                                         |
-| 全局 IsolateTable Ref        | per-context 不可变 isolate 快照                    |
-| ScopeTree ≈ forks            | Instance 状态机 + 父子 effect 级联；Scope 仅管资源 |
-| 领域模型叫 Fiber             | 改称 **Instance**，避免与 Effect Fiber 混淆        |
-| SubscriptionRef 直接热换 get | 只驱动 epoch；Active 期读 committed view           |
-| 先 Proxy 再内核              | 先 L1/L2，后 L3                                    |
-| 过早拆 schemastery 包        | 单包；schema 适配并入 S6 前后按需                  |
+| 旧表述                        | 修正                                                        |
+| ----------------------------- | ----------------------------------------------------------- |
+| InterceptChain = 方法 AOP     | 配置合并链                                                  |
+| 全局 IsolateTable Ref         | per-context 不可变 isolate 快照                             |
+| ScopeTree ≈ forks             | Instance 状态机 + 父子 effect 级联；Scope 仅管资源          |
+| 领域模型叫 Fiber              | 改称 **Instance**，避免与 Effect Fiber 混淆                 |
+| SubscriptionRef 直接热换 get  | 只驱动 epoch；Active 期读 committed view                    |
+| 先 Proxy 再内核               | 先 L1/L2，后 L3                                             |
+| 过早拆 schemastery 包         | 单包；schema 适配并入 S6 前后按需                           |
+| 服务只能挂 ctx / 或只能 Layer | **Layer + mount 双轨**，汇合同一 Registry                   |
+| 指望从 `R` 反推运行时 inject  | Tag 同时服务静态 `R` 与动态 `inject`；边界 API 物化 Context |
 
 ---
 
