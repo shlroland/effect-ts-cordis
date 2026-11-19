@@ -2,6 +2,8 @@
 
 Effect **v4** library scaffolded by `create-effect-t-stack --template library`.
 
+Architecture baseline (Effect-first engine, Cordis facade later): [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Learning more about Effect
 
 Before writing Effect code, read Effect guidance first (skills / MCP / upstream docs). Prefer idioms from Effect source over training-data guesses.
@@ -14,6 +16,7 @@ When the `skills` addon is present, start with `.agents/skills/effect-ts/SKILL.m
 - PascalCase modules; `Context.Service`, `Schema.TaggedError`, `Effect.fn`
 - `.ts` extensions in relative imports
 - Format / lint via **effect-style** (`dprint` + `oxlint` + `packages/effect-oxc`) when that addon is enabled
+- **Instance** = Cordis `Fiber` analogue (plugin lifecycle). **Fiber** = Effect concurrency only. Never name domain types `Fiber`.
 
 ## Scripts
 
