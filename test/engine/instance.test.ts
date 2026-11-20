@@ -1,30 +1,109 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Ref, Scope } from "effect"
-import { createInstance, dispose } from "../../src/engine/instance.ts"
+import { Effect, Scope } from "effect"
+import { createInstance, dispose, IllegalInstanceTransition } from "../../src/engine/instance.ts"
+
+const run = <A, E>(effect: Effect.Effect<A, E>): A => Effect.runSync(effect)
 
 describe("Instance", () => {
-  test("dispose runs scope finalizers", () => {
+  test("create starts Pending and status Effect re-reads the snapshot", () => {
+    run(Effect.gen(function*() {
+      const instance = yield* createInstance({ name: "root" })
+      expect(instance.name).toBe("root")
+      expect(yield* instance.status).toBe("Pending")
+
+      yield* instance.transition("Loading")
+      expect(yield* instance.status).toBe("Loading")
+    }))
+  })
+
+  test("dispose runs scope finalizers and is idempotent", () => {
     const events: Array<string> = []
 
-    Effect.runSync(
-      Effect.gen(function*() {
-        const instance = yield* createInstance({ name: "root" })
-        expect(instance.name).toBe("root")
-        expect(yield* Ref.get(instance.status)).toBe("active")
+    run(Effect.gen(function*() {
+      const instance = yield* createInstance({ name: "root" })
+      expect(yield* instance.status).toBe("Pending")
 
-        yield* Scope.addFinalizer(
-          instance.scope,
-          Effect.sync(() => {
-            events.push("cleanup")
-          })
-        )
-        yield* dispose(instance)
+      yield* Scope.addFinalizer(
+        instance.scope,
+        Effect.sync(() => {
+          events.push("cleanup")
+        })
+      )
+      yield* dispose(instance)
 
-        expect(yield* Ref.get(instance.status)).toBe("disposed")
-        yield* dispose(instance)
-      })
-    )
+      expect(yield* instance.status).toBe("Disposed")
+      yield* dispose(instance)
+    }))
 
     expect(events).toEqual(["cleanup"])
+  })
+
+  test("happy path Pending → Loading → Active", () => {
+    run(Effect.gen(function*() {
+      const instance = yield* createInstance({ name: "bot" })
+      yield* instance.transition("Loading")
+      yield* instance.transition("Active")
+      expect(yield* instance.status).toBe("Active")
+    }))
+  })
+
+  test("Loading → Failed → Loading recovers", () => {
+    run(Effect.gen(function*() {
+      const instance = yield* createInstance({ name: "bot" })
+      yield* instance.transition("Loading")
+      yield* instance.transition("Failed")
+      expect(yield* instance.status).toBe("Failed")
+      yield* instance.transition("Loading")
+      expect(yield* instance.status).toBe("Loading")
+    }))
+  })
+
+  test("Active → Unloading → Pending (deps lost path)", () => {
+    run(Effect.gen(function*() {
+      const instance = yield* createInstance({ name: "bot" })
+      yield* instance.transition("Loading")
+      yield* instance.transition("Active")
+      yield* instance.transition("Unloading")
+      yield* instance.transition("Pending")
+      expect(yield* instance.status).toBe("Pending")
+    }))
+  })
+
+  test("illegal jump Pending → Active fails", () => {
+    run(Effect.gen(function*() {
+      const instance = yield* createInstance({ name: "bot" })
+      const error = yield* Effect.flip(instance.transition("Active"))
+      expect(error).toBeInstanceOf(IllegalInstanceTransition)
+      expect(error._tag).toBe("IllegalInstanceTransition")
+      expect(error.name).toBe("bot")
+      expect(error.from).toBe("Pending")
+      expect(error.to).toBe("Active")
+      expect(yield* instance.status).toBe("Pending")
+    }))
+  })
+
+  test("transition to Disposed is illegal; dispose still works", () => {
+    run(Effect.gen(function*() {
+      const instance = yield* createInstance({ name: "bot" })
+      const error = yield* Effect.flip(instance.transition("Disposed"))
+      expect(error).toBeInstanceOf(IllegalInstanceTransition)
+      expect(error.from).toBe("Pending")
+      expect(error.to).toBe("Disposed")
+
+      yield* dispose(instance)
+      expect(yield* instance.status).toBe("Disposed")
+    }))
+  })
+
+  test("after dispose, further transition fails", () => {
+    run(Effect.gen(function*() {
+      const instance = yield* createInstance({ name: "bot" })
+      yield* dispose(instance)
+      const error = yield* Effect.flip(instance.transition("Loading"))
+      expect(error).toBeInstanceOf(IllegalInstanceTransition)
+      expect(error.from).toBe("Disposed")
+      expect(error.to).toBe("Loading")
+      expect(yield* instance.status).toBe("Disposed")
+    }))
   })
 })
