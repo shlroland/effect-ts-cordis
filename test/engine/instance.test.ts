@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Scope } from "effect"
 import { createInstance, dispose, IllegalInstanceTransition } from "../../src/engine/instance.ts"
-
-const run = <A, E>(effect: Effect.Effect<A, E>): A => Effect.runSync(effect)
+import { run } from "../utils/run.ts"
 
 describe("Instance", () => {
   test("create starts Pending and status Effect re-reads the snapshot", () => {
