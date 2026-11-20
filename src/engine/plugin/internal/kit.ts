@@ -1,4 +1,5 @@
 import { type Context, type Effect, Schema } from "effect"
+import { type Pipeable, Prototype as PipeablePrototype } from "effect/Pipeable"
 
 export const PluginServiceBrand: unique symbol = Symbol.for("effect-ts-cordis/PluginService")
 
@@ -52,3 +53,16 @@ export const describe = (value: unknown): string => {
   }
   return Object.prototype.toString.call(value)
 }
+
+/**
+ * Layer-like graph of plugin nodes.
+ * For a single-node graph, `A`/`E`/`R` match that node.
+ * After merge/provide, they widen to the union of member nodes (like Layer.mergeAll).
+ */
+export interface PluginGraph<out A = unknown, out E = never, out R = never> extends Pipeable {
+  readonly nodes: ReadonlyArray<PluginNode<A, E, R>>
+}
+
+export const makeGraph = <A, E = never, R = never>(
+  nodes: ReadonlyArray<PluginNode<A, E, R>>
+): PluginGraph<A, E, R> => Object.assign(Object.create(PipeablePrototype), { nodes }) as PluginGraph<A, E, R>

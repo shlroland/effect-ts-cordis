@@ -4,6 +4,8 @@ export {
   InvalidPluginProbeYield,
   isGenerator,
   isPluginService,
+  makeGraph,
+  type PluginGraph,
   type PluginNode,
   type PluginService,
   PluginServiceBrand,

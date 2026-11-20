@@ -4,6 +4,8 @@ import {
   InvalidPluginProbeYield,
   isGenerator,
   isPluginService,
+  makeGraph,
+  type PluginGraph,
   type PluginNode,
   type PluginService,
   PluginServiceBrand,
@@ -21,7 +23,7 @@ export const service = <Shape>(key: string): PluginService<Shape> => {
 
 export const gen = <Eff extends Effect.Effect<any, any, any>, AEff>(
   fn: () => Generator<Eff, AEff, never>
-): PluginNode<AEff, Effect.Error<Eff>, Effect.Services<Eff>> => {
+): PluginGraph<AEff, Effect.Error<Eff>, Effect.Services<Eff>> => {
   const seen = new Set<PluginService<any>>()
   const requirements: Array<PluginService<any>> = []
 
@@ -51,11 +53,13 @@ export const gen = <Eff extends Effect.Effect<any, any, any>, AEff>(
     })
   }
 
-  return {
+  const pluginNode: PluginNode<AEff, Effect.Error<Eff>, Effect.Services<Eff>> = {
     requirements,
     provides: [],
     effect: Effect.gen(fn) as Effect.Effect<AEff, Effect.Error<Eff>, Effect.Services<Eff>>
   }
+
+  return makeGraph([pluginNode])
 }
 
 /**
@@ -66,13 +70,14 @@ export const gen = <Eff extends Effect.Effect<any, any, any>, AEff>(
 export const effect = <Shape, Eff extends Effect.Effect<any, any, any>, AEff extends Shape>(
   tag: PluginService<Shape>,
   fn: () => Generator<Eff, AEff, never>
-): PluginNode<AEff, Effect.Error<Eff>, Effect.Services<Eff>> => {
-  const node = gen(fn)
-  return {
+): PluginGraph<AEff, Effect.Error<Eff>, Effect.Services<Eff>> => {
+  const graph = gen(fn)
+  const node = graph.nodes[0]!
+  return makeGraph([{
     requirements: node.requirements.filter((s) => s !== tag),
     provides: [tag],
     effect: node.effect
-  }
+  }])
 }
 
 /** Author-facing API object (Layer-like). */
