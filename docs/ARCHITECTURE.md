@@ -14,10 +14,11 @@
 
 ## 设计原则
 
-1. **语义在内核，语法在门面**：inject 热加载、isolate realm、committed view、L-Unload 等全部在 Effect 引擎内闭环；兼容层只做 API 形状与 Promise 桥接。
-2. **Instance 状态机 ⊃ Scope**：Effect `Scope` 只管 finalizer；Cordis 式热重载由自建 `Instance` 状态机驱动。
-3. **先绿语义，后绿语法**：Phase 1 用 Effect 惯用 API 写插件；Phase 2 再提供 `import { Context } from 'cordis'` 形状。
+1. **Effect 优先，差异入表**（见 [ADR-0001](adr/0001-effect-first-over-cordis-parity.md)）：与 Effect Scope/Layer/结构化并发冲突时偏向 Effect；Cordis 差异记入**已知语义差异表**。表内缺口可由 Phase 2 门面补；表外 spec 失败仍当 L1 bug。Phase 1 **硬约束**仍含 L-Unload 与父子级联；committed view / inertia 可先简化并入表。
+2. **Instance 状态机 ⊃ Scope**：Effect `Scope` 只管 finalizer；热重载由自建 `Instance` 状态机驱动（满血状态集：Pending / Loading / Active / Unloading / Failed / Disposed）。
+3. **先绿原生，后绿门面**：Phase 1 用 Effect 惯用 API 写插件；Phase 2 再提供 `import { Context } from 'cordis'` 形状。
 4. **单包起步**：保持仓库单库结构；内部按目录分层，暂不拆 `schemastery-adapter`。
+5. **语法在门面**：兼容层只做 API 形状与 Promise 桥接，不把隔离表 / Instance 状态 / 事件语义塞进 Proxy。
 
 ---
 
@@ -287,7 +288,7 @@ flowchart LR
 
 **不做**：把隔离表、Instance 状态、事件语义放进 Proxy。
 
-验收：移植 Cordis 官方 spec；失败只修 L3，除非证明 L1 语义本身偏差。
+验收：移植 Cordis 官方 spec；对照**已知语义差异表**——表内允许 L3 兼容补丁，表外失败视为 L1 偏差。
 
 ---
 
@@ -332,11 +333,30 @@ flowchart LR
 | 切片 | 内容                                                                                            |
 | ---- | ----------------------------------------------------------------------------------------------- |
 | S1   | 根上下文、`provide`/`get`、Instance 挂载、Scope finalizer 在 dispose 时必跑                     |
-| S2   | 按 Plugin `requirements` 就绪才 Loading→Active；依赖消失走 Unloading；committed view + L-Unload |
+| S2   | 按 Plugin `requirements` 就绪才 Loading→Active；依赖消失走 Unloading；**硬**：L-Unload + 父子级联；committed view / inertia 可弱（见差异表） |
 | S3   | `isolate` 子树独立/共享服务实现                                                                 |
 | S4   | `intercept` 配置合并链                                                                          |
 | S5   | 事件四模式 + 监听随 Instance 回收                                                               |
 | S6   | Cordis 门面与 spec 移植                                                                         |
+
+### 第一可演示切片（已定）
+
+- **范围**：S1+S2 一起交付；**不含** isolate / intercept / events（单一默认 realm）。
+- **作者面最小集**：`Plugin.service` / `effect|gen` / `provide|merge*` + `Instance.use` + Registry `provide`/`get`。
+- **调试**：能打印 `Instance X waiting for service Y`（可简陋）；epoch 为内部细节，不进稳定调试合约。
+- **生命周期**：依赖缺失 → L-Unload 后落 **Pending**（可恢复）；Loading 失败 → **Failed**（可再进 Loading）；满血状态集保留。
+- **入口**：第一刀以 `Effect.gen` + 显式根 Instance/Registry 为准（内核不 `runPromise`）；`App.launch` 类糖可后补。
+- **双模 Registry**：Plugin 图 `provides` 与裸 `Registry.provide`（mount）都写入同一 Registry，并能触发依赖方刷新。
+- **错误**：生命周期失败用 `Schema.TaggedError`（或同等 typed error），与业务 `E` 区分。
+- **差异表**：[docs/SEMANTIC-DIVERGENCES.md](SEMANTIC-DIVERGENCES.md)。
+
+#### S1+S2 验收场景（测试钉死）
+
+1. provide Database → Bot `requirements` 满足 → Bot Active，且能使用 DB  
+2. 撤掉 Database → Bot 先 Unloading（finalizer 跑完）→ Pending；无悬挂计时器  
+3. 再次 provide Database → Bot 回到 Active  
+4. Loading 期 Bot runner 抛错 → Bot Failed；Pending 等待时可调试「谁在等谁」  
+5. 父 Instance dispose → 子 Instance 级联 Disposed
 
 ---
 
@@ -363,6 +383,6 @@ flowchart LR
 
 ## 成功标准
 
-- Phase 1：用原生 API 写出「数据库服务上下线 → 依赖插件自动起停」demo，且无悬挂计时器。
-- Phase 1：调试 API 能打印 Instance 等待原因。
-- Phase 2：目标 Cordis spec 子集持续变绿；生态插件通过门面运行，无需改插件源码。
+- Phase 1（第一刀 = S1+S2）：上节五条验收场景全绿；调试能打印等待原因；无悬挂计时器。
+- Phase 1 其后：S3–S5 按切片推进；软约束（committed view / inertia）收紧时从差异表降级或删除。
+- Phase 2：目标 Cordis spec 子集对照差异表变绿；表内允许门面补丁；生态插件通过门面运行，无需改插件源码。

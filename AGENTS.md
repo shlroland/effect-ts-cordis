@@ -18,6 +18,20 @@ When the `skills` addon is present, start with `.agents/skills/effect-ts/SKILL.m
 - Format / lint via **effect-style** (`dprint` + `oxlint` + `packages/effect-oxc`) when that addon is enabled
 - **Instance** = Cordis `Fiber` analogue (plugin lifecycle). **Fiber** = Effect concurrency only. Never name domain types `Fiber`.
 
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues via `gh` (`shlroland/effect-ts-cordis`). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default roles: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: root `CONTEXT.md` + `docs/adr/`. See `docs/agents/domain.md`.
+
 ## Scripts
 
 - `bun run check` — lint, typecheck, test
