@@ -17,6 +17,11 @@ export class InvalidPluginProbeYield extends Schema.TaggedError<InvalidPluginPro
   description: Schema.String
 }) {}
 
+/** Two different nodes declare the same `provides` pluginKey in one graph. */
+export class DuplicateProvide extends Schema.TaggedError<DuplicateProvide>()("DuplicateProvide", {
+  pluginKey: Schema.String
+}) {}
+
 /** Plain `yield someGen()` (not yield*) surfaces a Generator object during probe. */
 export const isGenerator = (value: unknown): value is Generator<unknown, unknown, unknown> =>
   typeof value === "object"

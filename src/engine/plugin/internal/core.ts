@@ -2,6 +2,7 @@ import { Context, Effect } from "effect"
 import { dual } from "effect/Function"
 import {
   describe,
+  DuplicateProvide,
   InvalidPluginProbeYield,
   isGenerator,
   isPluginService,
@@ -11,7 +12,7 @@ import {
   type PluginService,
   PluginServiceBrand,
   stubFor
-} from "./kit"
+} from "./kit.ts"
 
 /** Brand a Context.Service so Plugin.gen can recognize `yield* Database`. */
 export const service = <Shape>(key: string): PluginService<Shape> => {
@@ -81,13 +82,46 @@ export const effect = <Shape, Eff extends Effect.Effect<any, any, any>, AEff ext
   }])
 }
 
+/**
+ * Flatten node groups in order.
+ * - Same node reference → skip (idempotent merge/provide)
+ * - Different nodes with the same provides.pluginKey → DuplicateProvide
+ */
+const concatNodes = (
+  groups: ReadonlyArray<ReadonlyArray<PluginNode<any, any, any>>>
+): Array<PluginNode<any, any, any>> => {
+  const out: Array<PluginNode<any, any, any>> = []
+  const seenRef = new Set<PluginNode<any, any, any>>()
+  const keyOwner = new Map<string, PluginNode<any, any, any>>()
+
+  for (const group of groups) {
+    for (const node of group) {
+      if (seenRef.has(node)) {
+        continue
+      }
+      for (const provided of node.provides) {
+        const owner = keyOwner.get(provided.pluginKey)
+        if (owner !== undefined && owner !== node) {
+          throw new DuplicateProvide({ pluginKey: provided.pluginKey })
+        }
+      }
+      seenRef.add(node)
+      for (const provided of node.provides) {
+        keyOwner.set(provided.pluginKey, node)
+      }
+      out.push(node)
+    }
+  }
+  return out
+}
+
 export const mergeAll = <const Graphs extends ReadonlyArray<PluginGraph<any, any, any>>>(
   ...graphs: Graphs
 ): PluginGraph<
   Graphs[number] extends PluginGraph<infer A, any, any> ? A : never,
   Graphs[number] extends PluginGraph<any, infer E, any> ? E : never,
   Graphs[number] extends PluginGraph<any, any, infer R> ? R : never
-> => makeGraph(graphs.flatMap((graph) => [...graph.nodes]) as any)
+> => makeGraph(concatNodes(graphs.map((graph) => graph.nodes)) as any)
 
 export const merge: {
   <A2, E2, R2>(
@@ -126,7 +160,7 @@ export const provide: {
 } = dual(
   2,
   (self: PluginGraph<any, any, any>, dependency: PluginGraph<any, any, any>) =>
-    makeGraph([...dependency.nodes, ...self.nodes]) as any
+    makeGraph(concatNodes([dependency.nodes, self.nodes]) as any)
 )
 
 /** Author-facing API object (Layer-like). */

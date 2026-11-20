@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { effect, gen, Plugin, service } from "../../src/engine/plugin/internal/core.ts"
-import { InvalidPluginProbeYield, type PluginGraph, type PluginNode } from "../../src/engine/plugin/internal/kit.ts"
+import {
+  DuplicateProvide,
+  InvalidPluginProbeYield,
+  type PluginGraph,
+  type PluginNode
+} from "../../src/engine/plugin/internal/kit.ts"
 import { run } from "../utils/run.ts"
 
 interface Db {
@@ -74,7 +79,7 @@ describe("Plugin.gen", () => {
         Effect.provideService(Database, {
           query: (sql: string) => `ok:${sql}`
         })
-      )
+      ) as Effect.Effect<string>
     )
     expect(result).toBe("ok:select 1")
   })
@@ -210,15 +215,28 @@ describe("Plugin.merge / provide", () => {
     )
   })
 
-  test("provide reduces Effect R (Exclude self.R by dependency.A)", () => {
-    // BotLive R includes Db | Log; after both provides, remaining R should be never.
-    const app = BotLive.pipe(
+  test("mergeAll skips the same node reference", () => {
+    const graph = Plugin.mergeAll(DatabaseLive, DatabaseLive, LoggerLive)
+    expect(graph.nodes).toHaveLength(2)
+    expect(graph.nodes.map((n) => n.provides[0]?.pluginKey)).toEqual(["database", "logger"])
+  })
+
+  test("provide skips the same dependency node if provided twice", () => {
+    const graph = BotLive.pipe(
       Plugin.provide(DatabaseLive),
-      Plugin.provide(LoggerLive)
+      Plugin.provide(DatabaseLive)
     )
-    type AppR = typeof app extends PluginGraph<any, any, infer R> ? R : never
-    const _assertNever: [AppR] extends [never] ? true : false = true
-    void _assertNever
-    expect(app.nodes).toHaveLength(3)
+    expect(graph.nodes).toHaveLength(2)
+    expect(graph.nodes.map((n) => n.provides[0]?.pluginKey)).toEqual(["database", "bot"])
+  })
+
+  test("duplicate provides pluginKey across different nodes throws", () => {
+    const DatabaseLive2 = effect(Database, function*() {
+      return { query: (sql: string) => sql } satisfies Db
+    })
+    expect(() => Plugin.mergeAll(DatabaseLive, DatabaseLive2)).toThrow(DuplicateProvide)
+    expect(() => BotLive.pipe(Plugin.provide(DatabaseLive), Plugin.provide(DatabaseLive2))).toThrow(
+      DuplicateProvide
+    )
   })
 })
