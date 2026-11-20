@@ -21,7 +21,7 @@ interface Log {
 const Database = service<Db>("database")
 const Logger = service<Log>("logger")
 
-const onlyNode = <A, E, R, L>(graph: PluginGraph<A, E, R, L>): PluginNode<A, E, R> => {
+const onlyNode = <P, E, R>(graph: PluginGraph<P, E, R>): PluginNode<any, any, any> => {
   expect(graph.nodes).toHaveLength(1)
   return graph.nodes[0]!
 }

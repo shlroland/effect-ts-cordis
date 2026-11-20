@@ -32,7 +32,7 @@ const mountNode = (
  * nodes in `graph.nodes` (Plugin.provide order). No Pending-wait / notify yet.
  */
 export const use = Effect.fnUntraced(function*(
-  graph: PluginGraph<any, any, any, any>,
+  graph: PluginGraph<any, any, any>,
   options?: UseOptions
 ) {
   const registry = yield* RegistryTag

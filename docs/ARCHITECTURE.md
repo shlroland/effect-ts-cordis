@@ -239,14 +239,15 @@ yield * Instance.use(AppLive).pipe(
 
 1. **热加载等待清单必须是 `Plugin.service` 品牌 Tag**（不得靠裸 `Context.Service` 充当 hot-load 依赖）。
 2. **`Plugin.service` 产标识；`Plugin.effect` / `Plugin.gen` / `Plugin.layer` 产实现（节点）**。标识不必是 gen 的返回值。
-3. **`requires` 显式声明**（可立即或后置）。**不探测** generator、不 stub；热插拔只认节点上的 `requirements`。
-4. **两种入口**：
+3. **`requires` 显式声明**（可立即或后置）。**不探测**；热插拔只认节点值级 `requirements`。
+4. **图类型** `PluginGraph<Provides, E, R>`：
+   - `Provides` — 装进 Registry 的服务并集（`provide` / `merge` 会加宽）
+   - `R` — 正文残留 Effect Context（Plugin Tag ∪ ambient）；**不再单独有 Listed**
+5. **两种入口**：
    - **立即**：`gen(requires, fn)` / `effect(tag, requires, fn)` → cover：`R ⊆ IdentifiersOf<Requires>`。
-   - **后置**：`gen(fn)` / `effect(tag, fn)`（`Listed = never`）再 `pipe(Plugin.requires(...))` 合并依赖；图类型带 `Listed`，未覆盖为 `Exclude<R, Listed>`。
-5. **Cover**：立即形式漏列编译期报错；后置形式允许多次 `requires` 还债。`Effect.log` 等不扩 `R` 的 API 可自由用。
-6. **`Listed` ≠ `R`**：`Listed` 只含 `Plugin.service` 热加载声明；正文里的裸 `Context.Service` / `Layer` 只进 Effect `R`。`Plugin.provide` 按 `A2` 同时 `Exclude` `R` 与 `Listed`；`Effect.provide(Layer)` 只消 `R`，不动 `Listed`。
-7. 作者面：`yield* Database` 进 Effect `R`；`Plugin.requires(Database)` / 立即数组驱动 Instance 等待。
-8. Instance Loading：按 `requirements` 从 committed view 取实例 → 局部 `provideService` → 跑正文；剩余 ambient `R` 由宿主 `Effect.provide` / Layer 补齐。
+   - **后置**：`gen(fn)` / `effect(tag, fn)` 再 `Plugin.requires(...)` — **只改值级** requirements，不改类型上的 `R`。
+6. **`Plugin.provide`**：`Provides = P \| P2`，`R = R2 \| Exclude<R, P2>`。`Effect.provide(Layer)` 只消节点 effect 上的 ambient `R`。
+7. Instance Loading：按值级 `requirements` 等待 → `provideService` → 跑正文；剩余图级 `R` 由宿主补齐。
 
 边角约定：
 
@@ -264,9 +265,9 @@ API 分工：
 | --------------------------------- | ----------- | ------------------------------------------------- |
 | `Plugin.service` / `Plugin.tag`   | 品牌化标识  | 图身份 / Registry；可出现在 `requires`            |
 | `Plugin.effect` / `gen` / `layer` | Plugin 节点 | 立即或后置 `requires`；`effect` 另声明 `provides` |
-| `Plugin.requires`                 | 单节点图    | dual；合并热加载依赖，加宽 `Listed`               |
-| `Plugin.provide`                  | Plugin 图   | 类比 Layer；`R`/`Listed` 均 `Exclude<_, A2>`      |
-| `Plugin.merge*`                   | Plugin 图   | 并集组拓扑（`Listed` 取 `L \| L2`）               |
+| `Plugin.requires`                 | 单节点图    | dual；只合并值级热加载依赖                        |
+| `Plugin.provide`                  | Plugin 图   | `Provides` 并集；`R` 对 `P2` 做 `Exclude`         |
+| `Plugin.merge*`                   | Plugin 图   | `Provides` / `E` / `R` 并集                       |
 | `Instance.use`                    | Effect      | **一次**装载图；按节点等待 / 卸载                 |
 
 其它约定：

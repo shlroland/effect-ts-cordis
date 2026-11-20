@@ -1,11 +1,10 @@
 /**
- * Compile-only cover / Listed checks for Plugin.gen / effect / requires.
+ * Compile-only PluginGraph Provides / E / R checks.
  * Loaded by `tsc --noEmit`; not executed by bun test.
  */
 import { Context, Effect, Layer } from "effect"
 import { effect, gen, Plugin, requires, service } from "../../src/engine/Plugin/internal/core.ts"
 import type { PluginGraph } from "../../src/engine/Plugin/internal/graph.ts"
-import type { Uncovered } from "../../src/engine/Plugin/internal/service.ts"
 
 interface Db {
   readonly query: (sql: string) => string
@@ -15,7 +14,7 @@ interface Log {
   readonly info: (msg: string) => void
 }
 
-/** Bare Effect Context service — may appear in R, never in Plugin Listed. */
+/** Bare Effect Context service — occupies graph R, not value-level Plugin requires alone. */
 interface Cfg {
   readonly port: number
 }
@@ -24,6 +23,8 @@ const Database = service<Db>("database")
 const Logger = service<Log>("logger")
 const Config = Context.Service<Cfg>("config")
 const ConfigLive = Layer.succeed(Config, { port: 8080 })
+
+type Eq<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
 
 // Immediate: covered R ⊆ Ids
 gen([Database, Logger], function*() {
@@ -52,27 +53,21 @@ gen([Database], function*() {
   return "ok" as const
 })
 
-// Deferred: body may owe R; Listed starts as never
+// Deferred: R comes from body; requires is value-only
 const deferred = gen(function*() {
   yield* Database
   yield* Logger
   return "ok" as const
 })
-
-type Eq<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
-
-type DeferredUncovered = Uncovered<
-  typeof deferred extends PluginGraph<any, any, infer R, infer _L> ? R : never,
-  typeof deferred extends PluginGraph<any, any, any, infer L> ? L : never
->
-true satisfies Eq<DeferredUncovered, Db | Log>
+type DeferredR = typeof deferred extends PluginGraph<any, any, infer R> ? R : never
+type DeferredP = typeof deferred extends PluginGraph<infer P, any, any> ? P : never
+true satisfies Eq<DeferredR, Db | Log>
+true satisfies Eq<DeferredP, never>
 
 const paid = deferred.pipe(Plugin.requires(Database), Plugin.requires(Logger))
-type PaidUncovered = Uncovered<
-  typeof paid extends PluginGraph<any, any, infer R, infer _L> ? R : never,
-  typeof paid extends PluginGraph<any, any, any, infer L> ? L : never
->
-true satisfies Eq<PaidUncovered, never>
+type PaidR = typeof paid extends PluginGraph<any, any, infer R> ? R : never
+// requires does not shrink R — still Db | Log until Plugin.provide / Effect.provide
+true satisfies Eq<PaidR, Db | Log>
 
 effect(Database, [Logger], function*() {
   yield* Logger
@@ -85,7 +80,6 @@ effect(Database, [], function*() {
   return { query: (sql: string) => sql }
 })
 
-// Deferred effect is allowed without listing Logger yet
 effect(Database, function*() {
   yield* Logger
   return { query: (sql: string) => sql }
@@ -109,53 +103,32 @@ const AppLive = BotLive.pipe(
   Plugin.provide(LoggerLive)
 )
 
-type AppListed = typeof AppLive extends PluginGraph<any, any, any, infer L> ? L : never
-type AppR = typeof AppLive extends PluginGraph<any, any, infer R, any> ? R : never
-true satisfies Eq<AppListed, never>
+type AppProvides = typeof AppLive extends PluginGraph<infer P, any, any> ? P : never
+type AppR = typeof AppLive extends PluginGraph<any, any, infer R> ? R : never
+true satisfies Eq<AppProvides, Db | Log | { ready: true }>
 true satisfies Eq<AppR, never>
 
-// ---------------------------------------------------------------------------
-// Listed ≠ R: ambient Effect Layer / Context.Service occupies R only
-// ---------------------------------------------------------------------------
-
+// Ambient Config stays in R until Effect.provide; Plugin.provide only clears Plugin Provides
 const mixed = gen(function*() {
   const db = yield* Database
   const cfg = yield* Config
   return `${cfg.port}:${db.query("x")}`
 }).pipe(Plugin.requires(Database))
 
-type MixedL = typeof mixed extends PluginGraph<any, any, any, infer L> ? L : never
-type MixedR = typeof mixed extends PluginGraph<any, any, infer R, any> ? R : never
-type MixedUncovered = Uncovered<MixedR, MixedL>
-
-// Listed is only the Plugin hot-load declaration; Config stays in R / Uncovered
-true satisfies Eq<MixedL, Db>
+type MixedR = typeof mixed extends PluginGraph<any, any, infer R> ? R : never
 true satisfies Eq<MixedR, Db | Cfg>
-true satisfies Eq<MixedUncovered, Cfg>
-// Explicitly not equal:
-true satisfies Eq<Eq<MixedL, MixedR>, false>
 
-// Plugin.provide clears Plugin-shaped debt from both R and Listed; ambient R remains
 const mixedAfterPluginProvide = mixed.pipe(Plugin.provide(DatabaseLive))
-type MixedAfterPL = typeof mixedAfterPluginProvide extends PluginGraph<any, any, any, infer L> ? L : never
-type MixedAfterPR = typeof mixedAfterPluginProvide extends PluginGraph<any, any, infer R, any> ? R : never
-true satisfies Eq<MixedAfterPL, never>
-true satisfies Eq<MixedAfterPR, Cfg>
+type MixedAfterP = typeof mixedAfterPluginProvide extends PluginGraph<infer P, any, any> ? P : never
+type MixedAfterR = typeof mixedAfterPluginProvide extends PluginGraph<any, any, infer R> ? R : never
+true satisfies Eq<MixedAfterP, Db>
+true satisfies Eq<MixedAfterR, Cfg>
 
-// Effect.provide(Layer) on the node effect clears ambient R without touching Listed
 const afterEffectProvide = mixed.nodes[0]!.effect.pipe(Effect.provide(ConfigLive))
 type AfterEffectProvideR = Effect.Services<typeof afterEffectProvide>
 true satisfies Eq<AfterEffectProvideR, Db>
-// Graph Listed unchanged (still Db) — provide was Effect-level, not Plugin.requires/provide
-true satisfies Eq<MixedL, Db>
 
-const afterBoth = afterEffectProvide.pipe(
-  Effect.provideService(Database, { query: (sql: string) => sql })
-)
-true satisfies Eq<Effect.Services<typeof afterBoth>, never>
-
-// Immediate cover still forbids ambient R that isn't in the Plugin requires list
-// @ts-expect-error Config is in R but cannot be covered by Plugin.service requires
+// @ts-expect-error Config is in R but cannot be covered by Plugin.service requires alone
 gen([Database], function*() {
   yield* Database
   yield* Config

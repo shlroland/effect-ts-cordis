@@ -22,9 +22,6 @@ export type IdentifiersOfInput<T> = T extends ReadonlyArray<Context.Key<any, any
   : T extends Context.Key<infer I, any> ? I
   : never
 
-/** Services in `R` not yet declared in `Listed`. */
-export type Uncovered<R, Listed> = Exclude<R, Listed>
-
 /** Compile-time signal when body `R` is not covered by `requires`. */
 export type CoverMismatch<Listed, R> = {
   readonly _tag: "CoverMismatch"

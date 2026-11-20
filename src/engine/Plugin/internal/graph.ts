@@ -27,24 +27,28 @@ export interface PluginNode<A, E = never, R = never> {
 
 /**
  * Layer-like graph of plugin nodes.
- * For a single-node graph, `A`/`E`/`R` match that node.
- * After merge/provide, they widen to the union of member nodes (like Layer.mergeAll).
  *
- * `Listed` tracks identifiers declared via immediate requires arrays or `Plugin.requires`.
- * Deferred cover: uncovered services are `Exclude<R, Listed>` until paid down.
+ * - `Provides` — services this graph registers into the Registry (union after merge/provide)
+ * - `E` — error channel
+ * - `R` — residual Effect context (Plugin tags ∪ ambient). Hot-load waits stay value-level
+ *   on `node.requirements`; there is no separate Listed type param.
  */
-export interface PluginGraph<out A = unknown, out E = never, out R = never, out Listed = never> extends Pipeable {
-  readonly nodes: ReadonlyArray<PluginNode<A, E, R>>
-  readonly _Listed: Types.Covariant<Listed>
+export interface PluginGraph<out Provides = unknown, out E = never, out R = never> extends Pipeable {
+  readonly nodes: ReadonlyArray<PluginNode<any, any, any>>
+  readonly _Provides: Types.Covariant<Provides>
+  readonly _E: Types.Covariant<E>
+  readonly _R: Types.Covariant<R>
 }
 
-export const makeGraph = <A, E = never, R = never, Listed = never>(
-  nodes: ReadonlyArray<PluginNode<A, E, R>>
-): PluginGraph<A, E, R, Listed> =>
+export const makeGraph = <Provides = unknown, E = never, R = never>(
+  nodes: ReadonlyArray<PluginNode<any, any, any>>
+): PluginGraph<Provides, E, R> =>
   Object.assign(Object.create(PipeablePrototype), {
     nodes,
-    _Listed: (_: never) => _
-  }) as PluginGraph<A, E, R, Listed>
+    _Provides: (_: never) => _,
+    _E: (_: never) => _,
+    _R: (_: never) => _
+  }) as PluginGraph<Provides, E, R>
 
 const nodeLabel = (node: PluginNode<any, any, any>, index: number): string => {
   if (node.provides.length > 0) {

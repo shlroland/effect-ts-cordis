@@ -3,7 +3,6 @@ import { dual } from "effect/Function"
 import { concatNodes, makeGraph, type PluginGraph, type PluginNode } from "./graph.ts"
 import {
   type CoverFn,
-  type IdentifiersOf,
   InvalidRequirement,
   normalizeRequires,
   type PluginService,
@@ -20,10 +19,10 @@ export const service = <Shape>(key: string): PluginService<Shape> => {
   })
 }
 
-const buildGen = <A, E, R, Listed>(
+const buildGen = <A, E, R>(
   requires: ReadonlyArray<PluginService<any>>,
   effect: Effect.Effect<A, E, R>
-): PluginGraph<A, E, R, Listed> => {
+): PluginGraph<never, E, R> => {
   const pluginNode: PluginNode<A, E, R> = {
     requirements: normalizeRequires(requires),
     provides: [],
@@ -32,11 +31,11 @@ const buildGen = <A, E, R, Listed>(
   return makeGraph([pluginNode])
 }
 
-const buildEffect = <Shape, E, R, Listed>(
+const buildEffect = <Shape, E, R>(
   tag: PluginService<Shape>,
   requires: ReadonlyArray<PluginService<any>>,
   effect: Effect.Effect<Shape, E, R>
-): PluginGraph<Shape, E, R, Listed> => {
+): PluginGraph<Shape, E, R> => {
   const pluginNode: PluginNode<Shape, E, R> = {
     requirements: normalizeRequires(requires, [tag]),
     provides: [tag],
@@ -46,23 +45,24 @@ const buildEffect = <Shape, E, R, Listed>(
 }
 
 /**
- * Build a single-node graph.
+ * Build a single-node graph with `Provides = never` (anonymous).
  *
- * - `gen(fn)` — deferred: `Listed = never`; declare deps later with `Plugin.requires`.
- * - `gen(requires, fn)` — immediate: cover `R ⊆ IdentifiersOf(requires)`.
+ * - `gen(fn)` — deferred: value-level requires via `Plugin.requires` later.
+ * - `gen(requires, fn)` — immediate cover `R ⊆ IdentifiersOf(requires)`.
+ * Graph `R` is always the body's Effect services (Listed merged into R).
  */
 export const gen: {
   <Eff extends Effect.Effect<any, any, any>, AEff>(
     fn: () => Generator<Eff, AEff, never>
-  ): PluginGraph<AEff, Effect.Error<Eff>, Effect.Services<Eff>, never>
+  ): PluginGraph<never, Effect.Error<Eff>, Effect.Services<Eff>>
   <const Requires extends ReadonlyArray<PluginService<any>>, Eff extends Effect.Effect<any, any, any>, AEff>(
     requires: Requires,
     fn: CoverFn<Requires, Eff, AEff>
-  ): PluginGraph<AEff, Effect.Error<Eff>, Effect.Services<Eff>, IdentifiersOf<Requires>>
+  ): PluginGraph<never, Effect.Error<Eff>, Effect.Services<Eff>>
 } = ((
   requiresOrFn: ReadonlyArray<PluginService<any>> | (() => Generator<any, any, never>),
   maybeFn?: CoverFn<any, any, any>
-): PluginGraph<any, any, any, any> => {
+): PluginGraph<never, any, any> => {
   if (typeof requiresOrFn === "function") {
     return buildGen([], Effect.gen(requiresOrFn))
   }
@@ -73,12 +73,9 @@ export const gen: {
 }) as typeof gen
 
 /**
- * Layer-like node with `provides: [tag]`.
+ * Layer-like node with `Provides = Shape`.
  *
- * Graph success type is `Shape` (the service identifier), not the inferred return
- * literal — so `provide` can `Exclude<R|Listed, A2>` the same way Layer does.
- *
- * - `effect(tag, fn)` — deferred requirements.
+ * - `effect(tag, fn)` — deferred value-level requirements.
  * - `effect(tag, requires, fn)` — immediate cover.
  * Listing `tag` itself in requires is ignored at runtime (no self-wait).
  */
@@ -86,7 +83,7 @@ export const effect: {
   <Shape, Eff extends Effect.Effect<any, any, any>, AEff extends Shape>(
     tag: PluginService<Shape>,
     fn: () => Generator<Eff, AEff, never>
-  ): PluginGraph<Shape, Effect.Error<Eff>, Effect.Services<Eff>, never>
+  ): PluginGraph<Shape, Effect.Error<Eff>, Effect.Services<Eff>>
   <
     Shape,
     const Requires extends ReadonlyArray<PluginService<any>>,
@@ -96,12 +93,12 @@ export const effect: {
     tag: PluginService<Shape>,
     requires: Requires,
     fn: CoverFn<Requires, Eff, AEff>
-  ): PluginGraph<Shape, Effect.Error<Eff>, Effect.Services<Eff>, IdentifiersOf<Requires>>
+  ): PluginGraph<Shape, Effect.Error<Eff>, Effect.Services<Eff>>
 } = ((
   tag: PluginService<any>,
   requiresOrFn: ReadonlyArray<PluginService<any>> | (() => Generator<any, any, never>),
   maybeFn?: CoverFn<any, any, any>
-): PluginGraph<any, any, any, any> => {
+): PluginGraph<any, any, any> => {
   if (typeof requiresOrFn === "function") {
     return buildEffect(
       tag,
@@ -118,10 +115,10 @@ export const effect: {
 
 type RequiresInput = PluginService<any> | ReadonlyArray<PluginService<any>>
 
-const mergeRequiresIntoGraph = (
-  self: PluginGraph<any, any, any, any>,
+const mergeRequiresIntoGraph = <P, E, R>(
+  self: PluginGraph<P, E, R>,
   input: RequiresInput
-): PluginGraph<any, any, any, any> => {
+): PluginGraph<P, E, R> => {
   if (self.nodes.length !== 1) {
     throw new InvalidRequirement({
       description: "Plugin.requires only applies to a single-node graph (declare deps before merge/provide)"
@@ -138,82 +135,69 @@ const mergeRequiresIntoGraph = (
 
 /**
  * Merge hot-load requirements into a single-node graph (dual).
- * Widens `Listed`; does not enforce cover (pay down debt across multiple calls).
- *
- * @example
- * ```ts
- * Plugin.effect(Bot, function*() { ... }).pipe(
- *   Plugin.requires(Database),
- *   Plugin.requires([Logger])
- * )
- * ```
+ * Value-level only — does not change `Provides` / `R` (R already comes from the body).
  */
 export const requires: {
   <S>(
     tag: PluginService<S>
-  ): <A, E, R, L>(self: PluginGraph<A, E, R, L>) => PluginGraph<A, E, R, L | S>
+  ): <P, E, R>(self: PluginGraph<P, E, R>) => PluginGraph<P, E, R>
   <const Tags extends ReadonlyArray<PluginService<any>>>(
     tags: Tags
-  ): <A, E, R, L>(self: PluginGraph<A, E, R, L>) => PluginGraph<A, E, R, L | IdentifiersOf<Tags>>
-  <A, E, R, L, S>(
-    self: PluginGraph<A, E, R, L>,
+  ): <P, E, R>(self: PluginGraph<P, E, R>) => PluginGraph<P, E, R>
+  <P, E, R, S>(
+    self: PluginGraph<P, E, R>,
     tag: PluginService<S>
-  ): PluginGraph<A, E, R, L | S>
-  <A, E, R, L, const Tags extends ReadonlyArray<PluginService<any>>>(
-    self: PluginGraph<A, E, R, L>,
+  ): PluginGraph<P, E, R>
+  <P, E, R, const Tags extends ReadonlyArray<PluginService<any>>>(
+    self: PluginGraph<P, E, R>,
     tags: Tags
-  ): PluginGraph<A, E, R, L | IdentifiersOf<Tags>>
+  ): PluginGraph<P, E, R>
 } = dual(
   2,
-  (self: PluginGraph<any, any, any, any>, input: RequiresInput): PluginGraph<any, any, any, any> =>
+  (self: PluginGraph<any, any, any>, input: RequiresInput): PluginGraph<any, any, any> =>
     mergeRequiresIntoGraph(self, input)
 )
 
-export const mergeAll = <const Graphs extends ReadonlyArray<PluginGraph<any, any, any, any>>>(
+export const mergeAll = <const Graphs extends ReadonlyArray<PluginGraph<any, any, any>>>(
   ...graphs: Graphs
 ): PluginGraph<
-  Graphs[number] extends PluginGraph<infer A, any, any, any> ? A : never,
-  Graphs[number] extends PluginGraph<any, infer E, any, any> ? E : never,
-  Graphs[number] extends PluginGraph<any, any, infer R, any> ? R : never,
-  Graphs[number] extends PluginGraph<any, any, any, infer L> ? L : never
+  Graphs[number] extends PluginGraph<infer P, any, any> ? P : never,
+  Graphs[number] extends PluginGraph<any, infer E, any> ? E : never,
+  Graphs[number] extends PluginGraph<any, any, infer R> ? R : never
 > => makeGraph(concatNodes(graphs.map((graph) => graph.nodes)) as any)
 
 export const merge: {
-  <A2, E2, R2, L2>(
-    that: PluginGraph<A2, E2, R2, L2>
-  ): <A, E, R, L>(self: PluginGraph<A, E, R, L>) => PluginGraph<A | A2, E | E2, R | R2, L | L2>
-  <A, E, R, L, A2, E2, R2, L2>(
-    self: PluginGraph<A, E, R, L>,
-    that: PluginGraph<A2, E2, R2, L2>
-  ): PluginGraph<A | A2, E | E2, R | R2, L | L2>
+  <P2, E2, R2>(
+    that: PluginGraph<P2, E2, R2>
+  ): <P, E, R>(self: PluginGraph<P, E, R>) => PluginGraph<P | P2, E | E2, R | R2>
+  <P, E, R, P2, E2, R2>(
+    self: PluginGraph<P, E, R>,
+    that: PluginGraph<P2, E2, R2>
+  ): PluginGraph<P | P2, E | E2, R | R2>
 } = dual(
   2,
-  (self: PluginGraph<any, any, any, any>, that: PluginGraph<any, any, any, any>) => mergeAll(self, that)
+  (self: PluginGraph<any, any, any>, that: PluginGraph<any, any, any>) => mergeAll(self, that)
 )
 
 /**
  * Feed `dependency` into `self` (Layer.provide style).
- * Graph nodes stay separate: dependency nodes first, then self — no fused effect.
+ * Nodes stay separate; Provides union; residual R excludes dependency Provides.
  *
- * Type aligns with `Layer.provide` for both Effect `R` and declared `Listed`:
- * → PluginGraph<A, E|E2, R2 | Exclude<R, A2>, L2 | Exclude<L, A2>>
- *
- * So after providing every required service implementation, `Listed` (and `R`) become `never`.
- * Value-level `node.requirements` stay for Instance hot-load wiring within the graph.
+ * → PluginGraph<P | P2, E | E2, R2 | Exclude<R, P2>>
  */
 export const provide: {
-  <A2, E2, R2, L2>(
-    dependency: PluginGraph<A2, E2, R2, L2>
-  ): <A, E, R, L>(
-    self: PluginGraph<A, E, R, L>
-  ) => PluginGraph<A, E | E2, R2 | Exclude<R, A2>, L2 | Exclude<L, A2>>
-  <A, E, R, L, A2, E2, R2, L2>(
-    self: PluginGraph<A, E, R, L>,
-    dependency: PluginGraph<A2, E2, R2, L2>
-  ): PluginGraph<A, E | E2, R2 | Exclude<R, A2>, L2 | Exclude<L, A2>>
+  <P2, E2, R2>(
+    dependency: PluginGraph<P2, E2, R2>
+  ): <P, E, R>(
+    self: PluginGraph<P, E, R>
+  ) => PluginGraph<P | P2, E | E2, R2 | Exclude<R, P2>>
+  <P, E, R, P2, E2, R2>(
+    self: PluginGraph<P, E, R>,
+    dependency: PluginGraph<P2, E2, R2>
+  ): PluginGraph<P | P2, E | E2, R2 | Exclude<R, P2>>
 } = dual(
   2,
-  (self: PluginGraph<any, any, any, any>, dependency: PluginGraph<any, any, any, any>) =>
+  (self: PluginGraph<any, any, any>, dependency: PluginGraph<any, any, any>) =>
     makeGraph(concatNodes([dependency.nodes, self.nodes]) as any)
 )
 

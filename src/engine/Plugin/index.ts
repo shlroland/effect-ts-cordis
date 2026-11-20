@@ -8,6 +8,5 @@ export {
   InvalidRequirement,
   isPluginService,
   type PluginService,
-  PluginServiceBrand,
-  type Uncovered
+  PluginServiceBrand
 } from "./internal/service.ts"
