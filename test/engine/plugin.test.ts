@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { Context, Effect } from "effect"
-import { effect, gen, Plugin, service } from "../../src/engine/plugin/internal/core.ts"
+import { effect, gen, Plugin, service } from "../../src/engine/Plugin/internal/core.ts"
 import {
   CircularDependency,
   DuplicateProvide,
   type PluginGraph,
   type PluginNode
-} from "../../src/engine/plugin/internal/graph.ts"
-import { InvalidRequirement } from "../../src/engine/plugin/internal/service.ts"
+} from "../../src/engine/Plugin/internal/graph.ts"
+import { InvalidRequirement } from "../../src/engine/Plugin/internal/service.ts"
 import { run } from "../utils/run.ts"
 
 interface Db {

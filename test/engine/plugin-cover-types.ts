@@ -3,9 +3,9 @@
  * Loaded by `tsc --noEmit`; not executed by bun test.
  */
 import { Context, Effect, Layer } from "effect"
-import { effect, gen, Plugin, requires, service } from "../../src/engine/plugin/internal/core.ts"
-import type { PluginGraph } from "../../src/engine/plugin/internal/graph.ts"
-import type { Uncovered } from "../../src/engine/plugin/internal/service.ts"
+import { effect, gen, Plugin, requires, service } from "../../src/engine/Plugin/internal/core.ts"
+import type { PluginGraph } from "../../src/engine/Plugin/internal/graph.ts"
+import type { Uncovered } from "../../src/engine/Plugin/internal/service.ts"
 
 interface Db {
   readonly query: (sql: string) => string

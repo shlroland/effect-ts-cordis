@@ -4,7 +4,7 @@
  * Run: bun examples/plugin-gen-demo.ts
  */
 import { Effect } from "effect"
-import { gen, Plugin, service } from "../src/engine/plugin/internal/core.ts"
+import { gen, Plugin, service } from "../src/engine/Plugin/internal/core.ts"
 
 interface Db {
   readonly query: (sql: string) => string
