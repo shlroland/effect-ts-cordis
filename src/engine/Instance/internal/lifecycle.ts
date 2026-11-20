@@ -27,9 +27,7 @@ const AllowTransitionRecord: Record<InstanceStatus, Array<InstanceStatus>> = {
   Disposed: []
 }
 
-const canTransition = (from: InstanceStatus, to: InstanceStatus): boolean => {
-  return AllowTransitionRecord[from].includes(to)
-}
+const canTransition = (from: InstanceStatus, to: InstanceStatus): boolean => AllowTransitionRecord[from].includes(to)
 
 export interface CreateInstanceOptions {
   readonly name: string

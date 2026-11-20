@@ -87,14 +87,15 @@ stateDiagram-v2
 
 ```mermaid
 flowchart LR
-  Provide["provide name value"] --> RealmKey["key = ctx.isolate labels name"]
-  RealmKey --> Store["Ref HashMap realmSymbol to Impl"]
+  Provide["provide Tag value"] --> RealmKey["key = ctx.isolate + Tag.key"]
+  RealmKey --> Store["Ref Context / realm map"]
   Store --> Notify["notify dependents"]
   Notify --> Instances["matching Instances refresh epoch"]
 ```
 
-- 服务实例按 **isolate realm symbol** 索引，不是按字符串全局唯一。
-- `Impl` 记录：`name`、`value`、`ownerInstance`、可选 `check`。
+- **API 键是 `Context.Key` / `Plugin.service`**（底层 Effect Context 身份 = `tag.key` 字符串）。
+- Phase 1 单 realm：`Ref<Context>`；多 realm / isolate 后再按 realm 分表。
+- `Impl` 以后可附：`ownerInstance`、可选 `check`。
 - 就绪广播可用 `SubscriptionRef` / `PubSub`；**消费方是 Instance 监督逻辑**，不是直接改已 Active 插件的 `get` 结果。
 
 ### 3. Isolate / Intercept — per-context 不可变快照

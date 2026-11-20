@@ -1,36 +1,40 @@
-import { Effect, HashMap, Option, Ref, Schema } from "effect"
+import { Context, Effect, Option, Ref, Schema } from "effect"
 
 export class ServiceNotFound extends Schema.TaggedError<ServiceNotFound>()("ServiceNotFound", {
-  name: Schema.String
+  /** Context / Plugin service key string (`tag.key`). */
+  key: Schema.String
 }) {}
-
-export interface Registry {
-  readonly provide: <A>(name: string, value: A) => Effect.Effect<void>
-  readonly get: <A = unknown>(name: string) => Effect.Effect<A, ServiceNotFound>
-  readonly unregister: (name: string) => Effect.Effect<void>
-}
 
 /**
  * Default-realm service table for S1+S2.
- * Keys are service names; values are opaque implementations.
+ * Keys are `Context.Key` / `Plugin.service` tags (Effect Context identity = `tag.key`).
  * Notify / owner Instance / isolate realms come later.
  */
+export interface Registry {
+  readonly provide: <I, S>(
+    tag: Context.Key<I, S>,
+    value: S
+  ) => Effect.Effect<void>
+  readonly get: <I, S>(tag: Context.Key<I, S>) => Effect.Effect<S, ServiceNotFound>
+  readonly unregister: <I, S>(tag: Context.Key<I, S>) => Effect.Effect<void>
+}
+
 export const createRegistry = Effect.fnUntraced(function*(): Effect.fn.Return<Registry> {
-  const store = yield* Ref.make(HashMap.empty<string, unknown>())
+  const store = yield* Ref.make(Context.empty() as Context.Context<any>)
 
-  const provide = <A>(name: string, value: A): Effect.Effect<void> =>
-    Ref.update(store, HashMap.set(name, value as unknown))
+  const provide = <I, S>(tag: Context.Key<I, S>, value: S): Effect.Effect<void> =>
+    Ref.update(store, (ctx) => Context.add(ctx, tag, value))
 
-  const get = <A = unknown>(name: string): Effect.Effect<A, ServiceNotFound> =>
+  const get = <I, S>(tag: Context.Key<I, S>): Effect.Effect<S, ServiceNotFound> =>
     Effect.gen(function*() {
-      const map = yield* Ref.get(store)
-      return yield* Option.match(HashMap.get(map, name), {
-        onNone: () => new ServiceNotFound({ name }),
-        onSome: (value) => Effect.succeed(value as A)
+      const ctx = yield* Ref.get(store)
+      return yield* Option.match(Context.getOption(ctx, tag), {
+        onNone: () => new ServiceNotFound({ key: tag.key }),
+        onSome: (value) => Effect.succeed(value)
       })
     })
 
-  const unregister = (name: string): Effect.Effect<void> => Ref.update(store, HashMap.remove(name))
+  const unregister = <I, S>(tag: Context.Key<I, S>): Effect.Effect<void> => Ref.update(store, Context.omit(tag))
 
   return { provide, get, unregister }
 })

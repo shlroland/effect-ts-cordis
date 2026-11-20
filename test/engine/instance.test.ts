@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Scope } from "effect"
-import { createInstance, dispose, IllegalInstanceTransition } from "../../src/engine/instance.ts"
+import { createInstance, dispose, IllegalInstanceTransition } from "../../src/engine/Instance/internal/lifecycle.ts"
 import { run } from "../utils/run.ts"
 
 describe("Instance", () => {
