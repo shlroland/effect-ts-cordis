@@ -1,6 +1,6 @@
 import { Effect, Exit } from "effect"
 import type { PluginGraph, PluginNode } from "../../Plugin/internal/graph.ts"
-import { type Registry, RegistryTag } from "../../Registry/internal/core.ts"
+import * as Registry from "../../Registry/internal/core.ts"
 import { createInstance } from "./lifecycle.ts"
 
 export interface UseOptions {
@@ -15,7 +15,7 @@ const nodeName = (node: PluginNode<any, any, any>, index: number): string => {
 }
 
 const mountNode = (
-  registry: Registry,
+  registry: Registry.Registry,
   node: PluginNode<any, any, any>
 ): Effect.Effect<void, unknown> => {
   const program = Effect.gen(function*() {
@@ -42,7 +42,7 @@ export const use = Effect.fnUntraced(function*(
   graph: PluginGraph<any, any, any>,
   options?: UseOptions
 ) {
-  const registry = yield* RegistryTag
+  const registry = yield* Registry.Registry
   const root = yield* createInstance({
     name: options?.name ?? "app"
   })

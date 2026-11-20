@@ -1,7 +1,7 @@
 /**
  * Cold-path Instance.use.
  *
- * Registry comes from Effect Context via RegistryLive / RegistryTag.
+ * Registry comes from Effect Context via Registry.layer / Registry.Registry.
  * use(graph) no longer takes an explicit registry argument.
  */
 import { describe, expect, test } from "bun:test"
@@ -9,7 +9,7 @@ import { Effect } from "effect"
 import { dispose } from "../../src/engine/Instance/internal/lifecycle.ts"
 import { use } from "../../src/engine/Instance/internal/use.ts"
 import { effect, Plugin, service } from "../../src/engine/Plugin/internal/core.ts"
-import { RegistryLive, RegistryTag } from "../../src/engine/Registry/internal/core.ts"
+import * as Registry from "../../src/engine/Registry/internal/core.ts"
 import { run } from "../utils/run.ts"
 
 interface Db {
@@ -53,13 +53,13 @@ const AppLive = BotLive.pipe(
 )
 
 const withRegistry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.provide(effect, RegistryLive) as Effect.Effect<A, E>
+  Effect.provide(effect, Registry.layer) as Effect.Effect<A, E>
 
 describe("Instance.use (cold path)", () => {
   test("mounts a provides-only node and registers it", () => {
     run(withRegistry(Effect.gen(function*() {
       const instance = yield* use(DatabaseLive, { name: "database" })
-      const registry = yield* RegistryTag
+      const registry = yield* Registry.Registry
 
       expect(yield* instance.status).toBe("Active")
       const db = yield* registry.get(Database)
@@ -70,7 +70,7 @@ describe("Instance.use (cold path)", () => {
   test("mounts a composed graph once (provide order)", () => {
     run(withRegistry(Effect.gen(function*() {
       const instance = yield* use(AppLive, { name: "app" })
-      const registry = yield* RegistryTag
+      const registry = yield* Registry.Registry
 
       expect(yield* instance.status).toBe("Active")
       expect((yield* registry.get(Database)).query("x")).toBe("ok:x")
