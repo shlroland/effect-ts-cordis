@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { effect, gen, Plugin, service } from "../../src/engine/plugin/internal/core.ts"
 import {
+  CircularDependency,
   DuplicateProvide,
   InvalidPluginProbeYield,
   type PluginGraph,
@@ -230,7 +231,7 @@ describe("Plugin.merge / provide", () => {
     expect(graph.nodes.map((n) => n.provides[0]?.pluginKey)).toEqual(["database", "bot"])
   })
 
-  test("duplicate provides pluginKey across different nodes throws", () => {
+  test("duplicate provide of the same PluginService tag across nodes throws", () => {
     const DatabaseLive2 = effect(Database, function*() {
       return { query: (sql: string) => sql } satisfies Db
     })
@@ -238,5 +239,48 @@ describe("Plugin.merge / provide", () => {
     expect(() => BotLive.pipe(Plugin.provide(DatabaseLive), Plugin.provide(DatabaseLive2))).toThrow(
       DuplicateProvide
     )
+  })
+
+  test("different tags with the same pluginKey still conflict (strict)", () => {
+    const DatabaseB = service<Db>("database")
+    const DatabaseLiveB = effect(DatabaseB, function*() {
+      return { query: (sql: string) => sql } satisfies Db
+    })
+    expect(Database).not.toBe(DatabaseB)
+    expect(Database.pluginKey).toBe(DatabaseB.pluginKey)
+    expect(() => Plugin.mergeAll(DatabaseLive, DatabaseLiveB)).toThrow(DuplicateProvide)
+  })
+
+  test("acyclic provide graph is accepted", () => {
+    expect(() =>
+      BotLive.pipe(
+        Plugin.provide(DatabaseLive),
+        Plugin.provide(LoggerLive)
+      )
+    ).not.toThrow()
+  })
+
+  test("circular requirements throw CircularDependency", () => {
+    const Ping = service<{ ping: true }>("ping")
+    const Pong = service<{ pong: true }>("pong")
+    const PingLive = effect(Ping, function*() {
+      yield* Pong
+      return { ping: true as const }
+    })
+    const PongLive = effect(Pong, function*() {
+      yield* Ping
+      return { pong: true as const }
+    })
+
+    expect(() => Plugin.mergeAll(PingLive, PongLive)).toThrow(CircularDependency)
+    try {
+      Plugin.mergeAll(PingLive, PongLive)
+    } catch (error) {
+      expect(error).toBeInstanceOf(CircularDependency)
+      expect((error as CircularDependency).path.length).toBeGreaterThanOrEqual(3)
+      expect((error as CircularDependency).path[0]).toBe(
+        (error as CircularDependency).path.at(-1)
+      )
+    }
   })
 })

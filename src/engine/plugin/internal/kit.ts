@@ -5,6 +5,7 @@ export const PluginServiceBrand: unique symbol = Symbol.for("effect-ts-cordis/Pl
 
 export type PluginService<Shape> = Context.Service<Shape, Shape> & {
   readonly [PluginServiceBrand]: true
+  /** Display / Effect Context key. Identity for dedup is the tag reference itself. */
   readonly pluginKey: string
 }
 
@@ -17,9 +18,17 @@ export class InvalidPluginProbeYield extends Schema.TaggedError<InvalidPluginPro
   description: Schema.String
 }) {}
 
-/** Two different nodes declare the same `provides` pluginKey in one graph. */
+/**
+ * Two different nodes provide the same service identity in one graph.
+ * Triggered by the same PluginService reference, or by two tags that share a pluginKey.
+ */
 export class DuplicateProvide extends Schema.TaggedError<DuplicateProvide>()("DuplicateProvide", {
   pluginKey: Schema.String
+}) {}
+
+/** Dependency cycle among graph nodes (requirements → providers). */
+export class CircularDependency extends Schema.TaggedError<CircularDependency>()("CircularDependency", {
+  path: Schema.Array(Schema.String)
 }) {}
 
 /** Plain `yield someGen()` (not yield*) surfaces a Generator object during probe. */

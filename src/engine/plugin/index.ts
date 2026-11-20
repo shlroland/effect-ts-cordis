@@ -1,5 +1,6 @@
 export { effect, gen, merge, mergeAll, Plugin, provide, service } from "./internal/core.ts"
 export {
+  CircularDependency,
   describe,
   DuplicateProvide,
   InvalidPluginProbeYield,
