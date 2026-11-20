@@ -1,4 +1,5 @@
 import { Context, Effect } from "effect"
+import { dual } from "effect/Function"
 import {
   describe,
   InvalidPluginProbeYield,
@@ -80,9 +81,60 @@ export const effect = <Shape, Eff extends Effect.Effect<any, any, any>, AEff ext
   }])
 }
 
+export const mergeAll = <const Graphs extends ReadonlyArray<PluginGraph<any, any, any>>>(
+  ...graphs: Graphs
+): PluginGraph<
+  Graphs[number] extends PluginGraph<infer A, any, any> ? A : never,
+  Graphs[number] extends PluginGraph<any, infer E, any> ? E : never,
+  Graphs[number] extends PluginGraph<any, any, infer R> ? R : never
+> => makeGraph(graphs.flatMap((graph) => [...graph.nodes]) as any)
+
+export const merge: {
+  <A2, E2, R2>(
+    that: PluginGraph<A2, E2, R2>
+  ): <A, E, R>(self: PluginGraph<A, E, R>) => PluginGraph<A | A2, E | E2, R | R2>
+  <A, E, R, A2, E2, R2>(
+    self: PluginGraph<A, E, R>,
+    that: PluginGraph<A2, E2, R2>
+  ): PluginGraph<A | A2, E | E2, R | R2>
+} = dual(2, (self: PluginGraph<any, any, any>, that: PluginGraph<any, any, any>) => mergeAll(self, that))
+
+/**
+ * Feed `dependency` into `self` (Layer.provide style).
+ * Graph nodes stay separate: dependency nodes first, then self — no fused effect.
+ *
+ * Type aligns with `Layer.provide`:
+ *   Layer<ROut2, E|E2, RIn | Exclude<RIn2, ROut>>
+ * → PluginGraph<A, E|E2, R2 | Exclude<R, A2>>
+ * i.e. keep self's success `A`, union errors, reduce self's `R` by dependency's `A`.
+ *
+ * ```ts
+ * BotLive.pipe(Plugin.provide(DatabaseLive), Plugin.provide(LoggerLive))
+ * Plugin.provide(BotLive, DatabaseLive)
+ * ```
+ */
+export const provide: {
+  <A2, E2, R2>(
+    dependency: PluginGraph<A2, E2, R2>
+  ): <A, E, R>(
+    self: PluginGraph<A, E, R>
+  ) => PluginGraph<A, E | E2, R2 | Exclude<R, A2>>
+  <A, E, R, A2, E2, R2>(
+    self: PluginGraph<A, E, R>,
+    dependency: PluginGraph<A2, E2, R2>
+  ): PluginGraph<A, E | E2, R2 | Exclude<R, A2>>
+} = dual(
+  2,
+  (self: PluginGraph<any, any, any>, dependency: PluginGraph<any, any, any>) =>
+    makeGraph([...dependency.nodes, ...self.nodes]) as any
+)
+
 /** Author-facing API object (Layer-like). */
 export const Plugin = {
   service,
   gen,
-  effect
+  effect,
+  merge,
+  mergeAll,
+  provide
 } as const

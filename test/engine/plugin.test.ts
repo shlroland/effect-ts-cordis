@@ -148,3 +148,77 @@ describe("Plugin.effect", () => {
     expect(node.provides[0]).toBe(Database)
   })
 })
+
+describe("Plugin.merge / provide", () => {
+  const DatabaseLive = effect(Database, function*() {
+    return { query: (sql: string) => `ok:${sql}` } satisfies Db
+  })
+  const LoggerLive = effect(Logger, function*() {
+    return { info: (_msg: string) => undefined } satisfies Log
+  })
+  const Bot = service<{ ready: true }>("bot")
+  const BotLive = effect(Bot, function*() {
+    yield* Database
+    yield* Logger
+    return { ready: true as const }
+  })
+
+  test("mergeAll concatenates nodes without fusing", () => {
+    const graph = Plugin.mergeAll(DatabaseLive, LoggerLive, BotLive)
+    expect(graph.nodes).toHaveLength(3)
+    expect(graph.nodes.map((n) => n.provides.map((s) => s.pluginKey))).toEqual([
+      ["database"],
+      ["logger"],
+      ["bot"]
+    ])
+  })
+
+  test("merge data-first matches pipe(Plugin.merge)", () => {
+    const viaPipe = DatabaseLive.pipe(Plugin.merge(LoggerLive))
+    const viaCall = Plugin.merge(DatabaseLive, LoggerLive)
+    expect(viaPipe.nodes).toHaveLength(2)
+    expect(viaCall.nodes).toHaveLength(2)
+    expect(viaPipe.nodes.map((n) => n.provides[0]?.pluginKey)).toEqual(
+      viaCall.nodes.map((n) => n.provides[0]?.pluginKey)
+    )
+  })
+
+  test("provide puts dependency nodes before self", () => {
+    const graph = BotLive.pipe(
+      Plugin.provide(DatabaseLive),
+      Plugin.provide(LoggerLive)
+    )
+    expect(graph.nodes).toHaveLength(3)
+    // Logger provided last → appears first among deps, then Database, then Bot
+    expect(graph.nodes.map((n) => n.provides[0]?.pluginKey)).toEqual([
+      "logger",
+      "database",
+      "bot"
+    ])
+    // Nodes remain separate (Bot still has its own requirements on its node)
+    expect(graph.nodes[2]!.requirements.map((s) => s.pluginKey)).toEqual([
+      "database",
+      "logger"
+    ])
+  })
+
+  test("provide data-first matches pipe", () => {
+    const viaPipe = BotLive.pipe(Plugin.provide(DatabaseLive))
+    const viaCall = Plugin.provide(BotLive, DatabaseLive)
+    expect(viaPipe.nodes.map((n) => n.provides[0]?.pluginKey)).toEqual(
+      viaCall.nodes.map((n) => n.provides[0]?.pluginKey)
+    )
+  })
+
+  test("provide reduces Effect R (Exclude self.R by dependency.A)", () => {
+    // BotLive R includes Db | Log; after both provides, remaining R should be never.
+    const app = BotLive.pipe(
+      Plugin.provide(DatabaseLive),
+      Plugin.provide(LoggerLive)
+    )
+    type AppR = typeof app extends PluginGraph<any, any, infer R> ? R : never
+    const _assertNever: [AppR] extends [never] ? true : false = true
+    void _assertNever
+    expect(app.nodes).toHaveLength(3)
+  })
+})
