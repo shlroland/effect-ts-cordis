@@ -7,6 +7,13 @@ export interface UseOptions {
   readonly name?: string | undefined
 }
 
+const nodeName = (node: PluginNode<any, any, any>, index: number): string => {
+  if (node.provides.length > 0) {
+    return node.provides.map((tag) => tag.pluginKey).join("+")
+  }
+  return `anonymous#${index}`
+}
+
 const mountNode = (
   registry: Registry,
   node: PluginNode<any, any, any>
@@ -28,31 +35,46 @@ const mountNode = (
 /**
  * Cold-path mount of a PluginGraph into a Registry.
  *
- * Assumes requirements are already in the Registry or satisfied by earlier
- * nodes in `graph.nodes` (Plugin.provide order). No Pending-wait / notify yet.
+ * One child Instance per node (Scope-forked from the root). Assumes requirements
+ * are already in the Registry or satisfied by earlier nodes. No Pending-wait yet.
  */
 export const use = Effect.fnUntraced(function*(
   graph: PluginGraph<any, any, any>,
   options?: UseOptions
 ) {
   const registry = yield* RegistryTag
-  const instance = yield* createInstance({
+  const root = yield* createInstance({
     name: options?.name ?? "app"
   })
 
-  yield* instance.transition("Loading")
+  yield* root.transition("Loading")
 
   const exit = yield* Effect.exit(
-    Effect.forEach(graph.nodes, (node) => mountNode(registry, node), {
-      concurrency: 1
-    })
+    Effect.forEach(
+      graph.nodes,
+      (node, index) =>
+        Effect.gen(function*() {
+          const child = yield* createInstance({
+            name: nodeName(node, index),
+            parent: root
+          })
+          yield* child.transition("Loading")
+          const nodeExit = yield* Effect.exit(mountNode(registry, node))
+          if (Exit.isFailure(nodeExit)) {
+            yield* child.transition("Failed")
+            return yield* Effect.failCause(nodeExit.cause)
+          }
+          yield* child.transition("Active")
+        }),
+      { concurrency: 1 }
+    )
   )
 
   if (Exit.isFailure(exit)) {
-    yield* instance.transition("Failed")
+    yield* root.transition("Failed")
     return yield* Effect.failCause(exit.cause)
   }
 
-  yield* instance.transition("Active")
-  return instance
+  yield* root.transition("Active")
+  return root
 })

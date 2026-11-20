@@ -6,6 +6,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
+import { dispose } from "../../src/engine/Instance/internal/lifecycle.ts"
 import { use } from "../../src/engine/Instance/internal/use.ts"
 import { effect, Plugin, service } from "../../src/engine/Plugin/internal/core.ts"
 import { RegistryLive, RegistryTag } from "../../src/engine/registry.ts"
@@ -83,6 +84,22 @@ describe("Instance.use (cold path)", () => {
       // BotLive alone still requires Database + Logger; neither is provided yet.
       const error = yield* Effect.flip(use(BotLive, { name: "bot" }))
       expect(error).toMatchObject({ _tag: "ServiceNotFound" })
+    })))
+  })
+
+  test("creates one child Instance per graph node; dispose cascades", () => {
+    run(withRegistry(Effect.gen(function*() {
+      const root = yield* use(AppLive, { name: "app" })
+      const children = yield* root.children
+      expect(children.map((c) => c.name).toSorted()).toEqual(["bot", "database", "logger"])
+      for (const child of children) {
+        expect(yield* child.status).toBe("Active")
+      }
+      yield* dispose(root)
+      expect(yield* root.status).toBe("Disposed")
+      for (const child of children) {
+        expect(yield* child.status).toBe("Disposed")
+      }
     })))
   })
 })

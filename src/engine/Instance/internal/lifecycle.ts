@@ -1,4 +1,4 @@
-import { Effect, Exit, Ref, Schema, Scope } from "effect"
+import { Effect, Exit, Option, Ref, Schema, Scope } from "effect"
 
 export const InstanceStatus = Schema.Literals([
   "Pending",
@@ -31,6 +31,8 @@ const canTransition = (from: InstanceStatus, to: InstanceStatus): boolean => All
 
 export interface CreateInstanceOptions {
   readonly name: string
+  /** If set, child Scope is forked from this; parent close cascades. */
+  readonly parent?: Instance | undefined
 }
 
 export interface Instance {
@@ -38,13 +40,19 @@ export interface Instance {
   readonly scope: Scope.Closeable
   readonly status: Effect.Effect<InstanceStatus>
   readonly transition: (to: InstanceStatus) => Effect.Effect<void, IllegalInstanceTransition>
+  readonly children: Effect.Effect<ReadonlyArray<Instance>>
+  readonly registerChild: (child: Instance) => Effect.Effect<void>
 }
 
 export const createInstance = Effect.fnUntraced(function*(
   options: CreateInstanceOptions
 ): Effect.fn.Return<Instance> {
-  const scope = yield* Scope.make("sequential")
+  const scope = yield* Option.match(Option.fromUndefinedOr(options.parent), {
+    onNone: () => Scope.make("sequential"),
+    onSome: (parent) => Scope.fork(parent.scope)
+  })
   const statusRef = yield* Ref.make<InstanceStatus>("Pending")
+  const childrenRef = yield* Ref.make<ReadonlyArray<Instance>>([])
 
   yield* Scope.addFinalizer(scope, Ref.set(statusRef, "Disposed"))
 
@@ -60,12 +68,20 @@ export const createInstance = Effect.fnUntraced(function*(
     yield* Ref.set(statusRef, to)
   })
 
-  return {
+  const instance: Instance = {
     name: options.name,
     scope,
     status: Ref.get(statusRef),
-    transition
+    transition,
+    children: Ref.get(childrenRef),
+    registerChild: (child) => Ref.update(childrenRef, (children) => [...children, child])
   }
+
+  if (options.parent !== undefined) {
+    yield* options.parent.registerChild(instance)
+  }
+
+  return instance
 })
 
 export const dispose = Effect.fnUntraced(function*(instance: Instance): Effect.fn.Return<void> {

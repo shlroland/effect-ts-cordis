@@ -105,4 +105,14 @@ describe("Instance", () => {
       expect(yield* instance.status).toBe("Disposed")
     }))
   })
+
+  test("dispose parent disposes forked child and lists children", () => {
+    run(Effect.gen(function*() {
+      const parent = yield* createInstance({ name: "root" })
+      const child = yield* createInstance({ name: "child", parent })
+      expect((yield* parent.children).map((c) => c.name)).toEqual(["child"])
+      yield* dispose(parent)
+      expect(yield* child.status).toBe("Disposed")
+    }))
+  })
 })
