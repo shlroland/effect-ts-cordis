@@ -1,6 +1,6 @@
 import { Effect, Exit } from "effect"
 import type { PluginGraph, PluginNode } from "../../Plugin/internal/graph.ts"
-import type { Registry } from "../../registry.ts"
+import { type Registry, RegistryTag } from "../../registry.ts"
 import { createInstance } from "./lifecycle.ts"
 
 export interface UseOptions {
@@ -32,10 +32,10 @@ const mountNode = (
  * nodes in `graph.nodes` (Plugin.provide order). No Pending-wait / notify yet.
  */
 export const use = Effect.fnUntraced(function*(
-  registry: Registry,
   graph: PluginGraph<any, any, any, any>,
   options?: UseOptions
 ) {
+  const registry = yield* RegistryTag
   const instance = yield* createInstance({
     name: options?.name ?? "app"
   })

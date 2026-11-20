@@ -1,4 +1,4 @@
-import { Context, Effect, Option, Ref, Schema } from "effect"
+import { Context, Effect, Layer, Option, Ref, Schema } from "effect"
 
 export class ServiceNotFound extends Schema.TaggedError<ServiceNotFound>()("ServiceNotFound", {
   /** Context / Plugin service key string (`tag.key`). */
@@ -19,6 +19,9 @@ export interface Registry {
   readonly unregister: <I, S>(tag: Context.Key<I, S>) => Effect.Effect<void>
 }
 
+/** Effect Context tag for the app-scoped Registry (one per runtime tree). */
+export const RegistryTag = Context.Service<Registry>("effect-ts-cordis/Registry")
+
 export const createRegistry = Effect.fnUntraced(function*(): Effect.fn.Return<Registry> {
   const store = yield* Ref.make(Context.empty() as Context.Context<any>)
 
@@ -38,3 +41,6 @@ export const createRegistry = Effect.fnUntraced(function*(): Effect.fn.Return<Re
 
   return { provide, get, unregister }
 })
+
+/** Default Layer: construct a Registry and bind it to {@link RegistryTag}. */
+export const RegistryLive = Layer.effect(RegistryTag, createRegistry())
