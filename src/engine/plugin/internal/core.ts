@@ -2,20 +2,18 @@ import { Context, Effect } from "effect"
 import { dual } from "effect/Function"
 import {
   CircularDependency,
-  describe,
+  type CoverFn,
   DuplicateProvide,
-  InvalidPluginProbeYield,
-  isGenerator,
+  InvalidRequirement,
   isPluginService,
   makeGraph,
   type PluginGraph,
   type PluginNode,
   type PluginService,
-  PluginServiceBrand,
-  stubFor
+  PluginServiceBrand
 } from "./kit.ts"
 
-/** Brand a Context.Service so Plugin.gen can recognize `yield* Database`. */
+/** Brand a Context.Service for Plugin graph identity (requires / provides / dedup). */
 export const service = <Shape>(key: string): PluginService<Shape> => {
   const tag = Context.Service<Shape>(key)
   return Object.assign(tag, {
@@ -24,63 +22,80 @@ export const service = <Shape>(key: string): PluginService<Shape> => {
   })
 }
 
-export const gen = <Eff extends Effect.Effect<any, any, any>, AEff>(
-  fn: () => Generator<Eff, AEff, never>
-): PluginGraph<AEff, Effect.Error<Eff>, Effect.Services<Eff>> => {
+const normalizeRequires = (
+  requires: ReadonlyArray<PluginService<any>>,
+  exclude?: PluginService<any>
+): Array<PluginService<any>> => {
+  const out: Array<PluginService<any>> = []
   const seen = new Set<PluginService<any>>()
-  const requirements: Array<PluginService<any>> = []
-
-  const it = fn()
-  let step = it.next()
-
-  while (!step.done) {
-    const yielded = step.value
-    if (isPluginService(yielded)) {
-      if (!seen.has(yielded)) {
-        seen.add(yielded)
-        requirements.push(yielded)
-      }
-      step = it.next(stubFor() as never)
+  for (const tag of requires) {
+    if (!isPluginService(tag)) {
+      throw new InvalidRequirement({
+        description: `Plugin requires entries must be Plugin.service tags. Got: ${String(tag)}`
+      })
+    }
+    if (exclude !== undefined && tag === exclude) {
       continue
     }
-    // Ordinary Effects / nested Generators are for the real run — do not dry-run them.
-    // `yield* innerGen()` is flattened; this branch is for `yield gen()`.
-    if (Effect.isEffect(yielded) || isGenerator(yielded)) {
-      step = it.next(stubFor() as never)
+    if (seen.has(tag)) {
       continue
     }
-    throw new InvalidPluginProbeYield({
-      description: `Plugin.gen probe: yielded a value that is not a Plugin.service, Effect, or Generator. `
-        + `yield* Plugin.service(...) is collected; Effects and Generators are skipped. `
-        + `Got: ${describe(yielded)}`
-    })
+    seen.add(tag)
+    out.push(tag)
   }
+  return out
+}
 
+/**
+ * Build a single-node graph with explicit hot-load requirements.
+ * Cover: body `R ⊆ IdentifiersOf(requires)` (see `CoverFn`). Ambient-free APIs (e.g. log) are fine;
+ * services that widen `R` (e.g. Scope) must be listed or provided by the host.
+ */
+export const gen = <
+  const Requires extends ReadonlyArray<PluginService<any>>,
+  Eff extends Effect.Effect<any, any, any>,
+  AEff
+>(
+  requires: Requires,
+  fn: CoverFn<Requires, Eff, AEff>
+): PluginGraph<AEff, Effect.Error<Eff>, Effect.Services<Eff>> => {
   const pluginNode: PluginNode<AEff, Effect.Error<Eff>, Effect.Services<Eff>> = {
-    requirements,
+    requirements: normalizeRequires(requires),
     provides: [],
-    effect: Effect.gen(fn) as Effect.Effect<AEff, Effect.Error<Eff>, Effect.Services<Eff>>
+    effect: Effect.gen(fn as () => Generator<Eff, AEff, never>) as Effect.Effect<
+      AEff,
+      Effect.Error<Eff>,
+      Effect.Services<Eff>
+    >
   }
-
   return makeGraph([pluginNode])
 }
 
 /**
- * Layer-like node: probe `requirements` from `fn`, declare `provides: [tag]`.
+ * Layer-like node: explicit `requires`, `provides: [tag]`.
+ * Cover: body `R ⊆ IdentifiersOf(requires)`. Listing `tag` itself is ignored at runtime (no self-wait).
  * Success value of `fn` should be the implementation for `tag` (`AEff extends Shape`).
- * Yielding `tag` itself is dropped from requirements to avoid a self-wait cycle.
  */
-export const effect = <Shape, Eff extends Effect.Effect<any, any, any>, AEff extends Shape>(
+export const effect = <
+  Shape,
+  const Requires extends ReadonlyArray<PluginService<any>>,
+  Eff extends Effect.Effect<any, any, any>,
+  AEff extends Shape
+>(
   tag: PluginService<Shape>,
-  fn: () => Generator<Eff, AEff, never>
+  requires: Requires,
+  fn: CoverFn<Requires, Eff, AEff>
 ): PluginGraph<AEff, Effect.Error<Eff>, Effect.Services<Eff>> => {
-  const graph = gen(fn)
-  const node = graph.nodes[0]!
-  return makeGraph([{
-    requirements: node.requirements.filter((s) => s !== tag),
+  const pluginNode: PluginNode<AEff, Effect.Error<Eff>, Effect.Services<Eff>> = {
+    requirements: normalizeRequires(requires, tag),
     provides: [tag],
-    effect: node.effect
-  }])
+    effect: Effect.gen(fn as () => Generator<Eff, AEff, never>) as Effect.Effect<
+      AEff,
+      Effect.Error<Eff>,
+      Effect.Services<Eff>
+    >
+  }
+  return makeGraph([pluginNode])
 }
 
 const nodeLabel = (node: PluginNode<any, any, any>, index: number): string => {
@@ -212,14 +227,7 @@ export const merge: {
  * Graph nodes stay separate: dependency nodes first, then self — no fused effect.
  *
  * Type aligns with `Layer.provide`:
- *   Layer<ROut2, E|E2, RIn | Exclude<RIn2, ROut>>
  * → PluginGraph<A, E|E2, R2 | Exclude<R, A2>>
- * i.e. keep self's success `A`, union errors, reduce self's `R` by dependency's `A`.
- *
- * ```ts
- * BotLive.pipe(Plugin.provide(DatabaseLive), Plugin.provide(LoggerLive))
- * Plugin.provide(BotLive, DatabaseLive)
- * ```
  */
 export const provide: {
   <A2, E2, R2>(

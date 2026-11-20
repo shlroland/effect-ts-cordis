@@ -9,12 +9,41 @@ export type PluginService<Shape> = Context.Service<Shape, Shape> & {
   readonly pluginKey: string
 }
 
+/**
+ * Effect `R` identifiers covered by an explicit `requires` list.
+ * Cover: `[Effect.Services<Eff>] extends [IdentifiersOf<Requires>]` (`R ⊆ Ids`).
+ * Empty `requires` → `never` (not `unknown` — bare `[number]` on `[]` is unsafe).
+ */
+export type IdentifiersOf<Req extends ReadonlyArray<Context.Key<any, any>>> = [Req[number]] extends [never] ? never
+  : Req[number] extends Context.Key<infer I, any> ? I
+  : never
+
+/** Compile-time signal when body `R` is not covered by `requires`. */
+export type CoverMismatch<Listed, R> = {
+  readonly _tag: "CoverMismatch"
+  /** Services the body needs */
+  readonly R: R
+  /** Identifiers listed in `requires` */
+  readonly listed: Listed
+}
+
+/**
+ * Generator factory accepted by `gen` / `effect` only when `R ⊆ IdentifiersOf<Requires>`.
+ */
+export type CoverFn<
+  Requires extends ReadonlyArray<Context.Key<any, any>>,
+  Eff extends Effect.Effect<any, any, any>,
+  AEff
+> = [Effect.Services<Eff>] extends [IdentifiersOf<Requires>] ? () => Generator<Eff, AEff, never>
+  : CoverMismatch<IdentifiersOf<Requires>, Effect.Services<Eff>>
+
 export const isPluginService = <Shape>(service: unknown): service is PluginService<Shape> =>
   (typeof service === "object" || typeof service === "function")
   && service !== null
   && PluginServiceBrand in service
 
-export class InvalidPluginProbeYield extends Schema.TaggedError<InvalidPluginProbeYield>()("InvalidPluginProbeYield", {
+/** A `requires` entry was not a Plugin.service tag. */
+export class InvalidRequirement extends Schema.TaggedError<InvalidRequirement>()("InvalidRequirement", {
   description: Schema.String
 }) {}
 
@@ -31,14 +60,6 @@ export class CircularDependency extends Schema.TaggedError<CircularDependency>()
   path: Schema.Array(Schema.String)
 }) {}
 
-/** Plain `yield someGen()` (not yield*) surfaces a Generator object during probe. */
-export const isGenerator = (value: unknown): value is Generator<unknown, unknown, unknown> =>
-  typeof value === "object"
-  && value !== null
-  && typeof (value as Generator).next === "function"
-  && typeof (value as Generator).throw === "function"
-  && typeof (value as Generator).return === "function"
-
 /**
  * Layer-like plugin node. Named PluginNode so the `Plugin` API object can share
  * the author-facing `Plugin.*` namespace without a type/value export clash.
@@ -47,25 +68,6 @@ export interface PluginNode<A, E = never, R = never> {
   readonly requirements: ReadonlyArray<PluginService<any>>
   readonly provides: ReadonlyArray<PluginService<any>>
   readonly effect: Effect.Effect<A, E, R>
-}
-
-export const stubFor = (): unknown => {
-  const stub: unknown = new Proxy(function() {}, {
-    get: () => stubFor(),
-    apply: () => stubFor()
-  })
-  return stub
-}
-
-export const describe = (value: unknown): string => {
-  if (value === null || value === undefined) return String(value)
-  if (
-    (typeof value === "object" || typeof value === "function") && value !== null
-    && "key" in value
-  ) {
-    return `Service(${String((value as { key: unknown }).key)})`
-  }
-  return Object.prototype.toString.call(value)
 }
 
 /**

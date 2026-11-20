@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Context, Effect } from "effect"
 import { effect, gen, Plugin, service } from "../../src/engine/plugin/internal/core.ts"
 import {
   CircularDependency,
   DuplicateProvide,
-  InvalidPluginProbeYield,
+  InvalidRequirement,
   type PluginGraph,
   type PluginNode
 } from "../../src/engine/plugin/internal/kit.ts"
@@ -27,16 +27,19 @@ const onlyNode = <A, E, R>(graph: PluginGraph<A, E, R>): PluginNode<A, E, R> => 
 }
 
 describe("Plugin.gen", () => {
-  test("returns a single-node PluginGraph", () => {
-    const graph = gen(function*() {
+  test("returns a single-node PluginGraph with explicit requires", () => {
+    const graph = gen([], function*() {
       return "ok" as const
     })
     expect(graph.nodes).toHaveLength(1)
     expect(typeof graph.pipe).toBe("function")
+    expect(onlyNode(graph).requirements).toEqual([])
   })
 
-  test("collects branded services into requirements", () => {
-    const node = onlyNode(gen(function*() {
+  test("records explicit requires (not inferred from yields)", () => {
+    const node = onlyNode(gen([Database, Logger], function*() {
+      // Body can use Effect freely; listing drives hot-load waits.
+      yield* Effect.log("boot")
       const db = yield* Database
       const log = yield* Logger
       log.info(db.query("select 1"))
@@ -47,29 +50,23 @@ describe("Plugin.gen", () => {
     expect(node.provides).toEqual([])
   })
 
-  test("dedupes the same service yielded twice", () => {
-    const node = onlyNode(gen(function*() {
-      yield* Database
-      yield* Database
+  test("dedupes the same tag listed twice in requires", () => {
+    const node = onlyNode(gen([Database, Database], function*() {
       return "ok" as const
     }))
-
     expect(node.requirements.map((s) => s.pluginKey)).toEqual(["database"])
   })
 
-  test("skips ordinary Effects during probe and still collects services", () => {
-    const node = onlyNode(gen(function*() {
-      yield* Effect.log("probe should skip this")
-      const db = yield* Database
-      yield* Effect.succeed(db.query("x"))
+  test("cover allows unused requires entries", () => {
+    const node = onlyNode(gen([Database, Logger], function*() {
+      yield* Database
       return "ok" as const
     }))
-
-    expect(node.requirements.map((s) => s.pluginKey)).toEqual(["database"])
+    expect(node.requirements.map((s) => s.pluginKey)).toEqual(["database", "logger"])
   })
 
   test("real effect runs with provided services", () => {
-    const node = onlyNode(gen(function*() {
+    const node = onlyNode(gen([Database], function*() {
       yield* Effect.log("hello")
       const db = yield* Database
       return db.query("select 1")
@@ -85,44 +82,19 @@ describe("Plugin.gen", () => {
     expect(result).toBe("ok:select 1")
   })
 
-  test("skips nested Generators yielded without yield*", () => {
-    const node = onlyNode(gen(function*() {
-      yield (function*() {
-        yield* Database
-        return "inner"
-      })() as never
-      yield* Logger
-      return "ok" as const
-    }))
-
-    expect(node.requirements.map((s) => s.pluginKey)).toEqual(["logger"])
-  })
-
-  test("collects services from yield* nested Generators (flattened)", () => {
-    const node = onlyNode(gen(function*() {
-      yield* (function*() {
-        yield* Database
-        return "inner"
-      })()
-      return "ok" as const
-    }))
-
-    expect(node.requirements.map((s) => s.pluginKey)).toEqual(["database"])
-  })
-
-  test("throws InvalidPluginProbeYield for non-service, non-Effect, non-Generator yields", () => {
+  test("rejects non-Plugin.service requires entries", () => {
+    const bare = Context.Service<Db>("database")
     expect(() =>
-      gen(function*() {
-        yield 42 as never
+      gen([bare as never], function*() {
         return "ok" as const
       })
-    ).toThrow(InvalidPluginProbeYield)
+    ).toThrow(InvalidRequirement)
   })
 })
 
 describe("Plugin.effect", () => {
-  test("declares provides and keeps foreign requirements", () => {
-    const node = onlyNode(effect(Database, function*() {
+  test("declares provides and explicit requires", () => {
+    const node = onlyNode(effect(Database, [Logger], function*() {
       const log = yield* Logger
       log.info("boot")
       return {
@@ -134,9 +106,8 @@ describe("Plugin.effect", () => {
     expect(node.requirements.map((s) => s.pluginKey)).toEqual(["logger"])
   })
 
-  test("drops self-tag from requirements to avoid self-wait", () => {
-    const node = onlyNode(effect(Database, function*() {
-      yield* Database
+  test("drops self-tag from requires to avoid self-wait", () => {
+    const node = onlyNode(effect(Database, [Database], function*() {
       return {
         query: (sql: string) => sql
       }
@@ -147,7 +118,7 @@ describe("Plugin.effect", () => {
   })
 
   test("Plugin namespace exposes effect", () => {
-    const node = onlyNode(Plugin.effect(Database, function*() {
+    const node = onlyNode(Plugin.effect(Database, [], function*() {
       return { query: (sql: string) => sql }
     }))
     expect(node.provides.map((s) => s.pluginKey)).toEqual(["database"])
@@ -156,14 +127,14 @@ describe("Plugin.effect", () => {
 })
 
 describe("Plugin.merge / provide", () => {
-  const DatabaseLive = effect(Database, function*() {
+  const DatabaseLive = effect(Database, [], function*() {
     return { query: (sql: string) => `ok:${sql}` } satisfies Db
   })
-  const LoggerLive = effect(Logger, function*() {
+  const LoggerLive = effect(Logger, [], function*() {
     return { info: (_msg: string) => undefined } satisfies Log
   })
   const Bot = service<{ ready: true }>("bot")
-  const BotLive = effect(Bot, function*() {
+  const BotLive = effect(Bot, [Database, Logger], function*() {
     yield* Database
     yield* Logger
     return { ready: true as const }
@@ -195,13 +166,11 @@ describe("Plugin.merge / provide", () => {
       Plugin.provide(LoggerLive)
     )
     expect(graph.nodes).toHaveLength(3)
-    // Logger provided last → appears first among deps, then Database, then Bot
     expect(graph.nodes.map((n) => n.provides[0]?.pluginKey)).toEqual([
       "logger",
       "database",
       "bot"
     ])
-    // Nodes remain separate (Bot still has its own requirements on its node)
     expect(graph.nodes[2]!.requirements.map((s) => s.pluginKey)).toEqual([
       "database",
       "logger"
@@ -232,7 +201,7 @@ describe("Plugin.merge / provide", () => {
   })
 
   test("duplicate provide of the same PluginService tag across nodes throws", () => {
-    const DatabaseLive2 = effect(Database, function*() {
+    const DatabaseLive2 = effect(Database, [], function*() {
       return { query: (sql: string) => sql } satisfies Db
     })
     expect(() => Plugin.mergeAll(DatabaseLive, DatabaseLive2)).toThrow(DuplicateProvide)
@@ -243,7 +212,7 @@ describe("Plugin.merge / provide", () => {
 
   test("different tags with the same pluginKey still conflict (strict)", () => {
     const DatabaseB = service<Db>("database")
-    const DatabaseLiveB = effect(DatabaseB, function*() {
+    const DatabaseLiveB = effect(DatabaseB, [], function*() {
       return { query: (sql: string) => sql } satisfies Db
     })
     expect(Database).not.toBe(DatabaseB)
@@ -263,11 +232,11 @@ describe("Plugin.merge / provide", () => {
   test("circular requirements throw CircularDependency", () => {
     const Ping = service<{ ping: true }>("ping")
     const Pong = service<{ pong: true }>("pong")
-    const PingLive = effect(Ping, function*() {
+    const PingLive = effect(Ping, [Pong], function*() {
       yield* Pong
       return { ping: true as const }
     })
-    const PongLive = effect(Pong, function*() {
+    const PongLive = effect(Pong, [Ping], function*() {
       yield* Ping
       return { pong: true as const }
     })

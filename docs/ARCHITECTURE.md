@@ -226,40 +226,41 @@ yield * Instance.use(AppLive).pipe(
 )
 ```
 
-### 静态 `R` 与动态等待：`Plugin.service` + `Plugin.gen` 探测收集
+### 静态 `R` 与动态等待：显式 `requires` + 普通 Effect 正文
 
-|              | Effect `R`                      | 运行时等待列表                          |
-| ------------ | ------------------------------- | --------------------------------------- |
-| 何时知道依赖 | 编译期（`yield*` 自动加宽 `R`） | 定义 Plugin 时固化为值级 `requirements` |
-| 何时满足     | 真跑时由局部 Context 提供       | Instance 等 Registry 齐后再 Loading     |
-| 问题         | 类型会擦除                      | 不能从裸 `Layer`/`Effect` 反推 `R`      |
+|              | Effect `R`                      | 运行时等待列表                       |
+| ------------ | ------------------------------- | ------------------------------------ |
+| 何时知道依赖 | 编译期（`yield*` 自动加宽 `R`） | 定义时**显式**传入的 `requires` 数组 |
+| 何时满足     | 真跑时由局部 Context 提供       | Instance 等 Registry 齐后再 Loading  |
+| 问题         | 类型会擦除                      | 不能从裸 `Layer`/`Effect` 反推 `R`   |
 
 约定（强制）：
 
-1. **可注入依赖必须由 `Plugin.service` / `Plugin.tag` 创建**（品牌化 Service；`Context.Service` 是 function，品牌判定须含 `typeof === "function"`），不得靠裸 Tag 充当热加载依赖。
+1. **热加载等待清单必须是 `Plugin.service` 品牌 Tag**（不得靠裸 `Context.Service` 充当 hot-load 依赖）。
 2. **`Plugin.service` 产标识；`Plugin.effect` / `Plugin.gen` / `Plugin.layer` 产实现（节点）**。标识不必是 gen 的返回值。
-3. **`Plugin.gen` 本质是对 `Effect.gen` 的包装**：定义时探测驱动 generator；`yield` 出品牌 Service → 记入 `requirements`，`next(stub)`；正文仍 `Effect.gen(f)` 供真跑。
-4. **类型推断对齐 `Effect.gen`**：用公开工具类型 `Effect.Error<Eff>` / `Effect.Services<Eff>`（及 `Effect.Success`）提取 `E`/`R`，不要手写 GenError/GenServices；勿把 `R` 默认成 `never`。`Effect.gen` 内部 never 安全提取与公开 helper 在赋值上可能需一次窄 `as`。
-5. 作者面：直接 `yield* Database`，不必手写 `inject` 数组或 `use(Database)`。
-6. Instance Loading：按 `requirements` 从 committed view 取实例 → 局部 `provideService` → 跑正文；`R` 只在**本次 Active 期间**局部满足。
+3. **`requires` 显式声明**（`gen(requires, fn)` / `effect(tag, requires, fn)`）。**不探测** generator、不 stub；热插拔只认 `requires`。
+4. **Cover 约束**：`Effect.Services<Eff> ⊆ IdentifiersOf<Requires>`（`requires` 足以覆盖正文 `R`）。漏列编译期报错；多列允许。`Effect.log` 等不扩 `R` 的 API 可自由用；会扩 `R` 的 ambient（如 `Scope`）须列入或由宿主提供。
+5. **类型推断对齐 `Effect.gen`**：用 `Effect.Error` / `Effect.Services` / `Effect.Success`；勿把 `R` 默认成 `never`。
+6. 作者面：`yield* Database` 进 Effect `R`；`requires: [Database]` 驱动 Instance 等待——二者由 cover 对齐。
+7. Instance Loading：按 `requirements` 从 committed view 取实例 → 局部 `provideService` → 跑正文；`R` 只在**本次 Active 期间**局部满足。
 
-探测收集的边角约定：
+边角约定：
 
-- **Stub 控制流**：依赖业务值的分支可能漏收集；动态分支用 `Plugin.requires(...)`，或约定等待清单不依赖业务分支。
-- **探测阶段**：优先只 `yield*` 品牌 Service；非 Plugin 效应须有明确策略（纯同步 / 跳过 / 报错）。
-- **自动收集范围** = 静态可知的品牌 `yield*`；动态 Tag 须显式补声明。
-- **不采用**干跑任意 Effect 收集依赖。
+- **`effect` 的 `requires` 含自身 tag** → 运行时丢弃（避免自等待）。
+- **同一 tag 在 `requires` 中重复** → 去重。
+- **非品牌条目** → `InvalidRequirement`。
+- **不采用**干跑 / 探测 / `requires ≡ R` 全等。
 
-最小可运行示意（探测收集）：[examples/plugin-gen-demo.ts](../examples/plugin-gen-demo.ts)（`bun examples/plugin-gen-demo.ts`）。其中临时 `Effect.provideService` 仅补洞演示；正式模型里实现节点也是 Plugin，经 `Plugin.provide` 组图后 `Instance.use`。
+最小可运行示意：[examples/plugin-gen-demo.ts](../examples/plugin-gen-demo.ts)（`bun examples/plugin-gen-demo.ts`）。正式模型里实现节点也是 Plugin，经 `Plugin.provide` 组图后 `Instance.use`。
 
 API 分工：
 
-| API                               | 产物        | 作用                                 |
-| --------------------------------- | ----------- | ------------------------------------ |
-| `Plugin.service` / `Plugin.tag`   | 品牌化标识  | `yield*` 可识别；登记 `requirements` |
-| `Plugin.effect` / `gen` / `layer` | Plugin 节点 | 探测 `requirements`；声明 `provides` |
-| `Plugin.provide` / `merge*`       | Plugin 图   | 类比 Layer 组拓扑（可 pipe）         |
-| `Instance.use`                    | Effect      | **一次**装载图；按节点等待 / 卸载    |
+| API                               | 产物        | 作用                                        |
+| --------------------------------- | ----------- | ------------------------------------------- |
+| `Plugin.service` / `Plugin.tag`   | 品牌化标识  | 图身份 / Registry；可出现在 `requires`      |
+| `Plugin.effect` / `gen` / `layer` | Plugin 节点 | 显式 `requires`；`effect` 另声明 `provides` |
+| `Plugin.provide` / `merge*`       | Plugin 图   | 类比 Layer 组拓扑（可 pipe）                |
+| `Instance.use`                    | Effect      | **一次**装载图；按节点等待 / 卸载           |
 
 其它约定：
 
@@ -311,7 +312,7 @@ src/
     service.ts
     promise.ts
 examples/
-  plugin-gen-demo.ts       # Plugin.gen 探测收集最小 demo
+  plugin-gen-demo.ts       # 显式 requires + Effect.gen 正文最小 demo
 test/
   engine/                  # 语义测试（inject 闭环优先）
   compat/                  # Phase2
@@ -330,14 +331,14 @@ flowchart LR
   S5 --> S6["S6: Cordis facade"]
 ```
 
-| 切片 | 内容                                                                                            |
-| ---- | ----------------------------------------------------------------------------------------------- |
-| S1   | 根上下文、`provide`/`get`、Instance 挂载、Scope finalizer 在 dispose 时必跑                     |
+| 切片 | 内容                                                                                                                                         |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1   | 根上下文、`provide`/`get`、Instance 挂载、Scope finalizer 在 dispose 时必跑                                                                  |
 | S2   | 按 Plugin `requirements` 就绪才 Loading→Active；依赖消失走 Unloading；**硬**：L-Unload + 父子级联；committed view / inertia 可弱（见差异表） |
-| S3   | `isolate` 子树独立/共享服务实现                                                                 |
-| S4   | `intercept` 配置合并链                                                                          |
-| S5   | 事件四模式 + 监听随 Instance 回收                                                               |
-| S6   | Cordis 门面与 spec 移植                                                                         |
+| S3   | `isolate` 子树独立/共享服务实现                                                                                                              |
+| S4   | `intercept` 配置合并链                                                                                                                       |
+| S5   | 事件四模式 + 监听随 Instance 回收                                                                                                            |
+| S6   | Cordis 门面与 spec 移植                                                                                                                      |
 
 ### 第一可演示切片（已定）
 
@@ -352,32 +353,32 @@ flowchart LR
 
 #### S1+S2 验收场景（测试钉死）
 
-1. provide Database → Bot `requirements` 满足 → Bot Active，且能使用 DB  
-2. 撤掉 Database → Bot 先 Unloading（finalizer 跑完）→ Pending；无悬挂计时器  
-3. 再次 provide Database → Bot 回到 Active  
-4. Loading 期 Bot runner 抛错 → Bot Failed；Pending 等待时可调试「谁在等谁」  
+1. provide Database → Bot `requirements` 满足 → Bot Active，且能使用 DB
+2. 撤掉 Database → Bot 先 Unloading（finalizer 跑完）→ Pending；无悬挂计时器
+3. 再次 provide Database → Bot 回到 Active
+4. Loading 期 Bot runner 抛错 → Bot Failed；Pending 等待时可调试「谁在等谁」
 5. 父 Instance dispose → 子 Instance 级联 Disposed
 
 ---
 
 ## 相对早期草案的修正
 
-| 旧表述                                | 修正                                                                                       |
-| ------------------------------------- | ------------------------------------------------------------------------------------------ |
-| InterceptChain = 方法 AOP             | 配置合并链                                                                                 |
-| 全局 IsolateTable Ref                 | per-context 不可变 isolate 快照                                                            |
-| ScopeTree ≈ forks                     | Instance 状态机 + 父子 effect 级联；Scope 仅管资源                                         |
-| 领域模型叫 Fiber                      | 改称 **Instance**，避免与 Effect Fiber 混淆                                                |
-| SubscriptionRef 直接热换 get          | 只驱动 epoch；Active 期读 committed view                                                   |
-| 先 Proxy 再内核                       | 先 L1/L2，后 L3                                                                            |
-| 过早拆 schemastery 包                 | 单包；schema 适配并入 S6 前后按需                                                          |
-| 服务只能挂 ctx / 或只能 Layer         | **Layer + Plugin + mount**，汇合同一 Registry                                              |
-| 手写 `plugin({ inject, run })`        | **`Plugin.gen` 包装 `Effect.gen`**；热插拔由 Instance 宿主负责                             |
-| 指望从 `R` 反推 / 手写 inject 列表    | **`Plugin.service` 品牌 + 定义时探测 `yield*`**；类型用 `Effect.Error` / `Effect.Services` |
-| 干跑任意 Effect 收集依赖              | 不采用；只识别品牌 Service，动态分支用 `Plugin.requires`                                   |
-| Database/Logger 图外 `provideService` | **实现也是 Plugin 节点**（`requirements` + `provides` 成图）                               |
-| 多次 `Instance.use(叶子)`             | **`Plugin.provide` / `merge*` 组图 + 一次 `Instance.use`**                                 |
-| 自研 pipe / Instance.pipe 组图        | Plugin 接 **`effect/Pipeable` + `pipeArguments`**；Instance 不组图                         |
+| 旧表述                                | 修正                                                                                         |
+| ------------------------------------- | -------------------------------------------------------------------------------------------- |
+| InterceptChain = 方法 AOP             | 配置合并链                                                                                   |
+| 全局 IsolateTable Ref                 | per-context 不可变 isolate 快照                                                              |
+| ScopeTree ≈ forks                     | Instance 状态机 + 父子 effect 级联；Scope 仅管资源                                           |
+| 领域模型叫 Fiber                      | 改称 **Instance**，避免与 Effect Fiber 混淆                                                  |
+| SubscriptionRef 直接热换 get          | 只驱动 epoch；Active 期读 committed view                                                     |
+| 先 Proxy 再内核                       | 先 L1/L2，后 L3                                                                              |
+| 过早拆 schemastery 包                 | 单包；schema 适配并入 S6 前后按需                                                            |
+| 服务只能挂 ctx / 或只能 Layer         | **Layer + Plugin + mount**，汇合同一 Registry                                                |
+| 手写 `plugin({ inject, run })`        | **`Plugin.gen` / `effect` + 显式 `requires`**；正文普通 `Effect.gen`；热插拔由 Instance 负责 |
+| 指望从 `R` 反推 / 探测 `yield*`       | **显式 `requires` + cover**（`R ⊆ IdentifiersOf`）；类型用 `Effect.Error` / `Services`       |
+| 干跑任意 Effect 收集依赖              | 不采用（与探测一并放弃）                                                                     |
+| Database/Logger 图外 `provideService` | **实现也是 Plugin 节点**（`requirements` + `provides` 成图）                                 |
+| 多次 `Instance.use(叶子)`             | **`Plugin.provide` / `merge*` 组图 + 一次 `Instance.use`**                                   |
+| 自研 pipe / Instance.pipe 组图        | Plugin 接 **`effect/Pipeable` + `pipeArguments`**；Instance 不组图                           |
 
 ---
 
