@@ -238,29 +238,35 @@ yield * Instance.use(AppLive).pipe(
 
 1. **热加载等待清单必须是 `Plugin.service` 品牌 Tag**（不得靠裸 `Context.Service` 充当 hot-load 依赖）。
 2. **`Plugin.service` 产标识；`Plugin.effect` / `Plugin.gen` / `Plugin.layer` 产实现（节点）**。标识不必是 gen 的返回值。
-3. **`requires` 显式声明**（`gen(requires, fn)` / `effect(tag, requires, fn)`）。**不探测** generator、不 stub；热插拔只认 `requires`。
-4. **Cover 约束**：`Effect.Services<Eff> ⊆ IdentifiersOf<Requires>`（`requires` 足以覆盖正文 `R`）。漏列编译期报错；多列允许。`Effect.log` 等不扩 `R` 的 API 可自由用；会扩 `R` 的 ambient（如 `Scope`）须列入或由宿主提供。
-5. **类型推断对齐 `Effect.gen`**：用 `Effect.Error` / `Effect.Services` / `Effect.Success`；勿把 `R` 默认成 `never`。
-6. 作者面：`yield* Database` 进 Effect `R`；`requires: [Database]` 驱动 Instance 等待——二者由 cover 对齐。
-7. Instance Loading：按 `requirements` 从 committed view 取实例 → 局部 `provideService` → 跑正文；`R` 只在**本次 Active 期间**局部满足。
+3. **`requires` 显式声明**（可立即或后置）。**不探测** generator、不 stub；热插拔只认节点上的 `requirements`。
+4. **两种入口**：
+   - **立即**：`gen(requires, fn)` / `effect(tag, requires, fn)` → cover：`R ⊆ IdentifiersOf<Requires>`。
+   - **后置**：`gen(fn)` / `effect(tag, fn)`（`Listed = never`）再 `pipe(Plugin.requires(...))` 合并依赖；图类型带 `Listed`，未覆盖为 `Exclude<R, Listed>`。
+5. **Cover**：立即形式漏列编译期报错；后置形式允许多次 `requires` 还债。`Effect.log` 等不扩 `R` 的 API 可自由用。
+6. **`Listed` ≠ `R`**：`Listed` 只含 `Plugin.service` 热加载声明；正文里的裸 `Context.Service` / `Layer` 只进 Effect `R`。`Plugin.provide` 按 `A2` 同时 `Exclude` `R` 与 `Listed`；`Effect.provide(Layer)` 只消 `R`，不动 `Listed`。
+7. 作者面：`yield* Database` 进 Effect `R`；`Plugin.requires(Database)` / 立即数组驱动 Instance 等待。
+8. Instance Loading：按 `requirements` 从 committed view 取实例 → 局部 `provideService` → 跑正文；剩余 ambient `R` 由宿主 `Effect.provide` / Layer 补齐。
 
 边角约定：
 
-- **`effect` 的 `requires` 含自身 tag** → 运行时丢弃（避免自等待）。
-- **同一 tag 在 `requires` 中重复** → 去重。
-- **非品牌条目** → `InvalidRequirement`。
+- **`Plugin.requires` 仅单节点图**（先声明依赖再 merge/provide）。
+- **`effect` / `requires` 含自身 provide tag** → 运行时丢弃（避免自等待）。
+- **同一 tag 重复** → 去重。
+- **非品牌条目 / 多节点 requires** → `InvalidRequirement`。
 - **不采用**干跑 / 探测 / `requires ≡ R` 全等。
 
 最小可运行示意：[examples/plugin-gen-demo.ts](../examples/plugin-gen-demo.ts)（`bun examples/plugin-gen-demo.ts`）。正式模型里实现节点也是 Plugin，经 `Plugin.provide` 组图后 `Instance.use`。
 
 API 分工：
 
-| API                               | 产物        | 作用                                        |
-| --------------------------------- | ----------- | ------------------------------------------- |
-| `Plugin.service` / `Plugin.tag`   | 品牌化标识  | 图身份 / Registry；可出现在 `requires`      |
-| `Plugin.effect` / `gen` / `layer` | Plugin 节点 | 显式 `requires`；`effect` 另声明 `provides` |
-| `Plugin.provide` / `merge*`       | Plugin 图   | 类比 Layer 组拓扑（可 pipe）                |
-| `Instance.use`                    | Effect      | **一次**装载图；按节点等待 / 卸载           |
+| API                               | 产物        | 作用                                              |
+| --------------------------------- | ----------- | ------------------------------------------------- |
+| `Plugin.service` / `Plugin.tag`   | 品牌化标识  | 图身份 / Registry；可出现在 `requires`            |
+| `Plugin.effect` / `gen` / `layer` | Plugin 节点 | 立即或后置 `requires`；`effect` 另声明 `provides` |
+| `Plugin.requires`                 | 单节点图    | dual；合并热加载依赖，加宽 `Listed`               |
+| `Plugin.provide`                  | Plugin 图   | 类比 Layer；`R`/`Listed` 均 `Exclude<_, A2>`      |
+| `Plugin.merge*`                   | Plugin 图   | 并集组拓扑（`Listed` 取 `L \| L2`）               |
+| `Instance.use`                    | Effect      | **一次**装载图；按节点等待 / 卸载                 |
 
 其它约定：
 

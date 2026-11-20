@@ -1,15 +1,13 @@
-export { effect, gen, merge, mergeAll, Plugin, provide, service } from "./internal/core.ts"
+export { effect, gen, merge, mergeAll, Plugin, provide, requires, service } from "./internal/core.ts"
+export { CircularDependency, DuplicateProvide, makeGraph, type PluginGraph, type PluginNode } from "./internal/graph.ts"
 export {
-  CircularDependency,
   type CoverFn,
   type CoverMismatch,
-  DuplicateProvide,
   type IdentifiersOf,
+  type IdentifiersOfInput,
   InvalidRequirement,
   isPluginService,
-  makeGraph,
-  type PluginGraph,
-  type PluginNode,
   type PluginService,
-  PluginServiceBrand
-} from "./internal/kit.ts"
+  PluginServiceBrand,
+  type Uncovered
+} from "./internal/service.ts"

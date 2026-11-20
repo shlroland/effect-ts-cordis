@@ -1,5 +1,4 @@
 import { type Context, type Effect, Schema } from "effect"
-import { type Pipeable, Prototype as PipeablePrototype } from "effect/Pipeable"
 
 export const PluginServiceBrand: unique symbol = Symbol.for("effect-ts-cordis/PluginService")
 
@@ -18,6 +17,14 @@ export type IdentifiersOf<Req extends ReadonlyArray<Context.Key<any, any>>> = [R
   : Req[number] extends Context.Key<infer I, any> ? I
   : never
 
+/** Identifiers from one tag or a tag array (for `Plugin.requires`). */
+export type IdentifiersOfInput<T> = T extends ReadonlyArray<Context.Key<any, any>> ? IdentifiersOf<T>
+  : T extends Context.Key<infer I, any> ? I
+  : never
+
+/** Services in `R` not yet declared in `Listed`. */
+export type Uncovered<R, Listed> = Exclude<R, Listed>
+
 /** Compile-time signal when body `R` is not covered by `requires`. */
 export type CoverMismatch<Listed, R> = {
   readonly _tag: "CoverMismatch"
@@ -28,7 +35,8 @@ export type CoverMismatch<Listed, R> = {
 }
 
 /**
- * Generator factory accepted by `gen` / `effect` only when `R ⊆ IdentifiersOf<Requires>`.
+ * Generator factory accepted by immediate `gen(requires, fn)` / `effect(tag, requires, fn)`
+ * only when `R ⊆ IdentifiersOf<Requires>`.
  */
 export type CoverFn<
   Requires extends ReadonlyArray<Context.Key<any, any>>,
@@ -42,43 +50,36 @@ export const isPluginService = <Shape>(service: unknown): service is PluginServi
   && service !== null
   && PluginServiceBrand in service
 
-/** A `requires` entry was not a Plugin.service tag. */
+/** A `requires` entry was not a Plugin.service tag, or target graph is invalid. */
 export class InvalidRequirement extends Schema.TaggedError<InvalidRequirement>()("InvalidRequirement", {
   description: Schema.String
 }) {}
 
-/**
- * Two different nodes provide the same service identity in one graph.
- * Triggered by the same PluginService reference, or by two tags that share a pluginKey.
- */
-export class DuplicateProvide extends Schema.TaggedError<DuplicateProvide>()("DuplicateProvide", {
-  pluginKey: Schema.String
-}) {}
-
-/** Dependency cycle among graph nodes (requirements → providers). */
-export class CircularDependency extends Schema.TaggedError<CircularDependency>()("CircularDependency", {
-  path: Schema.Array(Schema.String)
-}) {}
-
-/**
- * Layer-like plugin node. Named PluginNode so the `Plugin` API object can share
- * the author-facing `Plugin.*` namespace without a type/value export clash.
- */
-export interface PluginNode<A, E = never, R = never> {
-  readonly requirements: ReadonlyArray<PluginService<any>>
-  readonly provides: ReadonlyArray<PluginService<any>>
-  readonly effect: Effect.Effect<A, E, R>
+export const normalizeRequires = (
+  requires: ReadonlyArray<PluginService<any>>,
+  exclude?: ReadonlyArray<PluginService<any>>
+): Array<PluginService<any>> => {
+  const excluded = exclude === undefined ? undefined : new Set(exclude)
+  const out: Array<PluginService<any>> = []
+  const seen = new Set<PluginService<any>>()
+  for (const tag of requires) {
+    if (!isPluginService(tag)) {
+      throw new InvalidRequirement({
+        description: `Plugin requires entries must be Plugin.service tags. Got: ${String(tag)}`
+      })
+    }
+    if (excluded !== undefined && excluded.has(tag)) {
+      continue
+    }
+    if (seen.has(tag)) {
+      continue
+    }
+    seen.add(tag)
+    out.push(tag)
+  }
+  return out
 }
 
-/**
- * Layer-like graph of plugin nodes.
- * For a single-node graph, `A`/`E`/`R` match that node.
- * After merge/provide, they widen to the union of member nodes (like Layer.mergeAll).
- */
-export interface PluginGraph<out A = unknown, out E = never, out R = never> extends Pipeable {
-  readonly nodes: ReadonlyArray<PluginNode<A, E, R>>
-}
-
-export const makeGraph = <A, E = never, R = never>(
-  nodes: ReadonlyArray<PluginNode<A, E, R>>
-): PluginGraph<A, E, R> => Object.assign(Object.create(PipeablePrototype), { nodes }) as PluginGraph<A, E, R>
+export const tagsFromInput = (
+  input: PluginService<any> | ReadonlyArray<PluginService<any>>
+): ReadonlyArray<PluginService<any>> => isPluginService(input) ? [input] : input

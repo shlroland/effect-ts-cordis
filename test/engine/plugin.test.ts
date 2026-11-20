@@ -4,10 +4,10 @@ import { effect, gen, Plugin, service } from "../../src/engine/plugin/internal/c
 import {
   CircularDependency,
   DuplicateProvide,
-  InvalidRequirement,
   type PluginGraph,
   type PluginNode
-} from "../../src/engine/plugin/internal/kit.ts"
+} from "../../src/engine/plugin/internal/graph.ts"
+import { InvalidRequirement } from "../../src/engine/plugin/internal/service.ts"
 import { run } from "../utils/run.ts"
 
 interface Db {
@@ -21,14 +21,14 @@ interface Log {
 const Database = service<Db>("database")
 const Logger = service<Log>("logger")
 
-const onlyNode = <A, E, R>(graph: PluginGraph<A, E, R>): PluginNode<A, E, R> => {
+const onlyNode = <A, E, R, L>(graph: PluginGraph<A, E, R, L>): PluginNode<A, E, R> => {
   expect(graph.nodes).toHaveLength(1)
   return graph.nodes[0]!
 }
 
 describe("Plugin.gen", () => {
-  test("returns a single-node PluginGraph with explicit requires", () => {
-    const graph = gen([], function*() {
+  test("deferred form returns empty requirements", () => {
+    const graph = gen(function*() {
       return "ok" as const
     })
     expect(graph.nodes).toHaveLength(1)
@@ -36,9 +36,8 @@ describe("Plugin.gen", () => {
     expect(onlyNode(graph).requirements).toEqual([])
   })
 
-  test("records explicit requires (not inferred from yields)", () => {
+  test("immediate form records requires with cover", () => {
     const node = onlyNode(gen([Database, Logger], function*() {
-      // Body can use Effect freely; listing drives hot-load waits.
       yield* Effect.log("boot")
       const db = yield* Database
       const log = yield* Logger
@@ -92,8 +91,70 @@ describe("Plugin.gen", () => {
   })
 })
 
+describe("Plugin.requires", () => {
+  test("pipe merges tags into a deferred gen node", () => {
+    const node = onlyNode(
+      gen(function*() {
+        yield* Database
+        yield* Logger
+        return "ok" as const
+      }).pipe(
+        Plugin.requires(Database),
+        Plugin.requires(Logger)
+      )
+    )
+    expect(node.requirements.map((s) => s.pluginKey)).toEqual(["database", "logger"])
+  })
+
+  test("accepts a tag array and data-first dual", () => {
+    const base = gen(function*() {
+      yield* Database
+      return "ok" as const
+    })
+    const viaPipe = base.pipe(Plugin.requires([Database, Logger]))
+    const viaCall = Plugin.requires(base, [Database, Logger])
+    expect(onlyNode(viaPipe).requirements.map((s) => s.pluginKey)).toEqual(["database", "logger"])
+    expect(onlyNode(viaCall).requirements.map((s) => s.pluginKey)).toEqual(["database", "logger"])
+  })
+
+  test("drops provided self-tag when merging", () => {
+    const node = onlyNode(
+      effect(Database, function*() {
+        return { query: (sql: string) => sql }
+      }).pipe(Plugin.requires(Database), Plugin.requires(Logger))
+    )
+    expect(node.provides.map((s) => s.pluginKey)).toEqual(["database"])
+    expect(node.requirements.map((s) => s.pluginKey)).toEqual(["logger"])
+  })
+
+  test("rejects multi-node graphs", () => {
+    const a = effect(Database, function*() {
+      return { query: (sql: string) => sql }
+    })
+    const b = effect(Logger, function*() {
+      return { info: (_msg: string) => undefined }
+    })
+    expect(() => Plugin.mergeAll(a, b).pipe(Plugin.requires(Database))).toThrow(InvalidRequirement)
+  })
+})
+
 describe("Plugin.effect", () => {
-  test("declares provides and explicit requires", () => {
+  test("deferred effect + requires pipe", () => {
+    const node = onlyNode(
+      effect(Database, function*() {
+        const log = yield* Logger
+        log.info("boot")
+        return {
+          query: (sql: string) => `ok:${sql}`
+        }
+      }).pipe(Plugin.requires(Logger))
+    )
+
+    expect(node.provides.map((s) => s.pluginKey)).toEqual(["database"])
+    expect(node.requirements.map((s) => s.pluginKey)).toEqual(["logger"])
+  })
+
+  test("immediate form declares provides and requires", () => {
     const node = onlyNode(effect(Database, [Logger], function*() {
       const log = yield* Logger
       log.info("boot")
@@ -106,7 +167,7 @@ describe("Plugin.effect", () => {
     expect(node.requirements.map((s) => s.pluginKey)).toEqual(["logger"])
   })
 
-  test("drops self-tag from requires to avoid self-wait", () => {
+  test("drops self-tag from immediate requires", () => {
     const node = onlyNode(effect(Database, [Database], function*() {
       return {
         query: (sql: string) => sql
@@ -118,7 +179,7 @@ describe("Plugin.effect", () => {
   })
 
   test("Plugin namespace exposes effect", () => {
-    const node = onlyNode(Plugin.effect(Database, [], function*() {
+    const node = onlyNode(Plugin.effect(Database, function*() {
       return { query: (sql: string) => sql }
     }))
     expect(node.provides.map((s) => s.pluginKey)).toEqual(["database"])
@@ -127,18 +188,18 @@ describe("Plugin.effect", () => {
 })
 
 describe("Plugin.merge / provide", () => {
-  const DatabaseLive = effect(Database, [], function*() {
+  const DatabaseLive = effect(Database, function*() {
     return { query: (sql: string) => `ok:${sql}` } satisfies Db
   })
-  const LoggerLive = effect(Logger, [], function*() {
+  const LoggerLive = effect(Logger, function*() {
     return { info: (_msg: string) => undefined } satisfies Log
   })
   const Bot = service<{ ready: true }>("bot")
-  const BotLive = effect(Bot, [Database, Logger], function*() {
+  const BotLive = effect(Bot, function*() {
     yield* Database
     yield* Logger
     return { ready: true as const }
-  })
+  }).pipe(Plugin.requires([Database, Logger]))
 
   test("mergeAll concatenates nodes without fusing", () => {
     const graph = Plugin.mergeAll(DatabaseLive, LoggerLive, BotLive)
@@ -201,7 +262,7 @@ describe("Plugin.merge / provide", () => {
   })
 
   test("duplicate provide of the same PluginService tag across nodes throws", () => {
-    const DatabaseLive2 = effect(Database, [], function*() {
+    const DatabaseLive2 = effect(Database, function*() {
       return { query: (sql: string) => sql } satisfies Db
     })
     expect(() => Plugin.mergeAll(DatabaseLive, DatabaseLive2)).toThrow(DuplicateProvide)
@@ -212,7 +273,7 @@ describe("Plugin.merge / provide", () => {
 
   test("different tags with the same pluginKey still conflict (strict)", () => {
     const DatabaseB = service<Db>("database")
-    const DatabaseLiveB = effect(DatabaseB, [], function*() {
+    const DatabaseLiveB = effect(DatabaseB, function*() {
       return { query: (sql: string) => sql } satisfies Db
     })
     expect(Database).not.toBe(DatabaseB)
@@ -232,14 +293,14 @@ describe("Plugin.merge / provide", () => {
   test("circular requirements throw CircularDependency", () => {
     const Ping = service<{ ping: true }>("ping")
     const Pong = service<{ pong: true }>("pong")
-    const PingLive = effect(Ping, [Pong], function*() {
+    const PingLive = effect(Ping, function*() {
       yield* Pong
       return { ping: true as const }
-    })
-    const PongLive = effect(Pong, [Ping], function*() {
+    }).pipe(Plugin.requires(Pong))
+    const PongLive = effect(Pong, function*() {
       yield* Ping
       return { pong: true as const }
-    })
+    }).pipe(Plugin.requires(Ping))
 
     expect(() => Plugin.mergeAll(PingLive, PongLive)).toThrow(CircularDependency)
     try {

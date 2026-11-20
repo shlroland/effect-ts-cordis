@@ -1,5 +1,5 @@
 /**
- * Minimal demo: explicit Plugin requires + normal Effect.gen body.
+ * Minimal demo: deferred Plugin.requires + normal Effect.gen body.
  *
  * Run: bun examples/plugin-gen-demo.ts
  */
@@ -18,34 +18,36 @@ const Database = service<Db>("database")
 const Logger = service<Log>("logger")
 const Bot = service<{ ready: true }>("bot")
 
-const DatabaseLive = Plugin.effect(Database, [], function*() {
+const DatabaseLive = Plugin.effect(Database, function*() {
   return { query: (sql: string) => `ok:${sql}` }
 })
 
-const LoggerLive = Plugin.effect(Logger, [], function*() {
+const LoggerLive = Plugin.effect(Logger, function*() {
   return {
     info: (_msg: string) => undefined
   }
 })
 
-const BotLive = Plugin.effect(Bot, [Database, Logger], function*() {
-  // Ordinary Effect APIs are fine — requires are explicit, not probed.
+const BotLive = Plugin.effect(Bot, function*() {
   yield* Effect.log("bot starting")
   const db = yield* Database
   const log = yield* Logger
   log.info(db.query("select 1"))
   return { ready: true as const }
-})
+}).pipe(
+  Plugin.requires(Database),
+  Plugin.requires(Logger)
+)
 
 const AppLive = BotLive.pipe(
   Plugin.provide(DatabaseLive),
   Plugin.provide(LoggerLive)
 )
 
-const orphan = gen([Database], function*() {
+const orphan = gen(function*() {
   const db = yield* Database
   return db.query("x")
-})
+}).pipe(Plugin.requires(Database))
 
 const demo = Effect.gen(function*() {
   yield* Effect.log(
