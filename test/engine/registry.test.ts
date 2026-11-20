@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Context, Effect } from "effect"
 import { service } from "../../src/engine/Plugin/internal/core.ts"
-import { createRegistry, ServiceNotFound } from "../../src/engine/registry.ts"
+import { createRegistry, ServiceNotFound } from "../../src/engine/Registry/internal/core.ts"
 import { run } from "../utils/run.ts"
 
 interface Db {

@@ -307,18 +307,12 @@ flowchart LR
 src/
   index.ts                 # Phase1: 导出原生 API
   engine/
-    instance.ts            # Instance 状态机 + Scope 绑定
-    registry.ts            # realm 服务表 + notify
-    supervisor.ts          # epoch / 依赖监督
-    events.ts              # PubSub + 调度策略
-    context-state.ts       # isolate / intercept / extend 快照
-  runtime/
-    app.ts                 # 根 Instance / 启动入口
-    plugin.ts              # Plugin.service / effect / gen / provide / Pipeable
+    Instance/              # Instance 状态机 + Scope 绑定 + use
+    Plugin/                # Plugin.service / effect / gen / provide / graph
+    Registry/              # realm 服务表（notify 后补）
+    # supervisor / events / context-state — 后置
+  runtime/                 # Phase1 末 / Phase2：App.launch 等糖
   bridge/                  # Phase2 再填
-    context.ts
-    service.ts
-    promise.ts
 examples/
   plugin-gen-demo.ts       # 显式 requires + Effect.gen 正文最小 demo
 test/

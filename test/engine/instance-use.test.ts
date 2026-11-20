@@ -9,7 +9,7 @@ import { Effect } from "effect"
 import { dispose } from "../../src/engine/Instance/internal/lifecycle.ts"
 import { use } from "../../src/engine/Instance/internal/use.ts"
 import { effect, Plugin, service } from "../../src/engine/Plugin/internal/core.ts"
-import { RegistryLive, RegistryTag } from "../../src/engine/registry.ts"
+import { RegistryLive, RegistryTag } from "../../src/engine/Registry/internal/core.ts"
 import { run } from "../utils/run.ts"
 
 interface Db {

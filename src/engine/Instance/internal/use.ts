@@ -1,6 +1,6 @@
 import { Effect, Exit } from "effect"
 import type { PluginGraph, PluginNode } from "../../Plugin/internal/graph.ts"
-import { type Registry, RegistryTag } from "../../registry.ts"
+import { type Registry, RegistryTag } from "../../Registry/internal/core.ts"
 import { createInstance } from "./lifecycle.ts"
 
 export interface UseOptions {
