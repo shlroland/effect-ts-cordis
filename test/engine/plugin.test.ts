@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { gen, InvalidPluginProbeYield, service } from "../../src/engine/plugin.ts"
+import { effect, gen, Plugin, service } from "../../src/engine/plugin/internal/core.ts"
+import { InvalidPluginProbeYield } from "../../src/engine/plugin/internal/kit.ts"
 import { run } from "../utils/run.ts"
 
 interface Db {
@@ -24,6 +25,7 @@ describe("Plugin.gen", () => {
     })
 
     expect(plugin.requirements.map((s) => s.pluginKey)).toEqual(["database", "logger"])
+    expect(plugin.provides).toEqual([])
   })
 
   test("dedupes the same service yielded twice", () => {
@@ -57,7 +59,7 @@ describe("Plugin.gen", () => {
     const result = run(
       plugin.effect.pipe(
         Effect.provideService(Database, {
-          query: (sql) => `ok:${sql}`
+          query: (sql: string) => `ok:${sql}`
         })
       )
     )
@@ -66,7 +68,6 @@ describe("Plugin.gen", () => {
 
   test("skips nested Generators yielded without yield*", () => {
     const plugin = gen(function*() {
-      // Probe sees a Generator object (not flattened). Cast: gen's Eff bound is Effect.
       yield (function*() {
         yield* Database
         return "inner"
@@ -75,7 +76,6 @@ describe("Plugin.gen", () => {
       return "ok" as const
     })
 
-    // Inner gen was not driven during probe — only Logger is collected.
     expect(plugin.requirements.map((s) => s.pluginKey)).toEqual(["logger"])
   })
 
@@ -98,5 +98,40 @@ describe("Plugin.gen", () => {
         return "ok" as const
       })
     ).toThrow(InvalidPluginProbeYield)
+  })
+})
+
+describe("Plugin.effect", () => {
+  test("declares provides and keeps foreign requirements", () => {
+    const DatabaseLive = effect(Database, function*() {
+      const log = yield* Logger
+      log.info("boot")
+      return {
+        query: (sql: string) => `ok:${sql}`
+      }
+    })
+
+    expect(DatabaseLive.provides.map((s) => s.pluginKey)).toEqual(["database"])
+    expect(DatabaseLive.requirements.map((s) => s.pluginKey)).toEqual(["logger"])
+  })
+
+  test("drops self-tag from requirements to avoid self-wait", () => {
+    const DatabaseLive = effect(Database, function*() {
+      yield* Database
+      return {
+        query: (sql: string) => sql
+      }
+    })
+
+    expect(DatabaseLive.provides.map((s) => s.pluginKey)).toEqual(["database"])
+    expect(DatabaseLive.requirements).toEqual([])
+  })
+
+  test("Plugin namespace exposes effect", () => {
+    const Live = Plugin.effect(Database, function*() {
+      return { query: (sql: string) => sql }
+    })
+    expect(Live.provides.map((s) => s.pluginKey)).toEqual(["database"])
+    expect(Live.provides[0]).toBe(Database)
   })
 })
