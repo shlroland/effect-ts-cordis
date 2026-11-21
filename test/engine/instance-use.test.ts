@@ -1,16 +1,15 @@
 /**
- * Cold-path Instance.use.
+ * Instance.use — cold (deps already in graph) and hot (wait for Registry provide).
  *
  * Registry comes from Effect Context via Registry.layer / Registry.Registry.
- * use(graph) no longer takes an explicit registry argument.
+ * use returns immediately; readiness is observed via child status / Registry.get.
  */
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { dispose } from "../../src/engine/Instance/internal/lifecycle.ts"
+import { dispose, type Instance } from "../../src/engine/Instance/internal/lifecycle.ts"
 import { use } from "../../src/engine/Instance/internal/use.ts"
 import { effect, Plugin, service } from "../../src/engine/Plugin/internal/core.ts"
 import * as Registry from "../../src/engine/Registry/internal/core.ts"
-import { run } from "../utils/run.ts"
 
 interface Db {
   readonly query: (sql: string) => string
@@ -55,43 +54,61 @@ const AppLive = BotLive.pipe(
 const withRegistry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.provide(effect, Registry.layer) as Effect.Effect<A, E>
 
-describe("Instance.use (cold path)", () => {
-  test("mounts a provides-only node and registers it", () => {
-    run(withRegistry(Effect.gen(function*() {
-      const instance = yield* use(DatabaseLive, { name: "database" })
-      const registry = yield* Registry.Registry
+const awaitActive = (instance: Instance) =>
+  Effect.gen(function*() {
+    while ((yield* instance.status) !== "Active") {
+      yield* Effect.yieldNow
+    }
+  })
 
-      expect(yield* instance.status).toBe("Active")
+const awaitChildrenActive = (root: Instance) =>
+  Effect.gen(function*() {
+    const children = yield* root.children
+    for (const child of children) {
+      yield* awaitActive(child)
+    }
+  })
+
+describe("Instance.use (cold path)", () => {
+  test("mounts a provides-only node and registers it", async () => {
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
+      const root = yield* use(DatabaseLive, { name: "database" })
+      const registry = yield* Registry.Registry
+      const child = (yield* root.children)[0]!
+
+      yield* awaitActive(child)
+      expect(yield* child.status).toBe("Active")
       const db = yield* registry.get(Database)
       expect(db.query("select 1")).toBe("ok:select 1")
     })))
   })
 
-  test("mounts a composed graph once (provide order)", () => {
-    run(withRegistry(Effect.gen(function*() {
-      const instance = yield* use(AppLive, { name: "app" })
+  test("mounts a composed graph once (provide order)", async () => {
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
+      const root = yield* use(AppLive, { name: "app" })
       const registry = yield* Registry.Registry
 
-      expect(yield* instance.status).toBe("Active")
+      yield* awaitChildrenActive(root)
       expect((yield* registry.get(Database)).query("x")).toBe("ok:x")
       expect((yield* registry.get(BotTag)).ping()).toBe("ok:ping")
       expect((yield* registry.get(BotTag)).ready).toBe(true)
     })))
   })
 
-  test("fails cold when a requirement is missing from Registry and graph", () => {
-    run(withRegistry(Effect.gen(function*() {
-      // BotLive alone still requires Database + Logger; neither is provided yet.
-      const error = yield* Effect.flip(use(BotLive, { name: "bot" }))
-      expect(error).toMatchObject({ _tag: "ServiceNotFound" })
+  test("stays Pending when requirements are missing from Registry and graph", async () => {
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
+      const root = yield* use(BotLive, { name: "bot" })
+      const bot = (yield* root.children)[0]!
+      expect(yield* bot.status).toBe("Pending")
     })))
   })
 
-  test("creates one child Instance per graph node; dispose cascades", () => {
-    run(withRegistry(Effect.gen(function*() {
+  test("creates one child Instance per graph node; dispose cascades", async () => {
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
       const root = yield* use(AppLive, { name: "app" })
       const children = yield* root.children
       expect(children.map((c) => c.name).toSorted()).toEqual(["bot", "database", "logger"])
+      yield* awaitChildrenActive(root)
       for (const child of children) {
         expect(yield* child.status).toBe("Active")
       }
@@ -100,6 +117,23 @@ describe("Instance.use (cold path)", () => {
       for (const child of children) {
         expect(yield* child.status).toBe("Disposed")
       }
+    })))
+  })
+})
+
+describe("Instance.use (hot path)", () => {
+  test("stays Pending until requirements are provided, then Active", async () => {
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
+      const root = yield* use(BotLive, { name: "bot" })
+      const registry = yield* Registry.Registry
+      const bot = (yield* root.children)[0]!
+
+      expect(yield* bot.status).toBe("Pending")
+      yield* registry.provide(Database, { query: (sql) => `ok:${sql}` })
+      yield* registry.provide(Logger, { info: () => undefined })
+      yield* awaitActive(bot)
+      expect(yield* bot.status).toBe("Active")
+      expect((yield* registry.get(BotTag)).ping()).toBe("ok:ping")
     })))
   })
 })

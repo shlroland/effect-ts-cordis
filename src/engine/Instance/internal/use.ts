@@ -1,7 +1,8 @@
-import { Effect, Exit } from "effect"
+import { Effect } from "effect"
 import type { PluginGraph, PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
 import { createInstance } from "./lifecycle.ts"
+import { supervise } from "./supervise.ts"
 
 export interface UseOptions {
   readonly name?: string | undefined
@@ -14,29 +15,9 @@ const nodeName = (node: PluginNode<any, any, any>, index: number): string => {
   return `anonymous#${index}`
 }
 
-const mountNode = (
-  registry: Registry.Registry,
-  node: PluginNode<any, any, any>
-): Effect.Effect<void, unknown> => {
-  const program = Effect.gen(function*() {
-    let runnable: Effect.Effect<unknown, unknown, any> = node.effect
-    for (const tag of node.requirements) {
-      const live = yield* registry.get(tag)
-      runnable = Effect.provideService(runnable, tag, live)
-    }
-    const value = yield* runnable
-    for (const tag of node.provides) {
-      yield* registry.provide(tag, value)
-    }
-  })
-  return program as Effect.Effect<void, unknown>
-}
-
 /**
- * Cold-path mount of a PluginGraph into a Registry.
- *
- * One child Instance per node (Scope-forked from the root). Assumes requirements
- * are already in the Registry or satisfied by earlier nodes. No Pending-wait yet.
+ * Mount a PluginGraph: one child Instance per node, each supervised in a fork.
+ * Returns the root immediately (children may still be Pending).
  */
 export const use = Effect.fnUntraced(function*(
   graph: PluginGraph<any, any, any>,
@@ -47,34 +28,14 @@ export const use = Effect.fnUntraced(function*(
     name: options?.name ?? "app"
   })
 
-  yield* root.transition("Loading")
-
-  const exit = yield* Effect.exit(
-    Effect.forEach(
-      graph.nodes,
-      (node, index) =>
-        Effect.gen(function*() {
-          const child = yield* createInstance({
-            name: nodeName(node, index),
-            parent: root
-          })
-          yield* child.transition("Loading")
-          const nodeExit = yield* Effect.exit(mountNode(registry, node))
-          if (Exit.isFailure(nodeExit)) {
-            yield* child.transition("Failed")
-            return yield* Effect.failCause(nodeExit.cause)
-          }
-          yield* child.transition("Active")
-        }),
-      { concurrency: 1 }
-    )
-  )
-
-  if (Exit.isFailure(exit)) {
-    yield* root.transition("Failed")
-    return yield* Effect.failCause(exit.cause)
+  for (let index = 0; index < graph.nodes.length; index++) {
+    const node = graph.nodes[index]!
+    const child = yield* createInstance({
+      name: nodeName(node, index),
+      parent: root
+    })
+    yield* Effect.forkChild(supervise(registry, child, node))
   }
 
-  yield* root.transition("Active")
   return root
 })
