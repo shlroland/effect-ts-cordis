@@ -1,17 +1,19 @@
-import { Effect } from "effect"
+import { Effect, Scope } from "effect"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import type { Registry } from "../../Registry/internal/core.ts"
 
-/** Run a node's effect with Registry deps injected, then register its provides. */
+/** Run a node's effect with Registry deps + Scope injected, then register its provides. */
 export const load = Effect.fnUntraced(function*(
   registry: Registry,
-  node: PluginNode<any, any, any>
+  node: PluginNode<any, any, any>,
+  scope: Scope.Scope
 ): Effect.fn.Return<void, unknown> {
   let runnable: Effect.Effect<unknown, unknown, any> = node.effect
   for (const tag of node.requirements) {
     const live = yield* registry.get(tag)
     runnable = Effect.provideService(runnable, tag, live)
   }
+  runnable = Effect.provideService(runnable, Scope.Scope, scope)
   // Requirements come from Registry; residual ambient R is the host's job (same as Instance.use boundary).
   const value = yield* (runnable as Effect.Effect<unknown, unknown>)
   for (const tag of node.provides) {

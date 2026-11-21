@@ -1,4 +1,4 @@
-import { Deferred, Effect, Exit, Option, Stream } from "effect"
+import { Deferred, Effect, Exit, Option, Scope, Stream } from "effect"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import type { PluginService } from "../../Plugin/internal/service.ts"
 import type { Registry } from "../../Registry/internal/core.ts"
@@ -118,8 +118,12 @@ export const supervise = (
 
       yield* clearWaitReason(child)
       yield* child.transition("Loading")
-      const exit = yield* Effect.exit(load(registry, node))
+
+      const activeScope = yield* Scope.fork(child.scope)
+
+      const exit = yield* Effect.exit(load(registry, node, activeScope))
       if (Exit.isFailure(exit)) {
+        yield* Scope.close(activeScope, exit)
         yield* child.transition("Failed")
         return yield* Effect.failCause(exit.cause)
       }
@@ -130,6 +134,7 @@ export const supervise = (
       yield* waitUntil(registry, node.requirements, false)
 
       yield* child.transition("Unloading")
+      yield* Scope.close(activeScope, Exit.void)
       const unloadExit = yield* Effect.exit(unload(registry, node))
       if (Exit.isFailure(unloadExit)) {
         yield* child.transition("Failed")

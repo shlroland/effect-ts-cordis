@@ -268,4 +268,29 @@ describe("Instance.use (hot path)", () => {
       expect(missing).toMatchObject({ _tag: "ServiceNotFound" })
     })))
   })
+
+  test("Scope finalizer runs when Instance unloads after deps are lost", async () => {
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
+      const registry = yield* Registry.Registry
+      const finalized = yield* Ref.make(false)
+
+      const Probe = Plugin.service<{ ready: true }>("scoped-probe")
+      const ProbeLive = Plugin.effect(Probe, function*() {
+        yield* Database
+        yield* Effect.addFinalizer(() => Ref.set(finalized, true))
+        return { ready: true as const }
+      }).pipe(Plugin.requires([Database]))
+
+      const root = yield* Instance.use(ProbeLive, { name: "scoped-probe" })
+      const child = (yield* root.children)[0]!
+
+      yield* registry.provide(Database, { query: (sql: string) => `ok:${sql}` })
+      yield* awaitActive(child)
+
+      yield* registry.unregister(Database)
+      yield* awaitStatus(child, "Pending")
+
+      expect(yield* Ref.get(finalized)).toBe(true)
+    })))
+  })
 })
