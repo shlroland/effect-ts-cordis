@@ -1,4 +1,4 @@
-import { Effect, Exit, Option, Ref, Schema, Scope } from "effect"
+import { Effect, Exit, Option, Predicate, Ref, Schema, Scope } from "effect"
 
 export const InstanceStatus = Schema.Literals([
   "Pending",
@@ -39,9 +39,12 @@ export interface Instance {
   readonly name: string
   readonly scope: Scope.Closeable
   readonly status: Effect.Effect<InstanceStatus>
+  /** Why this Instance is Pending (e.g. missing service). `None` when not waiting. */
+  readonly waitReason: Effect.Effect<Option.Option<string>>
   readonly transition: (to: InstanceStatus) => Effect.Effect<void, IllegalInstanceTransition>
   readonly children: Effect.Effect<ReadonlyArray<Instance>>
   readonly registerChild: (child: Instance) => Effect.Effect<void>
+  readonly updateWaitReason: (reason: string | Option.Option<string>) => Effect.Effect<void>
 }
 
 export const createInstance = Effect.fnUntraced(function*(
@@ -52,6 +55,7 @@ export const createInstance = Effect.fnUntraced(function*(
     onSome: (parent) => Scope.fork(parent.scope)
   })
   const statusRef = yield* Ref.make<InstanceStatus>("Pending")
+  const waitReasonRef = yield* Ref.make<Option.Option<string>>(Option.none())
   const childrenRef = yield* Ref.make<ReadonlyArray<Instance>>([])
 
   yield* Scope.addFinalizer(scope, Ref.set(statusRef, "Disposed"))
@@ -72,9 +76,15 @@ export const createInstance = Effect.fnUntraced(function*(
     name: options.name,
     scope,
     status: Ref.get(statusRef),
+    waitReason: Ref.get(waitReasonRef),
     transition,
     children: Ref.get(childrenRef),
-    registerChild: (child) => Ref.update(childrenRef, (children) => [...children, child])
+    registerChild: (child) => Ref.update(childrenRef, (children) => [...children, child]),
+    updateWaitReason: (reason) =>
+      Ref.set(
+        waitReasonRef,
+        Predicate.isString(reason) ? Option.some(reason) : reason
+      )
   }
 
   if (options.parent !== undefined) {

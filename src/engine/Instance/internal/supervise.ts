@@ -1,31 +1,61 @@
-import { Effect, Exit, Stream } from "effect"
+import { Effect, Exit, Option, Stream } from "effect"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import type { Registry } from "../../Registry/internal/core.ts"
 import type { Instance } from "./lifecycle.ts"
 import { mountNode, unmountNode } from "./mountNode.ts"
 
-const allPresent = (
+type Requirements = PluginNode<any, any, any>["requirements"]
+
+/** Pure Registry query — no Instance side effects. */
+const missingKeys = (
   registry: Registry,
-  requirements: PluginNode<any, any, any>["requirements"]
-) =>
+  requirements: Requirements
+): Effect.Effect<ReadonlyArray<string>> =>
   Effect.gen(function*() {
+    const missing: Array<string> = []
     for (const tag of requirements) {
-      const provided = yield* Effect.exit(registry.get(tag))
-      if (Exit.isFailure(provided)) {
-        return false
+      const exit = yield* Effect.exit(registry.get(tag))
+      if (Exit.isFailure(exit)) {
+        missing.push(tag.pluginKey)
       }
     }
-    return true
+    return missing
   })
 
-const waitUntilPresent = (
+/**
+ * Wait until requirements are all present (`ready: true`) or any is missing (`ready: false`).
+ * Does not touch Instance / waitReason.
+ */
+const waitUntil = (
   registry: Registry,
-  requirements: PluginNode<any, any, any>["requirements"],
-  present: boolean
+  requirements: Requirements,
+  ready: boolean
 ) =>
   registry.changes.pipe(
-    Stream.mapEffect(() => allPresent(registry, requirements)),
-    Stream.filter((ok) => ok === present),
+    Stream.mapEffect(() => missingKeys(registry, requirements)),
+    Stream.filter((missing) => ready ? missing.length === 0 : missing.length > 0),
+    Stream.take(1),
+    Stream.runDrain
+  )
+
+const clearWaitReason = (child: Instance) => child.updateWaitReason(Option.none())
+
+/** Pending: watch Registry, update waitReason, until deps are ready. */
+const waitReady = (
+  registry: Registry,
+  child: Instance,
+  requirements: Requirements
+) =>
+  registry.changes.pipe(
+    Stream.mapEffect(() => missingKeys(registry, requirements)),
+    Stream.tap((missing) =>
+      child.updateWaitReason(
+        missing.length === 0
+          ? Option.none()
+          : Option.some(`waiting for service ${missing.join(", ")}`)
+      )
+    ),
+    Stream.filter((missing) => missing.length === 0),
     Stream.take(1),
     Stream.runDrain
   )
@@ -41,10 +71,11 @@ export const supervise = (
   child: Instance,
   node: PluginNode<any, any, any>
 ) =>
-  Effect.gen(function*() {
-    while (true) {
-      yield* waitUntilPresent(registry, node.requirements, true)
+  Effect.forever(
+    Effect.gen(function*() {
+      yield* waitReady(registry, child, node.requirements)
 
+      yield* clearWaitReason(child)
       yield* child.transition("Loading")
       const exit = yield* Effect.exit(mountNode(registry, node))
       if (Exit.isFailure(exit)) {
@@ -53,7 +84,7 @@ export const supervise = (
       }
       yield* child.transition("Active")
 
-      yield* waitUntilPresent(registry, node.requirements, false)
+      yield* waitUntil(registry, node.requirements, false)
 
       yield* child.transition("Unloading")
       const unmountExit = yield* Effect.exit(unmountNode(registry, node))
@@ -62,5 +93,5 @@ export const supervise = (
         return yield* Effect.failCause(unmountExit.cause)
       }
       yield* child.transition("Pending")
-    }
-  })
+    })
+  )

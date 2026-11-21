@@ -5,7 +5,7 @@
  * use returns immediately; readiness is observed via child status / Registry.get.
  */
 import { describe, expect, test } from "bun:test"
-import { type Duration, Effect } from "effect"
+import { type Duration, Effect, Option } from "effect"
 import { dispose, type Instance, type InstanceStatus } from "../../src/engine/Instance/internal/lifecycle.ts"
 import { use } from "../../src/engine/Instance/internal/use.ts"
 import { effect, Plugin, service } from "../../src/engine/Plugin/internal/core.ts"
@@ -183,6 +183,48 @@ describe("Instance.use (hot path)", () => {
       yield* registry.provide(Database, { query: (sql) => `ok:${sql}` })
       yield* awaitActive(bot)
       expect((yield* registry.get(BotTag)).ping()).toBe("ok:ping")
+    })))
+  })
+
+  test("Loading failure lands in Failed without registering provides", async () => {
+    const Boom = service<{ ok: true }>("boom")
+    const BoomLive = effect(Boom, function*() {
+      yield* Database
+      return yield* Effect.fail(new Error("boot failed"))
+    }).pipe(Plugin.requires([Database]))
+
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
+      const root = yield* use(BoomLive, { name: "boom" })
+      const registry = yield* Registry.Registry
+      const boom = (yield* root.children)[0]!
+
+      expect(yield* boom.status).toBe("Pending")
+      yield* registry.provide(Database, { query: (sql) => `ok:${sql}` })
+
+      yield* awaitStatus(boom, "Failed")
+      expect(yield* boom.status).toBe("Failed")
+
+      const missing = yield* Effect.flip(registry.get(Boom))
+      expect(missing).toMatchObject({ _tag: "ServiceNotFound" })
+    })))
+  })
+
+  test("Pending exposes waitReason for missing requirements", async () => {
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
+      const root = yield* use(BotLive, { name: "bot" })
+      const bot = (yield* root.children)[0]!
+
+      expect(yield* bot.status).toBe("Pending")
+      // Supervise writes reason on the first Registry.changes tick — wait for it.
+      const reason = yield* Effect.gen(function*() {
+        while (true) {
+          const current = yield* bot.waitReason
+          if (Option.isSome(current)) return current
+          yield* Effect.sleep("5 millis")
+        }
+      }).pipe(Effect.timeout("500 millis"))
+
+      expect(Option.getOrThrow(reason)).toContain("database")
     })))
   })
 })
