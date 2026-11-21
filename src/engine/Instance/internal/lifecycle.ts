@@ -1,5 +1,5 @@
 import { Effect, Exit, Option, Predicate, Ref, Schema, Scope } from "effect"
-
+import * as InstanceId from "./id.ts"
 export const InstanceStatus = Schema.Literals([
   "Pending",
   "Loading",
@@ -36,6 +36,7 @@ export interface CreateInstanceOptions {
 }
 
 export interface Instance {
+  readonly id: InstanceId.InstanceId
   readonly name: string
   readonly scope: Scope.Closeable
   readonly status: Effect.Effect<InstanceStatus>
@@ -73,6 +74,7 @@ export const createInstance = Effect.fnUntraced(function*(
   })
 
   const instance: Instance = {
+    id: InstanceId.makeInstanceId(),
     name: options.name,
     scope,
     status: Ref.get(statusRef),
