@@ -5,8 +5,8 @@
  * use returns immediately; readiness is observed via child status / Registry.get.
  */
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
-import { dispose, type Instance } from "../../src/engine/Instance/internal/lifecycle.ts"
+import { type Duration, Effect } from "effect"
+import { dispose, type Instance, type InstanceStatus } from "../../src/engine/Instance/internal/lifecycle.ts"
 import { use } from "../../src/engine/Instance/internal/use.ts"
 import { effect, Plugin, service } from "../../src/engine/Plugin/internal/core.ts"
 import * as Registry from "../../src/engine/Registry/internal/core.ts"
@@ -54,12 +54,19 @@ const AppLive = BotLive.pipe(
 const withRegistry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.provide(effect, Registry.layer) as Effect.Effect<A, E>
 
-const awaitActive = (instance: Instance) =>
+/** Poll until status matches; fail with TimeoutError instead of hanging the suite. */
+const awaitStatus = (
+  instance: Instance,
+  want: InstanceStatus,
+  within: Duration.Input = "500 millis"
+) =>
   Effect.gen(function*() {
-    while ((yield* instance.status) !== "Active") {
-      yield* Effect.yieldNow
+    while ((yield* instance.status) !== want) {
+      yield* Effect.sleep("5 millis")
     }
-  })
+  }).pipe(Effect.timeout(within))
+
+const awaitActive = (instance: Instance) => awaitStatus(instance, "Active")
 
 const awaitChildrenActive = (root: Instance) =>
   Effect.gen(function*() {
@@ -133,6 +140,48 @@ describe("Instance.use (hot path)", () => {
       yield* registry.provide(Logger, { info: () => undefined })
       yield* awaitActive(bot)
       expect(yield* bot.status).toBe("Active")
+      expect((yield* registry.get(BotTag)).ping()).toBe("ok:ping")
+    })))
+  })
+
+  test("unregister dependency -> Unloading -> Pending", async () => {
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
+      const root = yield* use(BotLive, { name: "bot" })
+      const registry = yield* Registry.Registry
+      const bot = (yield* root.children)[0]!
+
+      expect(yield* bot.status).toBe("Pending")
+
+      yield* registry.provide(Database, { query: (sql) => `ok:${sql}` })
+      yield* registry.provide(Logger, { info: () => undefined })
+      yield* awaitActive(bot)
+
+      yield* registry.unregister(Database)
+
+      // Bounded wait: reds as TimeoutError if supervise never leaves Active.
+      yield* awaitStatus(bot, "Pending")
+      expect(yield* bot.status).toBe("Pending")
+
+      const missing = yield* Effect.flip(registry.get(BotTag))
+      expect(missing).toMatchObject({ _tag: "ServiceNotFound" })
+    })))
+  })
+
+  test("re-provide dependency recovers Pending -> Active", async () => {
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
+      const root = yield* use(BotLive, { name: "bot" })
+      const registry = yield* Registry.Registry
+      const bot = (yield* root.children)[0]!
+
+      yield* registry.provide(Database, { query: (sql) => `ok:${sql}` })
+      yield* registry.provide(Logger, { info: () => undefined })
+      yield* awaitActive(bot)
+
+      yield* registry.unregister(Database)
+      yield* awaitStatus(bot, "Pending")
+
+      yield* registry.provide(Database, { query: (sql) => `ok:${sql}` })
+      yield* awaitActive(bot)
       expect((yield* registry.get(BotTag)).ping()).toBe("ok:ping")
     })))
   })

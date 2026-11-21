@@ -1,9 +1,9 @@
 import { Effect } from "effect"
-import type { Registry } from "../../.."
-import type { PluginNode } from "../../Plugin"
+import type { PluginNode } from "../../Plugin/internal/graph.ts"
+import type { Registry } from "../../Registry/internal/core.ts"
 
 export const mountNode = (
-  registry: Registry.Registry,
+  registry: Registry,
   node: PluginNode<any, any, any>
 ): Effect.Effect<void, unknown> => {
   const program = Effect.gen(function*() {
@@ -19,3 +19,14 @@ export const mountNode = (
   })
   return program as Effect.Effect<void, unknown>
 }
+
+/** Drop this node's provides from the Registry (Step 2 unload). */
+export const unmountNode = (
+  registry: Registry,
+  node: PluginNode<any, any, any>
+): Effect.Effect<void> =>
+  Effect.gen(function*() {
+    for (const tag of node.provides) {
+      yield* registry.unregister(tag)
+    }
+  })

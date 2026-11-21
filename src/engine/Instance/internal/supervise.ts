@@ -1,10 +1,13 @@
 import { Effect, Exit, Stream } from "effect"
-import type { Registry } from "../../.."
-import type { PluginNode } from "../../Plugin"
-import type { Instance } from "./lifecycle"
-import { mountNode } from "./mountNode"
+import type { PluginNode } from "../../Plugin/internal/graph.ts"
+import type { Registry } from "../../Registry/internal/core.ts"
+import type { Instance } from "./lifecycle.ts"
+import { mountNode, unmountNode } from "./mountNode.ts"
 
-const allPresent = (registry: Registry.Registry, requirements: PluginNode<any, any, any>["requirements"]) =>
+const allPresent = (
+  registry: Registry,
+  requirements: PluginNode<any, any, any>["requirements"]
+) =>
   Effect.gen(function*() {
     for (const tag of requirements) {
       const provided = yield* Effect.exit(registry.get(tag))
@@ -15,25 +18,49 @@ const allPresent = (registry: Registry.Registry, requirements: PluginNode<any, a
     return true
   })
 
+const waitUntilPresent = (
+  registry: Registry,
+  requirements: PluginNode<any, any, any>["requirements"],
+  present: boolean
+) =>
+  registry.changes.pipe(
+    Stream.mapEffect(() => allPresent(registry, requirements)),
+    Stream.filter((ok) => ok === present),
+    Stream.take(1),
+    Stream.runDrain
+  )
+
+/**
+ * Per-node lifecycle loop:
+ * Pending → (deps ready) → Loading → Active → (deps lost) → Unloading → Pending → …
+ *
+ * Nodes with no requirements stay Active until the supervise fiber is interrupted.
+ */
 export const supervise = (
-  registry: Registry.Registry,
+  registry: Registry,
   child: Instance,
   node: PluginNode<any, any, any>
 ) =>
   Effect.gen(function*() {
-    yield* registry.changes.pipe(
-      Stream.mapEffect(() => allPresent(registry, node.requirements)),
-      Stream.filter((o) => o),
-      Stream.take(1),
-      Stream.runDrain
-    )
+    while (true) {
+      yield* waitUntilPresent(registry, node.requirements, true)
 
-    yield* child.transition("Loading")
-    const exit = yield* Effect.exit(mountNode(registry, node))
-    if (Exit.isFailure(exit)) {
-      yield* child.transition("Failed")
-      return yield* Effect.failCause(exit.cause)
+      yield* child.transition("Loading")
+      const exit = yield* Effect.exit(mountNode(registry, node))
+      if (Exit.isFailure(exit)) {
+        yield* child.transition("Failed")
+        return yield* Effect.failCause(exit.cause)
+      }
+      yield* child.transition("Active")
+
+      yield* waitUntilPresent(registry, node.requirements, false)
+
+      yield* child.transition("Unloading")
+      const unmountExit = yield* Effect.exit(unmountNode(registry, node))
+      if (Exit.isFailure(unmountExit)) {
+        yield* child.transition("Failed")
+        return yield* Effect.failCause(unmountExit.cause)
+      }
+      yield* child.transition("Pending")
     }
-    yield* child.transition("Active")
-    return yield* Effect.void
   })
