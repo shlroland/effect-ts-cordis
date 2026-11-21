@@ -5,7 +5,7 @@
  * use returns immediately; readiness is observed via child status / Registry.get.
  */
 import { describe, expect, test } from "bun:test"
-import { type Duration, Effect, Option } from "effect"
+import { type Duration, Effect, Exit, Option, Ref } from "effect"
 import * as Instance from "../../src/engine/Instance.ts"
 import * as Plugin from "../../src/engine/Plugin.ts"
 import * as Registry from "../../src/engine/Registry.ts"
@@ -224,6 +224,48 @@ describe("Instance.use (hot path)", () => {
       }).pipe(Effect.timeout("500 millis"))
 
       expect(Option.getOrThrow(reason)).toContain("database")
+    })))
+  })
+
+  test("L-Unload: unregister waits for dependents; DB available during unload", async () => {
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
+      const registry = yield* Registry.Registry
+      // True iff Database vanished while Bot was still not Pending (violates L-Unload).
+      const dbGoneWhileBotNotPending = yield* Ref.make(false)
+
+      const ProbeBot = Plugin.service<{ ready: true }>("probe-bot")
+      const ProbeBotLive = Plugin.effect(ProbeBot, function*() {
+        const db = yield* Database
+        return { ready: true as const, ping: () => db.query("ping") }
+      }).pipe(Plugin.requires([Database, Logger]))
+
+      const root = yield* Instance.use(ProbeBotLive, { name: "probe" })
+      const bot = (yield* root.children)[0]!
+
+      yield* registry.provide(Database, { query: (sql: string) => `ok:${sql}` })
+      yield* registry.provide(Logger, { info: () => undefined })
+      yield* awaitActive(bot)
+
+      yield* Effect.forkChild(Effect.gen(function*() {
+        while ((yield* bot.status) !== "Pending" && (yield* bot.status) !== "Disposed") {
+          const dbExit = yield* Effect.exit(registry.get(Database))
+          const status = yield* bot.status
+          if (Exit.isFailure(dbExit) && status !== "Pending") {
+            yield* Ref.set(dbGoneWhileBotNotPending, true)
+          }
+          yield* Effect.yieldNow
+        }
+      }))
+
+      yield* registry.unregister(Database)
+      yield* awaitStatus(bot, "Pending")
+
+      expect(yield* bot.status).toBe("Pending")
+      // True L-Unload: Database must stay until Bot has left Active/Unloading.
+      expect(yield* Ref.get(dbGoneWhileBotNotPending)).toBe(false)
+
+      const missing = yield* Effect.flip(registry.get(Database))
+      expect(missing).toMatchObject({ _tag: "ServiceNotFound" })
     })))
   })
 })

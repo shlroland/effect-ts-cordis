@@ -1,5 +1,5 @@
-import { Context, Effect, Layer, Option, Ref, Schema, type Stream, SubscriptionRef } from "effect"
-
+import { Context, Effect, HashSet, Layer, Option, Ref, Schema, type Stream } from "effect"
+import * as Revision from "./revision.ts"
 export class ServiceNotFound extends Schema.TaggedError<ServiceNotFound>()("ServiceNotFound", {
   /** Context / Plugin service key string (`tag.key`). */
   key: Schema.String
@@ -25,6 +25,7 @@ export interface Registry {
   readonly get: <I, S>(tag: Context.Key<I, S>) => Effect.Effect<S, ServiceNotFound>
   readonly unregister: <I, S>(tag: Context.Key<I, S>) => Effect.Effect<void>
   readonly changes: Stream.Stream<number>
+  readonly isTearingDown: <I, S>(tag: Context.Key<I, S>) => Effect.Effect<boolean>
 }
 
 /** Effect Context tag for the app-scoped Registry (one per runtime tree). */
@@ -33,13 +34,15 @@ export const Registry: Context.Service<Registry, Registry> = Context.Service(
 )
 
 export const make: Effect.Effect<Registry> = Effect.gen(function*() {
+  const revision = yield* Revision.Revision
+
   const store = yield* Ref.make(Context.empty() as Context.Context<any>)
-  const revisionRef = yield* SubscriptionRef.make(0)
+  const tearingDownRef = yield* Ref.make(HashSet.empty<Context.Key<any, any>>())
 
   const provide = <I, S>(tag: Context.Key<I, S>, value: S): Effect.Effect<void> =>
     Effect.gen(function*() {
       yield* Ref.update(store, (ctx) => Context.add(ctx, tag, value))
-      yield* SubscriptionRef.update(revisionRef, (revision) => revision + 1)
+      yield* revision.increment()
     })
 
   const get = <I, S>(tag: Context.Key<I, S>): Effect.Effect<S, ServiceNotFound> =>
@@ -53,12 +56,20 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
 
   const unregister = <I, S>(tag: Context.Key<I, S>): Effect.Effect<void> =>
     Effect.gen(function*() {
+      yield* Ref.update(tearingDownRef, (tearingDown) => HashSet.add(tearingDown, tag))
+      yield* revision.increment()
+
       yield* Ref.update(store, Context.omit(tag))
-      yield* SubscriptionRef.update(revisionRef, (revision) => revision + 1)
+      yield* Ref.update(tearingDownRef, (set) => HashSet.remove(set, tag))
+      yield* revision.increment()
     })
 
-  return { provide, get, unregister, changes: SubscriptionRef.changes(revisionRef) }
-})
+  const changes = revision.changes
+  const isTearingDown = <I2, S2>(tag: Context.Key<I2, S2>) =>
+    Ref.get(tearingDownRef).pipe(Effect.map((set) => HashSet.has(set, tag)))
+
+  return { provide, get, unregister, changes, isTearingDown }
+}).pipe(Effect.provide(Revision.layer))
 
 /** Default Layer: construct a Registry and bind it to {@link Registry}. */
 export const layer: Layer.Layer<Registry> = Layer.effect(Registry, make)

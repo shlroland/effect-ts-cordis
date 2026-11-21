@@ -15,7 +15,8 @@ const missingKeys = (
     const missing: Array<string> = []
     for (const tag of requirements) {
       const exit = yield* Effect.exit(registry.get(tag))
-      if (Exit.isFailure(exit)) {
+      const tearingDown = yield* registry.isTearingDown(tag)
+      if (Exit.isFailure(exit) || tearingDown) {
         missing.push(tag.pluginKey)
       }
     }
