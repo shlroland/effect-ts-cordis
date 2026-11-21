@@ -4,7 +4,7 @@
  * Run: bun examples/plugin-gen-demo.ts
  */
 import { Effect } from "effect"
-import { gen, Plugin, service } from "../src/engine/Plugin/internal/core.ts"
+import * as Plugin from "../src/engine/Plugin.ts"
 
 interface Db {
   readonly query: (sql: string) => string
@@ -14,9 +14,9 @@ interface Log {
   readonly info: (msg: string) => void
 }
 
-const Database = service<Db>("database")
-const Logger = service<Log>("logger")
-const Bot = service<{ ready: true }>("bot")
+const Database = Plugin.service<Db>("database")
+const Logger = Plugin.service<Log>("logger")
+const Bot = Plugin.service<{ ready: true }>("bot")
 
 const DatabaseLive = Plugin.effect(Database, function*() {
   return { query: (sql: string) => `ok:${sql}` }
@@ -44,7 +44,7 @@ const AppLive = BotLive.pipe(
   Plugin.provide(LoggerLive)
 )
 
-const orphan = gen(function*() {
+const orphan = Plugin.gen(function*() {
   const db = yield* Database
   return db.query("x")
 }).pipe(Plugin.requires(Database))

@@ -2,7 +2,7 @@ import { Effect, Exit, Option, Stream } from "effect"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import type { Registry } from "../../Registry/internal/core.ts"
 import type { Instance } from "./lifecycle.ts"
-import { mountNode, unmountNode } from "./mountNode.ts"
+import { load, unload } from "./load.ts"
 
 type Requirements = PluginNode<any, any, any>["requirements"]
 
@@ -77,7 +77,7 @@ export const supervise = (
 
       yield* clearWaitReason(child)
       yield* child.transition("Loading")
-      const exit = yield* Effect.exit(mountNode(registry, node))
+      const exit = yield* Effect.exit(load(registry, node))
       if (Exit.isFailure(exit)) {
         yield* child.transition("Failed")
         return yield* Effect.failCause(exit.cause)
@@ -87,10 +87,10 @@ export const supervise = (
       yield* waitUntil(registry, node.requirements, false)
 
       yield* child.transition("Unloading")
-      const unmountExit = yield* Effect.exit(unmountNode(registry, node))
-      if (Exit.isFailure(unmountExit)) {
+      const unloadExit = yield* Effect.exit(unload(registry, node))
+      if (Exit.isFailure(unloadExit)) {
         yield* child.transition("Failed")
-        return yield* Effect.failCause(unmountExit.cause)
+        return yield* Effect.failCause(unloadExit.cause)
       }
       yield* child.transition("Pending")
     })

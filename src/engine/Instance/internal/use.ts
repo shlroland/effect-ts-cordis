@@ -16,7 +16,7 @@ const nodeName = (node: PluginNode<any, any, any>, index: number): string => {
 }
 
 /**
- * Mount a PluginGraph: one child Instance per node, each supervised in a fork.
+ * Install a PluginGraph: one child Instance per node, each supervised in a fork.
  * Returns the root immediately (children may still be Pending).
  */
 export const use = Effect.fnUntraced(function*(

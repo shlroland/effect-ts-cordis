@@ -200,14 +200,3 @@ export const provide: {
   (self: PluginGraph<any, any, any>, dependency: PluginGraph<any, any, any>) =>
     makeGraph(concatNodes([dependency.nodes, self.nodes]) as any)
 )
-
-/** Author-facing API object (Layer-like). */
-export const Plugin = {
-  service,
-  gen,
-  effect,
-  requires,
-  merge,
-  mergeAll,
-  provide
-} as const

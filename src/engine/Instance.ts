@@ -5,5 +5,5 @@ export {
   IllegalInstanceTransition,
   type Instance,
   InstanceStatus
-} from "./internal/lifecycle.ts"
-export { use, type UseOptions } from "./internal/use.ts"
+} from "./Instance/internal/lifecycle.ts"
+export { use, type UseOptions } from "./Instance/internal/use.ts"

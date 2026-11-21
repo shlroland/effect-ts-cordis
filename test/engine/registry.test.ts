@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test"
 import { Context, Deferred, Effect, Fiber, Stream } from "effect"
-import { service } from "../../src/engine/Plugin/internal/core.ts"
-import * as Registry from "../../src/engine/Registry/internal/core.ts"
+import * as Plugin from "../../src/engine/Plugin.ts"
+import * as Registry from "../../src/engine/Registry.ts"
 import { run } from "../utils/run.ts"
 
 interface Db {
   readonly query: (sql: string) => string
 }
 
-const Database = service<Db>("database")
+const Database = Plugin.service<Db>("database")
 const BareDatabase = Context.Service<Db>("database")
 
 describe("Registry", () => {

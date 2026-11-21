@@ -305,11 +305,14 @@ flowchart LR
 
 ```text
 src/
-  index.ts                 # Phase1: 导出原生 API
+  index.ts                 # Phase1: export * as Instance / Plugin / Registry
   engine/
-    Instance/              # Instance 状态机 + Scope 绑定 + use
-    Plugin/                # Plugin.service / effect / gen / provide / graph
-    Registry/              # realm 服务表（notify 后补）
+    Instance.ts            # 公共门面（对齐 Effect Layer.ts 形态）
+    Plugin.ts
+    Registry.ts
+    Instance/internal/     # 状态机 + Scope + use / load / supervise
+    Plugin/internal/       # service / effect / gen / provide / graph
+    Registry/internal/     # realm 服务表
     # supervisor / events / context-state — 后置
   runtime/                 # Phase1 末 / Phase2：App.launch 等糖
   bridge/                  # Phase2 再填
@@ -319,6 +322,8 @@ test/
   engine/                  # 语义测试（inject 闭环优先）
   compat/                  # Phase2
 ```
+
+根导出对齐 Effect：消费方 `import { Instance, Plugin, Registry } from "effect-ts-cordis"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `Plugin.service` / `Instance.use` / `Registry.make`（类型写作 `Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`）。
 
 ---
 
