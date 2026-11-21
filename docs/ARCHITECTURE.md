@@ -1,6 +1,8 @@
 # effect-ts-cordis 架构（Effect 内核优先）
 
 > 状态：设计基线。实现按文末垂直切片推进；Cordis 兼容门面在语义引擎稳定后再做。
+>
+> **待重做（勿提前实现）**：Plugin 依赖 DX 双轨（`$` 注入 + 静态参数）见 [PLUGIN-DOLLAR-INJECT.md](./PLUGIN-DOLLAR-INJECT.md)。落地前仍以本文「显式 requires」为准。
 
 ## 命名约定（强制）
 
