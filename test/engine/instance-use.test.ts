@@ -294,3 +294,69 @@ describe("Instance.use (hot path)", () => {
     })))
   })
 })
+
+describe("Instance.use (committed view / inertia)", () => {
+  test("replacing a required service reloads Active plugin onto the new impl", async () => {
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
+      const root = yield* Instance.use(BotLive, { name: "bot" })
+      const registry = yield* Registry.Registry
+      const bot = (yield* root.children)[0]!
+
+      const dbV1: Db = { query: (sql) => `v1:${sql}` }
+      const dbV2: Db = { query: (sql) => `v2:${sql}` }
+
+      yield* registry.provide(Database, dbV1)
+      yield* registry.provide(Logger, { info: () => undefined })
+      yield* awaitActive(bot)
+      expect((yield* registry.get(BotTag)).ping()).toBe("v1:ping")
+
+      // Same tag, new object → committed view stale → unload + reload (not live hot-swap).
+      yield* registry.provide(Database, dbV2)
+
+      const ping = yield* Effect.gen(function*() {
+        while (true) {
+          const botExit = yield* Effect.exit(registry.get(BotTag))
+          if (Exit.isSuccess(botExit) && botExit.value.ping() === "v2:ping") {
+            return botExit.value.ping()
+          }
+          yield* Effect.sleep("5 millis")
+        }
+      }).pipe(Effect.timeout("500 millis"))
+
+      expect(ping).toBe("v2:ping")
+      expect(yield* bot.status).toBe("Active")
+    })))
+  })
+
+  test("Failed retries Loading after Registry epoch advances", async () => {
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
+      const registry = yield* Registry.Registry
+      const boots = yield* Ref.make(0)
+
+      const Flaky = Plugin.service<{ ok: true }>("flaky")
+      const FlakyLive = Plugin.effect(Flaky, function*() {
+        yield* Database
+        const n = yield* Ref.updateAndGet(boots, (x) => x + 1)
+        if (n < 2) {
+          return yield* Effect.fail({ _tag: "BootFailed" as const })
+        }
+        return { ok: true as const }
+      }).pipe(Plugin.requires([Database]))
+
+      const root = yield* Instance.use(FlakyLive, { name: "flaky" })
+      const child = (yield* root.children)[0]!
+
+      const dbV1: Db = { query: (sql) => `v1:${sql}` }
+      yield* registry.provide(Database, dbV1)
+      yield* awaitStatus(child, "Failed")
+      expect(yield* child.status).toBe("Failed")
+      expect(yield* Ref.get(boots)).toBe(1)
+
+      // Bump epoch while deps stay present (replace impl) → Failed → Loading → Active.
+      yield* registry.provide(Database, { query: (sql) => `v2:${sql}` })
+      yield* awaitActive(child)
+      expect(yield* Ref.get(boots)).toBe(2)
+      expect(yield* registry.get(Flaky)).toEqual({ ok: true })
+    })))
+  })
+})

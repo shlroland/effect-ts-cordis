@@ -2,6 +2,7 @@ import { Deferred, Effect, Exit, Option, Scope, Stream } from "effect"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import type { PluginService } from "../../Plugin/internal/service.ts"
 import type { Registry } from "../../Registry/internal/core.ts"
+import { type CommittedView, isStale, missingKeys, snapshot } from "./committed.ts"
 import type { Instance } from "./lifecycle.ts"
 import { load, unload } from "./load.ts"
 
@@ -12,35 +13,17 @@ interface Ticket {
   readonly unloaded: Deferred.Deferred<void>
 }
 
-/** Pure Registry query — no Instance side effects. */
-const missingKeys = (
-  registry: Registry,
-  requirements: Requirements
-): Effect.Effect<ReadonlyArray<string>> =>
-  Effect.gen(function*() {
-    const missing: Array<string> = []
-    for (const tag of requirements) {
-      const exit = yield* Effect.exit(registry.get(tag))
-      const tearingDown = yield* registry.isTearingDown(tag)
-      if (Exit.isFailure(exit) || tearingDown) {
-        missing.push(tag.pluginKey)
-      }
-    }
-    return missing
-  })
-
 /**
  * Wait until requirements are all present (`ready: true`) or any is missing (`ready: false`).
  * Does not touch Instance / waitReason.
  */
-const waitUntil = (
+const waitUntilStale = (
   registry: Registry,
-  requirements: Requirements,
-  ready: boolean
+  committed: CommittedView
 ) =>
   registry.changes.pipe(
-    Stream.mapEffect(() => missingKeys(registry, requirements)),
-    Stream.filter((missing) => ready ? missing.length === 0 : missing.length > 0),
+    Stream.mapEffect(() => isStale(registry, committed)),
+    Stream.filter((stale) => stale),
     Stream.take(1),
     Stream.runDrain
   )
@@ -120,18 +103,24 @@ export const supervise = (
       yield* child.transition("Loading")
 
       const activeScope = yield* Scope.fork(child.scope)
+      const committed = yield* snapshot(registry, node.requirements)
 
-      const exit = yield* Effect.exit(load(registry, node, activeScope))
+      const exit = yield* Effect.exit(load(registry, node, activeScope, committed))
       if (Exit.isFailure(exit)) {
         yield* Scope.close(activeScope, exit)
         yield* child.transition("Failed")
-        return yield* Effect.failCause(exit.cause)
+        yield* registry.changes.pipe(
+          Stream.drop(1),
+          Stream.take(1),
+          Stream.runDrain
+        )
+        return
       }
       yield* child.transition("Active")
 
       const tickets = yield* registerDependent(registry, child, node)
 
-      yield* waitUntil(registry, node.requirements, false)
+      yield* waitUntilStale(registry, committed)
 
       yield* child.transition("Unloading")
       yield* Scope.close(activeScope, Exit.void)
