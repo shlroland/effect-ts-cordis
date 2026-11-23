@@ -1,7 +1,8 @@
 import { Deferred, Effect, Exit, Option, Scope, Stream } from "effect"
+import * as EngineContext from "../../EngineContext.ts"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import type { PluginService } from "../../Plugin/internal/service.ts"
-import type { Registry } from "../../Registry/internal/core.ts"
+import type { RealmLabel, Registry } from "../../Registry/internal/core.ts"
 import { type CommittedView, isStale, missingKeys, snapshot } from "./committed.ts"
 import type { Instance } from "./lifecycle.ts"
 import { load, unload } from "./load.ts"
@@ -11,6 +12,7 @@ type Requirements = PluginNode<any, any, any>["requirements"]
 interface Ticket {
   readonly tag: PluginService<any>
   readonly unloaded: Deferred.Deferred<void>
+  readonly realm: RealmLabel
 }
 
 /**
@@ -34,10 +36,11 @@ const clearWaitReason = (child: Instance) => child.updateWaitReason(Option.none(
 const waitReady = (
   registry: Registry,
   child: Instance,
-  requirements: Requirements
+  requirements: Requirements,
+  ctx: EngineContext.EngineContext
 ) =>
   registry.changes.pipe(
-    Stream.mapEffect(() => missingKeys(registry, requirements)),
+    Stream.mapEffect(() => missingKeys(registry, requirements, ctx)),
     Stream.tap((missing) =>
       child.updateWaitReason(
         missing.length === 0
@@ -51,15 +54,16 @@ const waitReady = (
   )
 
 const registerDependent = Effect.fnUntraced(
-  function*(registry: Registry, child: Instance, node: PluginNode<any, any, any>) {
+  function*(registry: Registry, child: Instance, node: PluginNode<any, any, any>, ctx: EngineContext.EngineContext) {
     const tickets: Array<Ticket> = yield* Effect.forEach(node.requirements, (tag) =>
       Effect.gen(function*() {
         const unloaded = yield* Deferred.make<void>()
+        const realm = EngineContext.realmFor(ctx, tag.pluginKey)
         yield* registry.registerDependent(tag, {
           id: child.id,
           unloaded
-        })
-        return { tag, unloaded }
+        }, realm)
+        return { tag, unloaded, realm }
       }), { concurrency: "unbounded" })
     return tickets
   }
@@ -73,11 +77,11 @@ const completeDependentTickets = Effect.fnUntraced(
   ) {
     yield* Effect.forEach(
       tickets,
-      ({ tag, unloaded }) =>
+      ({ tag, unloaded, realm }) =>
         Effect.gen(function*() {
           // Signal Registry.unregister waiters that this dependent finished unloading.
           yield* Deferred.succeed(unloaded, void 0)
-          yield* registry.unregisterDependent(tag, child.id)
+          yield* registry.unregisterDependent(tag, child.id, realm)
         }),
       { concurrency: "unbounded" }
     )
@@ -93,19 +97,20 @@ const completeDependentTickets = Effect.fnUntraced(
 export const supervise = (
   registry: Registry,
   child: Instance,
-  node: PluginNode<any, any, any>
+  node: PluginNode<any, any, any>,
+  ctx: EngineContext.EngineContext
 ) =>
   Effect.forever(
     Effect.gen(function*() {
-      yield* waitReady(registry, child, node.requirements)
+      yield* waitReady(registry, child, node.requirements, ctx)
 
       yield* clearWaitReason(child)
       yield* child.transition("Loading")
 
       const activeScope = yield* Scope.fork(child.scope)
-      const committed = yield* snapshot(registry, node.requirements)
+      const committed = yield* snapshot(registry, node.requirements, ctx)
 
-      const exit = yield* Effect.exit(load(registry, node, activeScope, committed))
+      const exit = yield* Effect.exit(load(registry, node, activeScope, committed, ctx))
       if (Exit.isFailure(exit)) {
         yield* Scope.close(activeScope, exit)
         yield* child.transition("Failed")
@@ -118,13 +123,13 @@ export const supervise = (
       }
       yield* child.transition("Active")
 
-      const tickets = yield* registerDependent(registry, child, node)
+      const tickets = yield* registerDependent(registry, child, node, ctx)
 
       yield* waitUntilStale(registry, committed)
 
       yield* child.transition("Unloading")
       yield* Scope.close(activeScope, Exit.void)
-      const unloadExit = yield* Effect.exit(unload(registry, node))
+      const unloadExit = yield* Effect.exit(unload(registry, node, ctx))
       if (Exit.isFailure(unloadExit)) {
         yield* child.transition("Failed")
         return yield* Effect.failCause(unloadExit.cause)

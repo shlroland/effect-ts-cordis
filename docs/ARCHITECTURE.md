@@ -307,15 +307,17 @@ flowchart LR
 
 ```text
 src/
-  index.ts                 # Phase1: export * as Instance / Plugin / Registry
+  index.ts                 # Phase1: export * as EngineContext / Instance / Plugin / Registry
   engine/
+    EngineContext.ts       # 公共门面：isolate map
     Instance.ts            # 公共门面（对齐 Effect Layer.ts 形态）
     Plugin.ts
     Registry.ts
+    EngineContext/internal/
     Instance/internal/     # 状态机 + Scope + use / load / supervise
     Plugin/internal/       # service / effect / gen / provide / graph
     Registry/internal/     # realm 服务表
-    # supervisor / events / context-state — 后置
+    # events — S5
   runtime/                 # Phase1 末 / Phase2：App.launch 等糖
   bridge/                  # Phase2 再填
 examples/
@@ -325,7 +327,7 @@ test/
   compat/                  # Phase2
 ```
 
-根导出对齐 Effect：消费方 `import { Instance, Plugin, Registry } from "effect-ts-cordis"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `Plugin.service` / `Instance.use` / `Registry.make`（类型写作 `Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`）。
+根导出对齐 Effect：消费方 `import { EngineContext, Instance, Plugin, Registry } from "effect-ts-cordis"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `Plugin.service` / `EngineContext.isolate` / `Instance.use` / `Registry.make`（类型写作 `EngineContext.EngineContext`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`）。
 
 ---
 
@@ -344,7 +346,7 @@ flowchart LR
 | ---- | ------------------------------------------------------------------------------------------------------------------------- |
 | S1   | 根上下文、`provide`/`get`、Instance 挂载、Scope finalizer 在 dispose 时必跑                                               |
 | S2   | 按 Plugin `requirements` 就绪才 Loading→Active；依赖消失走 Unloading；**硬**：L-Unload、父子级联、committed view、inertia |
-| S3   | `isolate` 子树独立/共享服务实现                                                                                           |
+| S3   | `EngineContext.isolate` + realm-keyed Registry；`Instance.use({ context })`（**已落地**）                                 |
 | S4   | `intercept` 配置合并链                                                                                                    |
 | S5   | 事件四模式 + 监听随 Instance 回收                                                                                         |
 | S6   | Cordis 门面与 spec 移植                                                                                                   |
@@ -394,5 +396,5 @@ flowchart LR
 ## 成功标准
 
 - Phase 1（第一刀 = S1+S2）：上节五条验收场景全绿；调试能打印等待原因；无悬挂计时器；committed view / inertia 已为硬约束（见差异表）。
-- Phase 1 其后：S3–S5 按切片推进（isolate → intercept → events）。
+- Phase 1 其后：S3 isolate 已落地；S4–S5 按切片推进（intercept → events）。
 - Phase 2：目标 Cordis spec 子集对照差异表变绿；表内允许门面补丁；生态插件通过门面运行，无需改插件源码。

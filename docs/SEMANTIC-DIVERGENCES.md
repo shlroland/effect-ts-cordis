@@ -2,13 +2,14 @@
 
 Per [ADR-0001](adr/0001-effect-first-over-cordis-parity.md). In-table gaps may be patched in the Phase 2 facade; out-of-table Cordis spec failures are L1 bugs.
 
-| Topic                            | Phase 1 L1 stance  | Notes                                                                                                                                                                         |
-| -------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **L-Unload**                     | **Required**       | Provider unregister waits for dependents to finish unload                                                                                                                     |
-| **Parent → child cascade**       | **Required**       | Parent unload disposes children                                                                                                                                               |
-| **Committed view**               | **Required**       | Snapshot at Loading; Active/Unloading reads frozen deps; stale → reload                                                                                                       |
-| **Inertia**                      | **Required**       | Serial supervise: no reentry mid-transition; Failed waits next Registry revision then retries. Explicit targetEpoch coalescing may refine later without changing the contract |
-| **Isolate / intercept / events** | **S3+ / deferred** | Isolate = S3; intercept = S4; events = S5                                                                                                                                     |
-| **Epoch as public debug**        | **Internal only**  | Wait-reason strings yes; stable epoch numbers no (Phase 1)                                                                                                                    |
+| Topic                      | Phase 1 L1 stance  | Notes                                                                                                                                                                         |
+| -------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **L-Unload**               | **Required**       | Provider unregister waits for dependents to finish unload                                                                                                                     |
+| **Parent → child cascade** | **Required**       | Parent unload disposes children                                                                                                                                               |
+| **Committed view**         | **Required**       | Snapshot at Loading; Active/Unloading reads frozen deps; stale → reload                                                                                                       |
+| **Inertia**                | **Required**       | Serial supervise: no reentry mid-transition; Failed waits next Registry revision then retries. Explicit targetEpoch coalescing may refine later without changing the contract |
+| **Isolate**                | **Required (S3)**  | Per-context isolate map + realm-keyed Registry; `EngineContext.isolate` / `Instance.use({ context })`                                                                         |
+| **Intercept / events**     | **S4+ / deferred** | Intercept = S4; events = S5                                                                                                                                                   |
+| **Epoch as public debug**  | **Internal only**  | Wait-reason strings yes; stable epoch numbers no (Phase 1)                                                                                                                    |
 
 Update this table when a divergence is intentional or when a soft item becomes required.
