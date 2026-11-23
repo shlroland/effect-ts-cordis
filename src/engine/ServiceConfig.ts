@@ -1,1 +1,1 @@
-export { make, type ServiceConfig, ServiceConfig } from "./ServiceConfig/internal/core.ts"
+export * from "./ServiceConfig/internal/core.ts"
