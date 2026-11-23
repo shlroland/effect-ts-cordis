@@ -2,11 +2,17 @@
  * Public surface — Effect-style module namespaces.
  *
  * ```ts
- * import { EngineContext, Instance, Plugin, Registry } from "effect-ts-cordis"
+ * import { EngineContext, Instance, Plugin, Registry, ServiceConfig } from "effect-ts-cordis"
  *
  * const Database = Plugin.service<Db>("database")
- * const ctx = EngineContext.isolate(EngineContext.make(), "database")
+ * const ctx = EngineContext.intercept(
+ *   EngineContext.isolate(EngineContext.make(), "database"),
+ *   "database",
+ *   { timeout: 5 }
+ * )
  * yield* Instance.use(AppLive, { context: ctx })
+ * // inside a plugin body:
+ * // const cfg = yield* ServiceConfig.get("database")
  * yield* Registry.Registry
  * ```
  *
@@ -16,3 +22,4 @@ export * as EngineContext from "./engine/EngineContext.ts"
 export * as Instance from "./engine/Instance.ts"
 export * as Plugin from "./engine/Plugin.ts"
 export * as Registry from "./engine/Registry.ts"
+export * as ServiceConfig from "./engine/ServiceConfig.ts"

@@ -103,9 +103,9 @@ flowchart LR
 ### 3. Isolate / Intercept — per-context 不可变快照
 
 - **Isolate**：每个上下文持有 `HashMap<ServiceName, RealmLabel>`（等价 Cordis 原型链 shadow）。`isolate(name, label?)` 派生子上下文，改写该 name 的 realm；同 label 则共享实现空间。
-- **Intercept**：**配置合并**，不是方法 AOP。子上下文为某服务附加 config 片段；解析时沿祖先链 merge（服务可自定义 `Config.merge`）。
+- **Intercept**：**配置合并**，不是方法 AOP。`EngineContext.intercept(name, fragment)` 追加 plain-object 片段；`resolveConfig` 浅合并（后者覆盖同键）。正文通过 `yield* ServiceConfig.get(name)` 读取（Loading 注入；**不是** Effect `Config`）。自定义 `Config.merge` / Plugin 自身 schema 后置。
 
-上下文派生是廉价的不可变更新（`extend` / `isolate` / `intercept`），不做全局 `IsolateTable`。
+上下文派生是廉价的不可变更新（`isolate` / `intercept`），不做全局 `IsolateTable`。
 
 ### 4. Events — 四种调度
 
@@ -307,16 +307,18 @@ flowchart LR
 
 ```text
 src/
-  index.ts                 # Phase1: export * as EngineContext / Instance / Plugin / Registry
+  index.ts                 # Phase1: export * as EngineContext / Instance / Plugin / Registry / ServiceConfig
   engine/
-    EngineContext.ts       # 公共门面：isolate map
+    EngineContext.ts       # 公共门面：isolate + intercept maps
     Instance.ts            # 公共门面（对齐 Effect Layer.ts 形态）
     Plugin.ts
     Registry.ts
+    ServiceConfig.ts       # 公共门面：yield* get(name) 读合并 intercept
     EngineContext/internal/
     Instance/internal/     # 状态机 + Scope + use / load / supervise
     Plugin/internal/       # service / effect / gen / provide / graph
     Registry/internal/     # realm 服务表
+    ServiceConfig/internal/
     # events — S5
   runtime/                 # Phase1 末 / Phase2：App.launch 等糖
   bridge/                  # Phase2 再填
@@ -327,7 +329,7 @@ test/
   compat/                  # Phase2
 ```
 
-根导出对齐 Effect：消费方 `import { EngineContext, Instance, Plugin, Registry } from "effect-ts-cordis"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `Plugin.service` / `EngineContext.isolate` / `Instance.use` / `Registry.make`（类型写作 `EngineContext.EngineContext`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`）。
+根导出对齐 Effect：消费方 `import { EngineContext, Instance, Plugin, Registry, ServiceConfig } from "effect-ts-cordis"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `Plugin.service` / `EngineContext.isolate|intercept` / `ServiceConfig.get` / `Instance.use` / `Registry.make`（类型写作 `EngineContext.EngineContext`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`、`ServiceConfig.ServiceConfig`）。
 
 ---
 
@@ -347,7 +349,7 @@ flowchart LR
 | S1   | 根上下文、`provide`/`get`、Instance 挂载、Scope finalizer 在 dispose 时必跑                                               |
 | S2   | 按 Plugin `requirements` 就绪才 Loading→Active；依赖消失走 Unloading；**硬**：L-Unload、父子级联、committed view、inertia |
 | S3   | `EngineContext.isolate` + realm-keyed Registry；`Instance.use({ context })`（**已落地**）                                 |
-| S4   | `intercept` 配置合并链                                                                                                    |
+| S4   | `EngineContext.intercept` + `ServiceConfig.get`；浅合并 plain fragments（**已落地**）                                     |
 | S5   | 事件四模式 + 监听随 Instance 回收                                                                                         |
 | S6   | Cordis 门面与 spec 移植                                                                                                   |
 
