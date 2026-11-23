@@ -16,7 +16,7 @@
 
 ## 设计原则
 
-1. **Effect 优先，差异入表**（见 [ADR-0001](adr/0001-effect-first-over-cordis-parity.md)）：与 Effect Scope/Layer/结构化并发冲突时偏向 Effect；Cordis 差异记入**已知语义差异表**。表内缺口可由 Phase 2 门面补；表外 spec 失败仍当 L1 bug。Phase 1 **硬约束**仍含 L-Unload 与父子级联；committed view / inertia 可先简化并入表。
+1. **Effect 优先，差异入表**（见 [ADR-0001](adr/0001-effect-first-over-cordis-parity.md)）：与 Effect Scope/Layer/结构化并发冲突时偏向 Effect；Cordis 差异记入**已知语义差异表**。表内缺口可由 Phase 2 门面补；表外 spec 失败仍当 L1 bug。Phase 1 **硬约束**：L-Unload、父子级联、committed view、inertia（见差异表）。
 2. **Instance 状态机 ⊃ Scope**：Effect `Scope` 只管 finalizer；热重载由自建 `Instance` 状态机驱动（满血状态集：Pending / Loading / Active / Unloading / Failed / Disposed）。
 3. **先绿原生，后绿门面**：Phase 1 用 Effect 惯用 API 写插件；Phase 2 再提供 `import { Context } from 'cordis'` 形状。
 4. **单包起步**：保持仓库单库结构；内部按目录分层，暂不拆 `schemastery-adapter`。
@@ -340,14 +340,14 @@ flowchart LR
   S5 --> S6["S6: Cordis facade"]
 ```
 
-| 切片 | 内容                                                                                                                                         |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| S1   | 根上下文、`provide`/`get`、Instance 挂载、Scope finalizer 在 dispose 时必跑                                                                  |
-| S2   | 按 Plugin `requirements` 就绪才 Loading→Active；依赖消失走 Unloading；**硬**：L-Unload + 父子级联；committed view / inertia 可弱（见差异表） |
-| S3   | `isolate` 子树独立/共享服务实现                                                                                                              |
-| S4   | `intercept` 配置合并链                                                                                                                       |
-| S5   | 事件四模式 + 监听随 Instance 回收                                                                                                            |
-| S6   | Cordis 门面与 spec 移植                                                                                                                      |
+| 切片 | 内容                                                                                                                      |
+| ---- | ------------------------------------------------------------------------------------------------------------------------- |
+| S1   | 根上下文、`provide`/`get`、Instance 挂载、Scope finalizer 在 dispose 时必跑                                               |
+| S2   | 按 Plugin `requirements` 就绪才 Loading→Active；依赖消失走 Unloading；**硬**：L-Unload、父子级联、committed view、inertia |
+| S3   | `isolate` 子树独立/共享服务实现                                                                                           |
+| S4   | `intercept` 配置合并链                                                                                                    |
+| S5   | 事件四模式 + 监听随 Instance 回收                                                                                         |
+| S6   | Cordis 门面与 spec 移植                                                                                                   |
 
 ### 第一可演示切片（已定）
 
@@ -393,6 +393,6 @@ flowchart LR
 
 ## 成功标准
 
-- Phase 1（第一刀 = S1+S2）：上节五条验收场景全绿；调试能打印等待原因；无悬挂计时器。
-- Phase 1 其后：S3–S5 按切片推进；软约束（committed view / inertia）收紧时从差异表降级或删除。
+- Phase 1（第一刀 = S1+S2）：上节五条验收场景全绿；调试能打印等待原因；无悬挂计时器；committed view / inertia 已为硬约束（见差异表）。
+- Phase 1 其后：S3–S5 按切片推进（isolate → intercept → events）。
 - Phase 2：目标 Cordis spec 子集对照差异表变绿；表内允许门面补丁；生态插件通过门面运行，无需改插件源码。

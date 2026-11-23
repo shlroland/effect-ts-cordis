@@ -37,5 +37,13 @@ The rule that an in-flight Instance transition is not re-entered; a newer target
 _Avoid_: reentrant reload, stacked overlapping transitions
 
 **Default realm**:
-The single isolate space used when no `isolate` API is in play (S1+S2). All provides/gets share one realm until S3.
-_Avoid_: global service table (services are still realm-keyed; there is just one key)
+The isolate space used when a service name has no shadow label (pre-isolate, or after isolate without a custom label). S1+S2 used only this realm; S3 adds per-context isolate maps so the same service name can resolve to different realms.
+_Avoid_: global service table (slots are always realm-keyed)
+
+**Realm**:
+The implementation space key for a provided service (`serviceName` + realm label). Same label ⇒ shared impl; different labels ⇒ independent provides/gets.
+_Avoid_: isolate table (global), namespace, bucket
+
+**Isolate map**:
+Per-context immutable `HashMap<ServiceName, RealmLabel>` that shadows which realm a service name resolves to. Derived via `isolate(name, label?)` on a context; not a global IsolateTable.
+_Avoid_: IsolateTable, mutable global shadow store
