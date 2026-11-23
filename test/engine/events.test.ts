@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Deferred, Effect, Ref } from "effect"
+import { Deferred, Effect, Option, Ref } from "effect"
 import * as Events from "../../src/engine/Events.ts"
 
 interface AppEvents {
@@ -111,6 +111,37 @@ describe("Events", () => {
 
       yield* ev.serial("ready", { ok: true })
       expect(yield* Ref.get(order)).toEqual(["a", "b"])
+    })))
+  })
+
+  test("bail returns first bailed value and skips later listeners", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ev = yield* Events.make<AppEvents>()
+      const hits = yield* Ref.make(0)
+
+      yield* ev.on("ready", () => Effect.succeed(undefined))
+      yield* ev.on("ready", () => Effect.succeed("winner"))
+      yield* ev.on(
+        "ready",
+        () => Ref.update(hits, (n) => n + 1).pipe(Effect.as("too-late"))
+      )
+
+      const result = yield* ev.bail("ready", { ok: true })
+      expect(Option.getOrNull(result)).toBe("winner")
+      expect(yield* Ref.get(hits)).toBe(0)
+    })))
+  })
+
+  test("bail returns none when every listener is non-bail", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ev = yield* Events.make<AppEvents>()
+
+      yield* ev.on("ready", () => Effect.succeed(undefined))
+      yield* ev.on("ready", () => Effect.succeed(false))
+      yield* ev.on("ready", () => Effect.succeed(null))
+
+      const result = yield* ev.bail("ready", { ok: true })
+      expect(Option.isNone(result)).toBe(true)
     })))
   })
 })

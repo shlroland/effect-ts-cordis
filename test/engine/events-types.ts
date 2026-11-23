@@ -2,7 +2,7 @@
  * Compile-only Events map + error-channel checks.
  * Loaded by `tsc --noEmit`; not executed by bun test.
  */
-import { Effect, type Scope } from "effect"
+import { Effect, type Option, type Scope } from "effect"
 import * as Events from "../../src/engine/Events.ts"
 
 /** Plugin/app extension — augment the defining module, not the barrel. */
@@ -57,6 +57,8 @@ const _p0: Effect.Effect<void, Boom> = strict.parallel("local", "x")
 const _p1: Effect.Effect<void, Boom> = strict.parallel<Boom>("local", "x")
 const _s0: Effect.Effect<void, Boom> = strict.serial("local", "x")
 const _s1: Effect.Effect<void, Boom> = strict.serial<Boom>("local", "x")
+const _b0: Effect.Effect<Option.Option<unknown>, Boom> = strict.bail("local", "x")
+const _b1: Effect.Effect<Option.Option<unknown>, Boom> = strict.bail<Boom>("local", "x")
 
 // Local table via make / typed
 declare const openService: Events.Events
@@ -79,5 +81,7 @@ void _p0
 void _p1
 void _s0
 void _s1
+void _b0
+void _b1
 void _madeLocal
 void _madeOpen

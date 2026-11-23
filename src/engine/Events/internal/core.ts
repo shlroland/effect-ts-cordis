@@ -1,4 +1,4 @@
-import { Context, Effect, HashMap, Option, Ref, Scope } from "effect"
+import { Context, Effect, HashMap, Option, Predicate, Ref, Scope } from "effect"
 import type { EventMap } from "../EventMap.ts"
 
 /**
@@ -8,6 +8,12 @@ export type EventsMap = object
 
 /** Open table: any string name, `unknown` payload (escape hatch; skips ambient typing). */
 export type OpenEventsMap = Record<string, unknown>
+
+/**
+ * Cordis-compatible bail predicate: stop when the value is not `null` / `false` / `undefined`.
+ */
+export const isBailed: Predicate.Predicate<unknown> = (value: unknown): boolean =>
+  Predicate.isNotNullish(value) && value !== false
 
 type Handler = (payload: unknown) => Effect.Effect<unknown, unknown>
 
@@ -23,9 +29,12 @@ type ListenerMap = HashMap.HashMap<string, ReadonlyArray<Entry>>
  * - `M`: ambient {@link EventMap} (mergeable) or a local table / {@link OpenEventsMap}
  * - `E`: shared error channel for `on` handlers and default for `parallel` / `serial`
  *
- * Call-site: `parallel<MyError>(name, payload)` / `serial<MyError>(…)` narrows the
+ * Call-site: `parallel<MyError>(name, payload)` / `serial` / `bail` narrow the
  * returned `E` (must extend hub `E`) so humans/agents can see and fill error types.
  * Runtime storage still erases handler `E`; the annotation is a type-level contract.
+ *
+ * `bail` runs handlers in order and stops on the first {@link isBailed} success value
+ * (Effect async; Cordis sync exit is S6). Unlike our `serial`, later listeners are skipped.
  */
 export interface Events<M extends EventsMap = EventMap, E = unknown> {
   readonly on: <K extends keyof M & string>(
@@ -50,6 +59,13 @@ export interface Events<M extends EventsMap = EventMap, E = unknown> {
     name: K,
     payload: M[K]
   ) => Effect.Effect<void, AE>
+  readonly bail: <
+    AE extends E = E,
+    K extends keyof M & string = keyof M & string
+  >(
+    name: K,
+    payload: M[K]
+  ) => Effect.Effect<Option.Option<unknown>, AE>
 }
 
 /**
@@ -139,7 +155,26 @@ const makeHub = <M extends EventsMap, E = unknown>(): Effect.Effect<Events<M, E>
         )
       }) as Effect.Effect<void, AE>
 
-    return { on, emit, parallel, serial } as unknown as Events<M, E>
+    const bail = <
+      AE extends E = E,
+      K extends keyof M & string = keyof M & string
+    >(
+      name: K,
+      payload: M[K]
+    ): Effect.Effect<Option.Option<unknown>, AE> =>
+      Effect.gen(function*() {
+        const map = yield* Ref.get(listeners)
+        const entries = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
+        for (const entry of entries) {
+          const value = yield* entry.run(payload)
+          if (isBailed(value)) {
+            return Option.some(value)
+          }
+        }
+        return Option.none()
+      }) as Effect.Effect<Option.Option<unknown>, AE>
+
+    return { on, emit, parallel, serial, bail } as unknown as Events<M, E>
   })
 
 /** Create a hub. Defaults: ambient {@link EventMap}, `E = unknown`. */
