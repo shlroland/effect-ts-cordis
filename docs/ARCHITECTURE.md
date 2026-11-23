@@ -398,5 +398,5 @@ flowchart LR
 ## 成功标准
 
 - Phase 1（第一刀 = S1+S2）：上节五条验收场景全绿；调试能打印等待原因；无悬挂计时器；committed view / inertia 已为硬约束（见差异表）。
-- Phase 1 其后：S3 isolate 已落地；S4–S5 按切片推进（intercept → events）。
+- Phase 1 其后：S3 isolate、S4 intercept/ServiceConfig 已落地；S5 events 按切片推进。
 - Phase 2：目标 Cordis spec 子集对照差异表变绿；表内允许门面补丁；生态插件通过门面运行，无需改插件源码。
