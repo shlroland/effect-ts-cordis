@@ -2,6 +2,7 @@ import { Effect, Scope } from "effect"
 import * as EngineContext from "../../EngineContext.ts"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import type { Registry } from "../../Registry/internal/core.ts"
+import * as ServiceConfig from "../../ServiceConfig.ts"
 import type { CommittedView } from "./committed.ts"
 
 /** Run a node's effect with Registry deps + Scope injected, then register its provides. */
@@ -16,7 +17,10 @@ export const load = Effect.fnUntraced(function*(
   for (const { tag, value } of committed) {
     runnable = Effect.provideService(runnable, tag, value)
   }
-  runnable = Effect.provideService(runnable, Scope.Scope, scope)
+  runnable = runnable.pipe(
+    Effect.provideService(Scope.Scope, scope),
+    Effect.provideService(ServiceConfig.ServiceConfig, ServiceConfig.make(ctx))
+  )
   // Requirements come from Registry; residual ambient R is the host's job (same as Instance.use boundary).
   const value = yield* (runnable as Effect.Effect<unknown, unknown>)
   for (const tag of node.provides) {
