@@ -1,13 +1,12 @@
 import { Context, Effect, HashMap, Option, Ref, Scope } from "effect"
+import type { EventMap } from "../EventMap.ts"
 
 /**
- * Event name → payload table.
- * Concrete maps are plain interfaces (no index signature required).
- * Default open table is {@link OpenEventsMap}.
+ * Constraint for event tables. Prefer ambient {@link EventMap} or a local interface.
  */
 export type EventsMap = object
 
-/** Open table: any string name, `unknown` payload. */
+/** Open table: any string name, `unknown` payload (escape hatch; skips ambient typing). */
 export type OpenEventsMap = Record<string, unknown>
 
 type Handler = (payload: unknown) => Effect.Effect<unknown, unknown>
@@ -20,10 +19,10 @@ interface Entry {
 type ListenerMap = HashMap.HashMap<string, ReadonlyArray<Entry>>
 
 /**
- * Typed event hub. Default `M` is open (`string` → `unknown`).
- * Narrow with `make<AppEvents>()` or `typed<AppEvents>(ev)`.
+ * Typed event hub. Default `M` is ambient {@link EventMap} (declaration-mergeable).
+ * Narrow further with `make<LocalMap>()` / `typed<LocalMap>()`, or open with `OpenEventsMap`.
  */
-export interface Events<M extends EventsMap = OpenEventsMap> {
+export interface Events<M extends EventsMap = EventMap> {
   readonly on: <K extends keyof M & string>(
     name: K,
     handler: (payload: M[K]) => Effect.Effect<unknown, unknown>
@@ -34,13 +33,16 @@ export interface Events<M extends EventsMap = OpenEventsMap> {
   ) => Effect.Effect<void>
 }
 
-/** Context tag — always the open map; tighten after `yield*` via {@link typed}. */
+/**
+ * Context tag — defaults to ambient {@link EventMap}.
+ * After plugins merge into `EventMap`, `yield* Events` is already typed (no `typed()` needed).
+ */
 export const Events: Context.Service<Events, Events> = Context.Service(
   "effect-ts-cordis/Events"
 )
 
-/** Zero-cost cast from the open Context service to a concrete event table. */
-export const typed = <M extends EventsMap>(events: Events): Events<M> => events as Events<M>
+/** Zero-cost cast when you need a local table or {@link OpenEventsMap} instead of ambient. */
+export const typed = <M extends EventsMap>(events: Events): Events<M> => events as unknown as Events<M>
 
 const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
   Effect.gen(function*() {
@@ -85,5 +87,5 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
     return { on, emit } as Events<M>
   })
 
-/** Create a hub. Pass `M` to lock event names/payloads at the call site. */
-export const make = <M extends EventsMap = OpenEventsMap>(): Effect.Effect<Events<M>> => makeHub<M>()
+/** Create a hub. Default table is ambient {@link EventMap}. */
+export const make = <M extends EventsMap = EventMap>(): Effect.Effect<Events<M>> => makeHub<M>()

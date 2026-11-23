@@ -28,11 +28,12 @@ describe("Events", () => {
 
   test("emit with no listeners is a noop", async () => {
     await Effect.runPromise(Effect.gen(function*() {
-      const events = yield* Events.make()
+      // Open map: arbitrary names; widen for Context (tag is ambient EventMap)
+      const events = yield* Events.make<Events.OpenEventsMap>()
       yield* Effect.gen(function*() {
-        const ev = yield* Events.Events
+        const ev = Events.typed<Events.OpenEventsMap>(yield* Events.Events)
         yield* ev.emit("nobody", 1)
-      }).pipe(Effect.provideService(Events.Events, events))
+      }).pipe(Effect.provideService(Events.Events, events as unknown as Events.Events))
     }))
   })
 

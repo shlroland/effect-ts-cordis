@@ -1,28 +1,28 @@
 /**
- * Compile-only Events map checks.
+ * Compile-only Events map checks (ambient EventMap + local maps).
  * Loaded by `tsc --noEmit`; not executed by bun test.
  */
 import { Effect, type Scope } from "effect"
 import * as Events from "../../src/engine/Events.ts"
 
-interface AppEvents {
-  readonly ready: { readonly ok: boolean }
-  readonly tick: undefined
+/** Plugin/app extension — augment the defining module, not the barrel. */
+declare module "../../src/engine/Events/EventMap.ts" {
+  interface EventMap {
+    readonly ready: { readonly ok: boolean }
+    readonly tick: undefined
+  }
 }
 
-declare const open: Events.Events
-declare const app: Events.Events<AppEvents>
+interface LocalEvents {
+  readonly local: string
+}
 
-// make / typed preserve the map
-const _made: Effect.Effect<Events.Events<AppEvents>> = Events.make<AppEvents>()
-const _typed: Events.Events<AppEvents> = Events.typed<AppEvents>(open)
+// Ambient default: yield* / make() see merged EventMap
+declare const ambient: Events.Events
+void ambient.emit("ready", { ok: true })
+void ambient.emit("tick", undefined)
 
-// Valid emits
-void app.emit("ready", { ok: true })
-void app.emit("tick", undefined)
-
-// Valid on
-const _on: Effect.Effect<void, never, Scope.Scope> = app.on(
+const _onAmbient: Effect.Effect<void, never, Scope.Scope> = ambient.on(
   "ready",
   (payload) => {
     payload.ok satisfies boolean
@@ -30,18 +30,27 @@ const _on: Effect.Effect<void, never, Scope.Scope> = app.on(
   }
 )
 
-// @ts-expect-error unknown event name
-void app.emit("nobody", 1)
+// @ts-expect-error unknown event name on ambient map
+void ambient.emit("nobody", 1)
 
 // @ts-expect-error wrong payload shape
-void app.emit("ready", { ok: "no" })
+void ambient.emit("ready", { ok: "no" })
 
-// @ts-expect-error missing payload fields
-void app.emit("ready", {})
+// Local table via make / typed (does not replace ambient)
+declare const openService: Events.Events
+const _madeLocal: Effect.Effect<Events.Events<LocalEvents>> = Events.make<LocalEvents>()
+const _typedLocal: Events.Events<LocalEvents> = Events.typed<LocalEvents>(openService)
+void _typedLocal.emit("local", "x")
 
-// Open map still accepts arbitrary string keys
-void open.emit("anybody", { x: 1 })
+// @ts-expect-error local table does not include ambient keys
+void _typedLocal.emit("ready", { ok: true })
 
-void _made
-void _typed
-void _on
+// Open escape hatch
+declare const opened: Events.Events<Events.OpenEventsMap>
+void opened.emit("anybody", { x: 1 })
+
+const _madeOpen: Effect.Effect<Events.Events<Events.OpenEventsMap>> = Events.make<Events.OpenEventsMap>()
+
+void _onAmbient
+void _madeLocal
+void _madeOpen

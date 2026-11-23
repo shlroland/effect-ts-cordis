@@ -59,3 +59,11 @@ _Avoid_: reading config only via sync EngineContext helpers in plugin business c
 **InterceptFragment**:
 A plain object (`Readonly<Record<string, unknown>>`) used as one intercept layer. Non-objects are out of scope for v1.
 _Avoid_: arrays, scalars, or class instances as fragments
+
+**EventMap**:
+Ambient empty interface for event name → payload typing (Cordis-style). Plugins/apps extend it with `declare module "effect-ts-cordis/engine/Events/EventMap" { interface EventMap { … } }`. Default for `Events.make()` / `yield* Events.Events`.
+_Avoid_: putting sample events in library core; augmenting the barrel instead of `EventMap.ts`
+
+**Events**:
+Ref-backed listener hub (`on` / `emit`) as a `Context.Service`. Listeners register under `Scope` and drop on Scope close. Payload types come from ambient `EventMap` (or `typed` / `OpenEventsMap` escape hatches).
+_Avoid_: PubSub/SubscriptionRef as the dispatch core; module-level `Events.on` free helpers
