@@ -12,9 +12,3 @@ export const ServiceConfig: Context.Service<ServiceConfig, ServiceConfig> = Cont
 export const make = (ctx: EC.EngineContext): ServiceConfig => ({
   get: (name) => Effect.succeed(EC.resolveConfig(ctx, name))
 })
-
-export const get = (name: string): Effect.Effect<EC.InterceptFragment, never, ServiceConfig> =>
-  Effect.gen(function*() {
-    const svc = yield* ServiceConfig
-    return yield* svc.get(name)
-  })

@@ -12,7 +12,8 @@
  * )
  * yield* Instance.use(AppLive, { context: ctx })
  * // inside a plugin body:
- * // const cfg = yield* ServiceConfig.get("database")
+ * // const cfg = yield* ServiceConfig.ServiceConfig
+ * // const fragment = yield* cfg.get("database")
  * yield* Registry.Registry
  * ```
  *

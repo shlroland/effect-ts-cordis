@@ -7,11 +7,10 @@ import { run } from "../utils/run.ts"
 describe("ServiceConfig", () => {
   test("get returns empty object when context has no intercepts", () => {
     run(Effect.gen(function*() {
-      const ctx = EngineContext.make()
-      const result = yield* ServiceConfig.get("database").pipe(
-        Effect.provideService(ServiceConfig.ServiceConfig, ServiceConfig.make(ctx))
+      const cfg = yield* ServiceConfig.ServiceConfig.pipe(
+        Effect.provideService(ServiceConfig.ServiceConfig, ServiceConfig.make(EngineContext.make()))
       )
-      expect(result).toEqual({})
+      expect(yield* cfg.get("database")).toEqual({})
     }))
   })
 
@@ -22,10 +21,10 @@ describe("ServiceConfig", () => {
         "database",
         { retries: 2 }
       )
-      const result = yield* ServiceConfig.get("database").pipe(
+      const cfg = yield* ServiceConfig.ServiceConfig.pipe(
         Effect.provideService(ServiceConfig.ServiceConfig, ServiceConfig.make(ctx))
       )
-      expect(result).toEqual({ timeout: 5, retries: 2 })
+      expect(yield* cfg.get("database")).toEqual({ timeout: 5, retries: 2 })
     }))
   })
 
@@ -36,14 +35,11 @@ describe("ServiceConfig", () => {
         "logger",
         { level: "info" }
       )
-      const db = yield* ServiceConfig.get("database").pipe(
+      const cfg = yield* ServiceConfig.ServiceConfig.pipe(
         Effect.provideService(ServiceConfig.ServiceConfig, ServiceConfig.make(ctx))
       )
-      const log = yield* ServiceConfig.get("logger").pipe(
-        Effect.provideService(ServiceConfig.ServiceConfig, ServiceConfig.make(ctx))
-      )
-      expect(db).toEqual({ timeout: 5 })
-      expect(log).toEqual({ level: "info" })
+      expect(yield* cfg.get("database")).toEqual({ timeout: 5 })
+      expect(yield* cfg.get("logger")).toEqual({ level: "info" })
     }))
   })
 })

@@ -53,7 +53,7 @@ Per-context immutable `HashMap<ServiceName, ReadonlyArray<InterceptFragment>>` o
 _Avoid_: Effect `Config` / `ConfigProvider` (those are for env-style app config), method AOP
 
 **ServiceConfig**:
-Effect Context service injected at Instance Loading so plugin bodies can `yield* ServiceConfig.get(serviceName)` and read the mount's merged intercept fragments.
+Effect Context service injected at Instance Loading so plugin bodies can `yield* ServiceConfig.ServiceConfig` then `cfg.get(serviceName)` and read the mount's merged intercept fragments.
 _Avoid_: reading config only via sync EngineContext helpers in plugin business code; Cordis Proxy `ctx.xxx.config` (Phase 2 facade)
 
 **InterceptFragment**:

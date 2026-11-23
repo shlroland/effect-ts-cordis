@@ -103,7 +103,7 @@ flowchart LR
 ### 3. Isolate / Intercept — per-context 不可变快照
 
 - **Isolate**：每个上下文持有 `HashMap<ServiceName, RealmLabel>`（等价 Cordis 原型链 shadow）。`isolate(name, label?)` 派生子上下文，改写该 name 的 realm；同 label 则共享实现空间。
-- **Intercept**：**配置合并**，不是方法 AOP。`EngineContext.intercept(name, fragment)` 追加 plain-object 片段；`resolveConfig` 浅合并（后者覆盖同键）。正文通过 `yield* ServiceConfig.get(name)` 读取（Loading 注入；**不是** Effect `Config`）。自定义 `Config.merge` / Plugin 自身 schema 后置。
+- **Intercept**：**配置合并**，不是方法 AOP。`EngineContext.intercept(name, fragment)` 追加 plain-object 片段；`resolveConfig` 浅合并（后者覆盖同键）。正文通过 `yield* ServiceConfig.ServiceConfig` 再 `.get(name)` 读取（Loading 注入；**不是** Effect `Config`）。自定义 `Config.merge` / Plugin 自身 schema 后置。
 
 上下文派生是廉价的不可变更新（`isolate` / `intercept`），不做全局 `IsolateTable`。
 
@@ -329,7 +329,7 @@ test/
   compat/                  # Phase2
 ```
 
-根导出对齐 Effect：消费方 `import { EngineContext, Instance, Plugin, Registry, ServiceConfig } from "effect-ts-cordis"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `Plugin.service` / `EngineContext.isolate|intercept` / `ServiceConfig.get` / `Instance.use` / `Registry.make`（类型写作 `EngineContext.EngineContext`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`、`ServiceConfig.ServiceConfig`）。
+根导出对齐 Effect：消费方 `import { EngineContext, Instance, Plugin, Registry, ServiceConfig } from "effect-ts-cordis"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `Plugin.service` / `EngineContext.isolate|intercept` / `yield* ServiceConfig.ServiceConfig` / `Instance.use` / `Registry.make`（类型写作 `EngineContext.EngineContext`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`、`ServiceConfig.ServiceConfig`）。
 
 ---
 
@@ -349,7 +349,7 @@ flowchart LR
 | S1   | 根上下文、`provide`/`get`、Instance 挂载、Scope finalizer 在 dispose 时必跑                                               |
 | S2   | 按 Plugin `requirements` 就绪才 Loading→Active；依赖消失走 Unloading；**硬**：L-Unload、父子级联、committed view、inertia |
 | S3   | `EngineContext.isolate` + realm-keyed Registry；`Instance.use({ context })`（**已落地**）                                 |
-| S4   | `EngineContext.intercept` + `ServiceConfig.get`；浅合并 plain fragments（**已落地**）                                     |
+| S4   | `EngineContext.intercept` + `ServiceConfig`（`yield*` 实例再 `.get`）；浅合并 plain fragments（**已落地**）               |
 | S5   | 事件四模式 + 监听随 Instance 回收                                                                                         |
 | S6   | Cordis 门面与 spec 移植                                                                                                   |
 

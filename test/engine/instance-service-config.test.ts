@@ -16,7 +16,8 @@ interface Probe {
 const ProbeTag = Plugin.service<Probe>("probe")
 
 const ProbeLive = Plugin.effect(ProbeTag, function*() {
-  const config = yield* ServiceConfig.get("database")
+  const cfg = yield* ServiceConfig.ServiceConfig
+  const config = yield* cfg.get("database")
   return { config } satisfies Probe
 })
 

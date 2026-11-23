@@ -9,7 +9,7 @@ Per [ADR-0001](adr/0001-effect-first-over-cordis-parity.md). In-table gaps may b
 | **Committed view**         | **Required**      | Snapshot at Loading; Active/Unloading reads frozen deps; stale → reload                                                                                                       |
 | **Inertia**                | **Required**      | Serial supervise: no reentry mid-transition; Failed waits next Registry revision then retries. Explicit targetEpoch coalescing may refine later without changing the contract |
 | **Isolate**                | **Required (S3)** | Per-context isolate map + realm-keyed Registry; `EngineContext.isolate` / `Instance.use({ context })`                                                                         |
-| **Intercept**              | **Required (S4)** | Per-context intercept fragments + shallow merge; `EngineContext.intercept` / `yield* ServiceConfig.get(name)` (not Effect `Config`)                                           |
+| **Intercept**              | **Required (S4)** | Per-context intercept fragments + shallow merge; `EngineContext.intercept` / `yield* ServiceConfig.ServiceConfig` then `.get(name)` (not Effect `Config`)                     |
 | **Events**                 | **S5 / deferred** | Four dispatch modes + listeners tied to Instance Scope                                                                                                                        |
 | **Epoch as public debug**  | **Internal only** | Wait-reason strings yes; stable epoch numbers no (Phase 1)                                                                                                                    |
 
