@@ -65,5 +65,5 @@ Ambient empty interface for event name → payload typing (Cordis-style). Plugin
 _Avoid_: putting sample events in library core; augmenting the barrel instead of `EventMap.ts`
 
 **Events**:
-Ref-backed listener hub (`on` / `emit`) as a `Context.Service`. Listeners register under `Scope` and drop on Scope close. Payload types come from ambient `EventMap` (or `typed` / `OpenEventsMap` escape hatches).
-_Avoid_: PubSub/SubscriptionRef as the dispatch core; module-level `Events.on` free helpers
+Ref-backed listener hub (`on` / `emit` / `parallel` / `serial`) as a `Context.Service`. Listeners register under `Scope` and drop on Scope close. Typed as `Events<M, E>`: `M` from ambient `EventMap` (or `typed` / `OpenEventsMap`); `E` is the shared handler error channel (default `unknown`). `parallel<AE>` / `serial<AE>` let call sites narrow `E` for humans/agents.
+_Avoid_: PubSub/SubscriptionRef as the dispatch core; module-level `Events.on` free helpers; treating call-site `AE` as a runtime proof of listener errors
