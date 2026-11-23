@@ -68,4 +68,49 @@ describe("Events", () => {
       expect(yield* Deferred.await(got)).toEqual({ ok: true })
     })))
   })
+
+  test("parallel waits for all listeners", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ev = yield* Events.make<AppEvents>()
+      const hits = yield* Ref.make(0)
+
+      yield* ev.on(
+        "ready",
+        () => Ref.update(hits, (n) => n + 1).pipe(Effect.delay("20 millis"))
+      )
+      yield* ev.on(
+        "ready",
+        () => Ref.update(hits, (n) => n + 1).pipe(Effect.delay("20 millis"))
+      )
+
+      yield* ev.parallel("ready", { ok: true })
+      // No yieldNow: parallel must have awaited both handlers.
+      expect(yield* Ref.get(hits)).toBe(2)
+    })))
+  })
+
+  test("parallel fails when a listener fails", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ev = yield* Events.make<AppEvents>()
+
+      yield* ev.on("ready", () => Effect.void)
+      yield* ev.on("ready", () => Effect.fail("boom"))
+
+      const exit = yield* Effect.exit(ev.parallel("ready", { ok: true }))
+      expect(exit._tag).toBe("Failure")
+    })))
+  })
+
+  test("serial runs listeners in registration order", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ev = yield* Events.make<AppEvents>()
+      const order = yield* Ref.make<Array<string>>([])
+
+      yield* ev.on("ready", () => Ref.update(order, (xs) => [...xs, "a"]))
+      yield* ev.on("ready", () => Ref.update(order, (xs) => [...xs, "b"]))
+
+      yield* ev.serial("ready", { ok: true })
+      expect(yield* Ref.get(order)).toEqual(["a", "b"])
+    })))
+  })
 })

@@ -31,6 +31,14 @@ export interface Events<M extends EventsMap = EventMap> {
     name: K,
     payload: M[K]
   ) => Effect.Effect<void>
+  readonly parallel: <K extends keyof M & string>(
+    name: K,
+    payload: M[K]
+  ) => Effect.Effect<void, unknown>
+  readonly serial: <K extends keyof M & string>(
+    name: K,
+    payload: M[K]
+  ) => Effect.Effect<void, unknown>
 }
 
 /**
@@ -84,7 +92,37 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
         }
       })
 
-    return { on, emit } as Events<M>
+    const parallel = <K extends keyof M & string>(
+      name: K,
+      payload: M[K]
+    ): Effect.Effect<void, unknown> =>
+      Effect.gen(function*() {
+        const map = yield* Ref.get(listeners)
+        const entries = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
+        // Await all handlers (unlike emit). First failure fails the whole call.
+        yield* Effect.forEach(
+          entries,
+          (entry) => entry.run(payload),
+          { concurrency: "unbounded" }
+        )
+      })
+
+    const serial = <K extends keyof M & string>(
+      name: K,
+      payload: M[K]
+    ): Effect.Effect<void, unknown> =>
+      Effect.gen(function*() {
+        const map = yield* Ref.get(listeners)
+        const entries = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
+        // Await all handlers (unlike emit). First failure fails the whole call.
+        yield* Effect.forEach(
+          entries,
+          (entry) => entry.run(payload),
+          { concurrency: 1 }
+        )
+      })
+
+    return { on, emit, parallel, serial } as unknown as Events<M>
   })
 
 /** Create a hub. Default table is ambient {@link EventMap}. */
