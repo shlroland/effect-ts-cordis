@@ -107,16 +107,20 @@ flowchart LR
 
 上下文派生是廉价的不可变更新（`isolate` / `intercept`），不做全局 `IsolateTable`。
 
-### 4. Events — 四种调度
+### 4. Events — 调度模式（S5 已落地）
 
-| 模式              | Effect 实现要点                                 |
-| ----------------- | ----------------------------------------------- |
-| `emit`            | fire-and-forget（fork Effect Fiber 或忽略结果） |
-| `parallel`        | `Effect.forEach` + 聚合错误                     |
-| `bail` / `serial` | 顺序短电路（bail 需保持同步语义出口）           |
-| `waterfall`       | 中间件式 `next` 一次调用                        |
+| 模式        | Effect 实现要点                                                             |
+| ----------- | --------------------------------------------------------------------------- |
+| `emit`      | fire-and-forget（`forkChild` + ignore）                                     |
+| `parallel`  | `Effect.forEach` + `concurrency: "unbounded"`；等待完成，fail-fast          |
+| `serial`    | 顺序跑完所有 listener（**≠** Cordis `serial` 的 async bail）                |
+| `bail`      | 顺序短电路 + `isBailed`；返回 `Option`（Effect 异步；Cordis 同步出口 → S6） |
+| `waterfall` | 共用 `on`；可选 `next` + 最内层 `inner`；`next` 至多一次                    |
 
-监听注册挂在当前 Instance 的 Scope 上，unload 自动摘除。
+- **契约**：ambient `EventMap` 每键为 `{ payload, error }`（declaration merging）；工具类型 `EventPayload` / `EventError`。
+- **注入**：`Instance.use` 造（或 `options.events` 注入）一份共享 hub，经 `load` 的 `provideService(Events)` 进入插件正文。
+- **生命周期**：`on` 挂在 Active Scope 上，unload / dispose 自动摘除。
+- **库不内置业务/系统事件名**（`EventMap` 默认为空）；Cordis `internal/*` 类事件不在 L1，留给应用或 S6 门面。
 
 ### 5. Supervisor — 依赖监督
 
@@ -307,21 +311,23 @@ flowchart LR
 
 ```text
 src/
-  index.ts                 # Phase1: export * as EngineContext / Instance / Plugin / Registry / ServiceConfig
+  index.ts                 # Phase1: export * as EngineContext / Events / Instance / Plugin / Registry / ServiceConfig
   engine/
     EngineContext.ts       # 公共门面：isolate + intercept maps
+    Events.ts              # 公共门面：on / emit / parallel / serial / bail / waterfall
     Instance.ts            # 公共门面（对齐 Effect Layer.ts 形态）
     Plugin.ts
     Registry.ts
-    ServiceConfig.ts       # 公共门面：yield* get(name) 读合并 intercept
+    ServiceConfig.ts       # 公共门面：yield* ServiceConfig 再 .get
     EngineContext/internal/
+    Events/EventMap.ts     # ambient { payload, error } 表
+    Events/internal/       # hub + dispatch
     Instance/internal/     # 状态机 + Scope + use / load / supervise
     Plugin/internal/       # service / effect / gen / provide / graph
     Registry/internal/     # realm 服务表
     ServiceConfig/internal/
-    # events — S5
-  runtime/                 # Phase1 末 / Phase2：App.launch 等糖
-  bridge/                  # Phase2 再填
+  runtime/                 # 待补：App.launch 等原生启动糖（非 Cordis 门面）
+  bridge/                  # Phase2 / S6：Cordis Proxy 等
 examples/
   plugin-gen-demo.ts       # 显式 requires + Effect.gen 正文最小 demo
 test/
@@ -329,7 +335,9 @@ test/
   compat/                  # Phase2
 ```
 
-根导出对齐 Effect：消费方 `import { EngineContext, Instance, Plugin, Registry, ServiceConfig } from "effect-ts-cordis"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `Plugin.service` / `EngineContext.isolate|intercept` / `yield* ServiceConfig.ServiceConfig` / `Instance.use` / `Registry.make`（类型写作 `EngineContext.EngineContext`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`、`ServiceConfig.ServiceConfig`）。
+根导出对齐 Effect：消费方 `import { EngineContext, Events, Instance, Plugin, Registry, ServiceConfig } from "effect-ts-cordis"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `Plugin.service` / `EngineContext.isolate|intercept` / `yield* ServiceConfig.ServiceConfig` / `yield* Events.Events` / `Instance.use` / `Registry.layer`（类型写作 `EngineContext.EngineContext`、`Events.Events`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`、`ServiceConfig.ServiceConfig`）。
+
+**原生启动（当前，无 App.launch）**：应用边界 `Effect.runPromise` / `ManagedRuntime`；内核内 `Effect.gen` + `Registry.layer` + `Plugin.provide/merge*` 组图 + 一次 `Instance.use(graph, { context?, events? })`。库不发射初始事件；需要「就绪」语义由应用自己 `emit` 或插件约定。
 
 ---
 
@@ -350,8 +358,9 @@ flowchart LR
 | S2   | 按 Plugin `requirements` 就绪才 Loading→Active；依赖消失走 Unloading；**硬**：L-Unload、父子级联、committed view、inertia |
 | S3   | `EngineContext.isolate` + realm-keyed Registry；`Instance.use({ context })`（**已落地**）                                 |
 | S4   | `EngineContext.intercept` + `ServiceConfig`（`yield*` 实例再 `.get`）；浅合并 plain fragments（**已落地**）               |
-| S5   | 事件四模式 + 监听随 Instance 回收                                                                                         |
+| S5   | Events 六模式 + `{payload,error}` EventMap + `Instance.use` 共享 hub（**已落地**）                                        |
 | S6   | Cordis 门面与 spec 移植                                                                                                   |
+| S5.x | （建议）原生 `App.launch` / 启动示例 — 非 Cordis，方便作者开跑整棵插件树                                                  |
 
 ### 第一可演示切片（已定）
 
@@ -398,5 +407,6 @@ flowchart LR
 ## 成功标准
 
 - Phase 1（第一刀 = S1+S2）：上节五条验收场景全绿；调试能打印等待原因；无悬挂计时器；committed view / inertia 已为硬约束（见差异表）。
-- Phase 1 其后：S3 isolate、S4 intercept/ServiceConfig 已落地；S5 events 按切片推进。
+- Phase 1 其后：S3 isolate、S4 intercept/ServiceConfig、S5 Events（含 Instance 注入与公共导出）已落地。
+- Phase 1 可选：原生启动糖（`App.launch` / 端到端 example），再开 S6 Cordis 门面。
 - Phase 2：目标 Cordis spec 子集对照差异表变绿；表内允许门面补丁；生态插件通过门面运行，无需改插件源码。
