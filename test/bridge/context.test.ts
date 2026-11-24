@@ -112,8 +112,8 @@ describe("bridge Context", () => {
 
       expect((yield* ctx.registry.get(Database)).query("x")).toBe("ok:x")
       expect((yield* ctx.registry.get(BotTag)).ping()).toBe("ok:ping")
-      // Plugin provides use Plugin.service tags — not the sync Proxy bag
-      expect((ctx as any).bot).toBeUndefined()
+      // Proxy get falls through to Registry (same Plugin.service key)
+      expect((ctx as any).bot.ping()).toBe("ok:ping")
     })))
   })
 

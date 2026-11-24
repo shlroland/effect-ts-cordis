@@ -6,6 +6,13 @@ import * as Plugin from "../../engine/Plugin.ts"
 import * as Registry from "../../engine/Registry.ts"
 import { ChildFailed, launch as appLaunch, type Launched } from "../../runtime/App.ts"
 import { attachCordisLifecycle } from "./lifecycleEvents.ts"
+import {
+  classToGraph,
+  type CordisPluginClass,
+  isCordisPluginClass,
+  isPluginGraph,
+  resolvePluginMountName
+} from "./pluginEntry.ts"
 import { cordisArgs, isCordisArgs, toEffect } from "./utils.ts"
 
 const RESERVED = new Set([
@@ -29,10 +36,22 @@ export interface Context {
   readonly events: Events.Events
   readonly engineContext: EngineContext.EngineContext
   readonly provide: (name: string, value: unknown) => () => void
-  readonly plugin: (
-    graph: Plugin.PluginGraph<any, any, any>,
-    name?: string
-  ) => Promise<Instance.Instance>
+  /**
+   * Mount a native {@link Plugin.PluginGraph} or a Cordis class plugin.
+   * - `plugin(graph, name?)`
+   * - `plugin(Class, config?, name?)` — Class may declare `static inject` / `provide`
+   */
+  readonly plugin: {
+    (
+      graph: Plugin.PluginGraph<any, any, any>,
+      name?: string
+    ): Promise<Instance.Instance>
+    (
+      plugin: CordisPluginClass,
+      config?: unknown,
+      name?: string
+    ): Promise<Instance.Instance>
+  }
   /**
    * Cordis-shaped listener registration.
    * Second arg `next` is only supplied under {@link Context.waterfall}; omit it to veto.
@@ -82,6 +101,39 @@ export const assemble = (options: AssembleOptions): Context => {
   const { fiber, registry, events, engineContext, runtimeScope } = options
   const services = new Map<string, unknown>()
   const tags = new Map<string, Plugin.PluginService<any>>()
+  // Assigned after Proxy creation; class plugins receive the Proxy as `ctx`.
+  let ctx: Context
+
+  const mountGraph = (
+    graph: Plugin.PluginGraph<any, any, any>,
+    name?: string
+  ): Promise<Instance.Instance> =>
+    Effect.runPromise(
+      Effect.gen(function*() {
+        const mount = yield* Instance.use(graph, {
+          name,
+          parent: fiber,
+          context: engineContext,
+          events
+        })
+        yield* Effect.forkChild(attachCordisLifecycle(mount, events))
+        const children = yield* mount.children
+        for (const child of children) {
+          yield* Effect.forkChild(attachCordisLifecycle(child, events))
+          while ((yield* child.status) !== "Active") {
+            if ((yield* child.status) === "Failed") {
+              return yield* Effect.fail(
+                new ChildFailed({ name: child.name, status: yield* child.status })
+              )
+            }
+            yield* Effect.sleep("5 millis")
+          }
+        }
+        return mount
+      }).pipe(
+        Effect.provideService(Registry.Registry, registry)
+      )
+    )
 
   const self = {
     fiber,
@@ -105,33 +157,21 @@ export const assemble = (options: AssembleOptions): Context => {
         Effect.runSync(registry.unregister(tag!, realm))
       }
     },
-    plugin(graph, name) {
-      return Effect.runPromise(
-        Effect.gen(function*() {
-          const mount = yield* Instance.use(graph, {
-            name,
-            parent: fiber,
-            context: engineContext,
-            events
-          })
-          yield* Effect.forkChild(attachCordisLifecycle(mount, events))
-          const children = yield* mount.children
-          for (const child of children) {
-            yield* Effect.forkChild(attachCordisLifecycle(child, events))
-            while ((yield* child.status) !== "Active") {
-              if ((yield* child.status) === "Failed") {
-                return yield* Effect.fail(
-                  new ChildFailed({ name: child.name, status: yield* child.status })
-                )
-              }
-              yield* Effect.sleep("5 millis")
-            }
-          }
-          return mount
-        }).pipe(
-          Effect.provideService(Registry.Registry, registry)
-        )
-      )
+    plugin(
+      entry: Plugin.PluginGraph<any, any, any> | CordisPluginClass,
+      second?: unknown,
+      third?: string
+    ) {
+      if (isPluginGraph(entry)) {
+        const name = typeof second === "string" ? second : undefined
+        return mountGraph(entry, name)
+      }
+      if (!isCordisPluginClass(entry)) {
+        return Promise.reject(new Error("ctx.plugin expects a PluginGraph or class"))
+      }
+      const config = second
+      const name = resolvePluginMountName(entry, third)
+      return mountGraph(classToGraph(entry, ctx, config), name)
     },
     on(name, listener, _options?) {
       const status = Effect.runSync(fiber.status)
@@ -190,7 +230,7 @@ export const assemble = (options: AssembleOptions): Context => {
     }
   } satisfies Context
 
-  return new Proxy(self, {
+  ctx = new Proxy(self, {
     get(target, prop, receiver) {
       if (typeof prop === "symbol") {
         return Reflect.get(target, prop, receiver)
@@ -200,9 +240,18 @@ export const assemble = (options: AssembleOptions): Context => {
         return typeof value === "function" ? value.bind(target) : value
       }
 
-      return services.get(prop)
+      if (services.has(prop)) {
+        return services.get(prop)
+      }
+
+      // Native Plugin.effect provides land in Registry only — resolve same key (R1).
+      const tag = Plugin.service(prop)
+      const realm = EngineContext.realmFor(engineContext, prop)
+      const exit = Effect.runSync(Effect.exit(registry.get(tag, realm)))
+      return Exit.isSuccess(exit) ? exit.value : undefined
     }
   }) as Context
+  return ctx
 }
 
 /** Cordis duck-type: ensure the launch root is Active when exposing as `ctx.fiber`. */
