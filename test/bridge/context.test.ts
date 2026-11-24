@@ -120,4 +120,117 @@ describe("bridge Context", () => {
       expect((ctx as any).bot).toBeUndefined()
     })))
   })
+
+  test("on + emit delivers payload; disposer unregisters", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const hits: Array<unknown> = []
+
+      const dispose = ctx.on("ready", (payload) => {
+        hits.push(payload)
+      })
+
+      ctx.emit("ready", { ok: true })
+      yield* Effect.sleep("20 millis")
+      expect(hits).toEqual([{ ok: true }])
+
+      dispose()
+      ctx.emit("ready", { ok: false })
+      yield* Effect.sleep("20 millis")
+      expect(hits).toEqual([{ ok: true }])
+    })))
+  })
+
+  test("on supports Promise-returning listeners", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const got = yield* Effect.promise(() =>
+        new Promise<unknown>((resolve) => {
+          ctx.on("ready", async (payload) => {
+            await Promise.resolve()
+            resolve(payload)
+          })
+          ctx.emit("ready", { async: true })
+        })
+      )
+      expect(got).toEqual({ async: true })
+    })))
+  })
+
+  test("serial stops on first bailed value (Cordis semantics)", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const order: Array<string> = []
+
+      ctx.on("ready", () => {
+        order.push("a")
+        return null
+      })
+      ctx.on("ready", () => {
+        order.push("b")
+        return "stop"
+      })
+      ctx.on("ready", () => {
+        order.push("c")
+        return "never"
+      })
+
+      const result = yield* Effect.promise(() => ctx.serial("ready", { ok: true }))
+      expect(result).toBe("stop")
+      expect(order).toEqual(["a", "b"])
+    })))
+  })
+
+  test("serial returns undefined when nothing bails", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      ctx.on("ready", () => undefined)
+      ctx.on("ready", () => false)
+      const result = yield* Effect.promise(() => ctx.serial("ready", { ok: true }))
+      expect(result).toBeUndefined()
+    })))
+  })
+
+  test("bail is sync and stops on first bailed value", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const order: Array<string> = []
+
+      ctx.on("ready", () => {
+        order.push("a")
+        return null
+      })
+      ctx.on("ready", () => {
+        order.push("b")
+        return "stop"
+      })
+      ctx.on("ready", () => {
+        order.push("c")
+        return "never"
+      })
+
+      const result = ctx.bail("ready", { ok: true })
+      expect(result).toBe("stop")
+      expect(order).toEqual(["a", "b"])
+    })))
+  })
+
+  test("parallel waits for all listeners", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const hits = yield* Effect.sync(() => ({ n: 0 }))
+
+      ctx.on("ready", async () => {
+        await Effect.runPromise(Effect.sleep("15 millis"))
+        hits.n += 1
+      })
+      ctx.on("ready", async () => {
+        await Effect.runPromise(Effect.sleep("15 millis"))
+        hits.n += 1
+      })
+
+      yield* Effect.promise(() => ctx.parallel("ready", { ok: true }))
+      expect(hits.n).toBe(2)
+    })))
+  })
 })

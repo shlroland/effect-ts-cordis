@@ -1,10 +1,11 @@
-import { Context as EffectContext, Effect } from "effect"
+import { Context as EffectContext, Effect, Exit, Option, Scope } from "effect"
 import * as EngineContext from "../../engine/EngineContext.ts"
 import * as Events from "../../engine/Events.ts"
 import * as Instance from "../../engine/Instance.ts"
 import type * as Plugin from "../../engine/Plugin.ts"
 import * as Registry from "../../engine/Registry.ts"
 import { ChildFailed } from "../../runtime/App.ts"
+import { toEffect } from "./utils.ts"
 
 const RESERVED = new Set([
   "fiber",
@@ -12,7 +13,12 @@ const RESERVED = new Set([
   "events",
   "engineContext",
   "provide",
-  "plugin"
+  "plugin",
+  "on",
+  "emit",
+  "serial",
+  "bail",
+  "parallel"
 ])
 
 export interface Context {
@@ -25,6 +31,30 @@ export interface Context {
     graph: Plugin.PluginGraph<any, any, any>,
     name?: string
   ) => Promise<Instance.Instance>
+  /**
+   * Cordis-shaped listener registration (no `next`).
+   * `options` / `prepend` are accepted for duck-typing; prepend is not wired yet.
+   * Returns a disposer that unregisters the listener (child Scope close).
+   */
+  readonly on: (
+    name: string,
+    listener: (payload: unknown) => unknown,
+    options?: boolean | { readonly prepend?: boolean }
+  ) => () => void
+  /** Cordis-shaped fire-and-forget emit (sync return; listeners not awaited). */
+  readonly emit: (name: string, payload: unknown) => void
+  /**
+   * Cordis `serial`: await listeners in order; stop on first {@link Events.isBailed} value.
+   * Implemented via L1 `bail` (not L1 `serial`, which runs every listener).
+   */
+  readonly serial: (name: string, payload: unknown) => Promise<unknown>
+  /**
+   * Cordis `bail`: sync short-circuit (same stop rule as serial).
+   * Prefer sync listeners; async returns need `serial` instead.
+   */
+  readonly bail: (name: string, payload: unknown) => unknown
+  /** Cordis `parallel`: wait for all listeners (Promise). L1 fail-fast, not allSettled. */
+  readonly parallel: (name: string, payload: unknown) => Promise<void>
 }
 
 export const make = Effect.gen(function*() {
@@ -88,6 +118,45 @@ export const make = Effect.gen(function*() {
           Effect.provideService(Registry.Registry, registry)
         )
       )
+    },
+    on(name, listener, _options?) {
+      const status = Effect.runSync(fiber.status)
+      if (status === "Disposed") {
+        throw new Error("cannot create effect on inactive context")
+      }
+
+      // Per-listener child scope: closing it drops the L1 registration;
+      // parent fiber.scope close still cascades.
+      const listenerScope = Effect.runSync(Scope.fork(fiber.scope))
+      Effect.runSync(
+        events.on(name as any, (payload) => toEffect(listener(payload))).pipe(
+          Effect.provideService(Scope.Scope, listenerScope)
+        )
+      )
+
+      return () => {
+        Effect.runSync(Scope.close(listenerScope, Exit.void))
+      }
+    },
+    emit(name, payload) {
+      Effect.runFork(events.emit(name as any, payload))
+    },
+    serial(name, payload) {
+      return Effect.runPromise(
+        events.bail(name as any, payload).pipe(
+          Effect.map((bailed) => Option.getOrUndefined(bailed))
+        )
+      )
+    },
+    bail(name, payload) {
+      return Effect.runSync(
+        events.bail(name as any, payload).pipe(
+          Effect.map((bailed) => Option.getOrUndefined(bailed))
+        )
+      )
+    },
+    parallel(name, payload) {
+      return Effect.runPromise(events.parallel(name as any, payload))
     }
   } satisfies Context
 
@@ -103,5 +172,5 @@ export const make = Effect.gen(function*() {
 
       return services.get(prop)
     }
-  })
+  }) as Context
 })
