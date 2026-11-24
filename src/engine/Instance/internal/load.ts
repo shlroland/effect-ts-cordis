@@ -1,5 +1,6 @@
 import { Effect, Scope } from "effect"
 import * as EngineContext from "../../EngineContext.ts"
+import * as Events from "../../Events.ts"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import type { Registry } from "../../Registry/internal/core.ts"
 import * as ServiceConfig from "../../ServiceConfig.ts"
@@ -11,7 +12,8 @@ export const load = Effect.fnUntraced(function*(
   node: PluginNode<any, any, any>,
   scope: Scope.Scope,
   committed: CommittedView,
-  ctx: EngineContext.EngineContext
+  ctx: EngineContext.EngineContext,
+  events: Events.Events
 ): Effect.fn.Return<void, unknown> {
   let runnable: Effect.Effect<unknown, unknown, any> = node.effect
   for (const { tag, value } of committed) {
@@ -19,7 +21,8 @@ export const load = Effect.fnUntraced(function*(
   }
   runnable = runnable.pipe(
     Effect.provideService(Scope.Scope, scope),
-    Effect.provideService(ServiceConfig.ServiceConfig, ServiceConfig.make(ctx))
+    Effect.provideService(ServiceConfig.ServiceConfig, ServiceConfig.make(ctx)),
+    Effect.provideService(Events.Events, events)
   )
   // Requirements come from Registry; residual ambient R is the host's job (same as Instance.use boundary).
   const value = yield* (runnable as Effect.Effect<unknown, unknown>)

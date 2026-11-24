@@ -1,5 +1,6 @@
 import { Effect } from "effect"
 import * as EngineContext from "../../EngineContext.ts"
+import * as Events from "../../Events.ts"
 import type { PluginGraph, PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
 import { createInstance } from "./lifecycle.ts"
@@ -9,6 +10,8 @@ export interface UseOptions {
   readonly name?: string | undefined
   /** Isolate map for this mount; omitted → empty map (all DefaultRealm). */
   readonly context?: EngineContext.EngineContext | undefined
+
+  readonly events?: Events.Events | undefined
 }
 
 const nodeName = (node: PluginNode<any, any, any>, index: number): string => {
@@ -31,6 +34,7 @@ export const use = Effect.fnUntraced(function*(
     name: options?.name ?? "app"
   })
   const ctx = options?.context ?? EngineContext.make()
+  const events = options?.events ?? (yield* Events.make())
 
   for (let index = 0; index < graph.nodes.length; index++) {
     const node = graph.nodes[index]!
@@ -39,7 +43,7 @@ export const use = Effect.fnUntraced(function*(
       parent: root
     })
 
-    yield* Effect.forkChild(supervise(registry, child, node, ctx))
+    yield* Effect.forkChild(supervise(registry, child, node, ctx, events))
   }
 
   return root

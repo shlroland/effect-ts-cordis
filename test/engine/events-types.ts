@@ -1,5 +1,5 @@
 /**
- * Compile-only Events map + error-channel checks.
+ * Compile-only Events map + per-event error checks (scheme B).
  * Loaded by `tsc --noEmit`; not executed by bun test.
  */
 import { Effect, type Option, type Scope } from "effect"
@@ -8,18 +8,27 @@ import * as Events from "../../src/engine/Events.ts"
 /** Plugin/app extension — augment the defining module, not the barrel. */
 declare module "../../src/engine/Events/EventMap.ts" {
   interface EventMap {
-    readonly ready: { readonly ok: boolean }
-    readonly tick: undefined
+    readonly ready: {
+      readonly payload: { readonly ok: boolean }
+      readonly error: never
+    }
+    readonly tick: {
+      readonly payload: undefined
+      readonly error: unknown
+    }
   }
-}
-
-interface LocalEvents {
-  readonly local: string
 }
 
 type Boom = { readonly _tag: "Boom" }
 
-// Ambient default: yield* / make() see merged EventMap, E = unknown
+interface LocalEvents {
+  readonly local: {
+    readonly payload: string
+    readonly error: Boom
+  }
+}
+
+// Ambient default: yield* / make() see merged EventMap
 declare const ambient: Events.Events
 void ambient.emit("ready", { ok: true })
 void ambient.emit("tick", undefined)
@@ -38,33 +47,42 @@ void ambient.emit("nobody", 1)
 // @ts-expect-error wrong payload shape
 void ambient.emit("ready", { ok: "no" })
 
-// Hub with shared E — on handlers must use that error channel
-declare const strict: Events.Events<LocalEvents, Boom>
+// Per-event error: ready declares error: never
+type ReadyHandler = (
+  payload: Events.EventPayload<Events.EventMap, "ready">
+) => Effect.Effect<unknown, Events.EventError<Events.EventMap, "ready">>
+type ReadyFailString = (payload: { ok: boolean }) => Effect.Effect<unknown, string>
+type ReadyStringOk = ReadyFailString extends ReadyHandler ? true : false
+const _readyNever: false = false as ReadyStringOk
+void _readyNever
+
+// Local table with Boom error
+declare const strict: Events.Events<LocalEvents>
 const _onStrict: Effect.Effect<void, never, Scope.Scope> = strict.on(
   "local",
   () => Effect.fail({ _tag: "Boom" as const })
 )
 
-// string failure is not assignable to Boom hub E
-type BoomHandler = (payload: string) => Effect.Effect<unknown, Boom>
+type BoomHandler = (
+  payload: string
+) => Effect.Effect<unknown, Events.EventError<LocalEvents, "local">>
 type StringFail = (payload: string) => Effect.Effect<unknown, string>
 type StringOkForBoom = StringFail extends BoomHandler ? true : false
 const _stringNotOk: false = false as StringOkForBoom
 void _stringNotOk
 
-// parallel / serial default to hub E; call-site AE narrows further
+// parallel / serial / bail default AE = EventError<M, K>
 const _p0: Effect.Effect<void, Boom> = strict.parallel("local", "x")
-const _p1: Effect.Effect<void, Boom> = strict.parallel<Boom>("local", "x")
 const _s0: Effect.Effect<void, Boom> = strict.serial("local", "x")
-const _s1: Effect.Effect<void, Boom> = strict.serial<Boom>("local", "x")
 const _b0: Effect.Effect<Option.Option<unknown>, Boom> = strict.bail("local", "x")
-const _b1: Effect.Effect<Option.Option<unknown>, Boom> = strict.bail<Boom>("local", "x")
 
-// Local table via make / typed
 declare const openService: Events.Events
-const _madeLocal: Effect.Effect<Events.Events<LocalEvents, Boom>> = Events.make<LocalEvents, Boom>()
-const _typedLocal: Events.Events<LocalEvents, Boom> = Events.typed<LocalEvents, Boom>(openService)
+const _madeLocal: Effect.Effect<Events.Events<LocalEvents>> = Events.make<LocalEvents>()
+const _typedLocal: Events.Events<LocalEvents> = Events.typed<LocalEvents>(openService)
 void _typedLocal.emit("local", "x")
+
+const _asLocal: Effect.Effect<Events.Events<LocalEvents>, never, Events.Events> = Events
+  .as<LocalEvents>()
 
 // @ts-expect-error local table does not include ambient keys
 void _typedLocal.emit("ready", { ok: true })
@@ -73,15 +91,22 @@ void _typedLocal.emit("ready", { ok: true })
 declare const opened: Events.Events<Events.OpenEventsMap>
 void opened.emit("anybody", { x: 1 })
 
-const _madeOpen: Effect.Effect<Events.Events<Events.OpenEventsMap>> = Events.make<Events.OpenEventsMap>()
+const _madeOpen: Effect.Effect<Events.Events<Events.OpenEventsMap>> = Events.make<
+  Events.OpenEventsMap
+>()
+
+type _Payload = Events.EventPayload<LocalEvents, "local">
+type _Error = Events.EventError<LocalEvents, "local">
+const _payloadCheck: _Payload = "x"
+const _errorCheck: _Error = { _tag: "Boom" }
 
 void _onAmbient
 void _onStrict
 void _p0
-void _p1
 void _s0
-void _s1
 void _b0
-void _b1
 void _madeLocal
+void _asLocal
 void _madeOpen
+void _payloadCheck
+void _errorCheck

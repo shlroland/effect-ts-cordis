@@ -1,5 +1,6 @@
 import { Deferred, Effect, Exit, Option, Scope, Stream } from "effect"
 import * as EngineContext from "../../EngineContext.ts"
+import type * as Events from "../../Events.ts"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import type { PluginService } from "../../Plugin/internal/service.ts"
 import type { RealmLabel, Registry } from "../../Registry/internal/core.ts"
@@ -98,7 +99,8 @@ export const supervise = (
   registry: Registry,
   child: Instance,
   node: PluginNode<any, any, any>,
-  ctx: EngineContext.EngineContext
+  ctx: EngineContext.EngineContext,
+  events: Events.Events
 ) =>
   Effect.forever(
     Effect.gen(function*() {
@@ -110,7 +112,7 @@ export const supervise = (
       const activeScope = yield* Scope.fork(child.scope)
       const committed = yield* snapshot(registry, node.requirements, ctx)
 
-      const exit = yield* Effect.exit(load(registry, node, activeScope, committed, ctx))
+      const exit = yield* Effect.exit(load(registry, node, activeScope, committed, ctx, events))
       if (Exit.isFailure(exit)) {
         yield* Scope.close(activeScope, exit)
         yield* child.transition("Failed")

@@ -2,12 +2,28 @@ import { Context, Effect, HashMap, Option, Predicate, Ref, Scope } from "effect"
 import type { EventMap } from "../EventMap.ts"
 
 /**
- * Constraint for event tables. Prefer ambient {@link EventMap} or a local interface.
+ * Constraint for event tables. Prefer ambient {@link EventMap} or a local interface
+ * whose values are `{ payload, error }` specs.
  */
 export type EventsMap = object
 
-/** Open table: any string name, `unknown` payload (escape hatch; skips ambient typing). */
-export type OpenEventsMap = Record<string, unknown>
+/** One event's type contract (payload in, error channel out). */
+export type EventSpec<Payload = unknown, Error = unknown> = {
+  readonly payload: Payload
+  readonly error: Error
+}
+
+/** Payload type for event `K` on table `M`. */
+export type EventPayload<M, K extends keyof M> = M[K] extends { readonly payload: infer P } ? P
+  : never
+
+/** Error type for event `K` on table `M`. */
+export type EventError<M, K extends keyof M> = M[K] extends { readonly error: infer E } ? E : never
+
+/** Open table: any string name; payload/error both `unknown`. */
+export type OpenEventsMap = {
+  readonly [name: string]: EventSpec<unknown, unknown>
+}
 
 /**
  * Cordis-compatible bail predicate: stop when the value is not `null` / `false` / `undefined`.
@@ -29,86 +45,88 @@ type ListenerMap = HashMap.HashMap<string, ReadonlyArray<Entry>>
 
 /**
  * Typed event hub.
- * - `M`: ambient {@link EventMap} (mergeable) or a local table / {@link OpenEventsMap}
- * - `E`: shared error channel for `on` handlers and default for `parallel` / `serial`
+ * - `M`: ambient {@link EventMap} (mergeable) or a local `{ payload, error }` table /
+ *   {@link OpenEventsMap}
+ * - Per-event payload / error come from {@link EventPayload} / {@link EventError}
  *
- * Call-site: `parallel<MyError>(name, payload)` / `serial` / `bail` / `waterfall` narrow the
- * returned `E` (must extend hub `E`) so humans/agents can see and fill error types.
- * Runtime storage still erases handler `E`; the annotation is a type-level contract.
+ * Call-site: `parallel<K, AE>` etc. default `AE` to that event's error so humans/agents
+ * see the declared failure type. Runtime storage still erases handler `E`.
  *
- * `bail` runs handlers in order and stops on the first {@link isBailed} success value
- * (Effect async; Cordis sync exit is S6). Unlike our `serial`, later listeners are skipped.
- *
- * `waterfall` reuses the same `on` table; handlers may take an optional `next` continuation.
- * Calling `next` advances the chain; omitting it vetoes downstream listeners and `inner`.
+ * `bail` stops on the first {@link isBailed} success value (Effect async; Cordis sync → S6).
+ * `waterfall` reuses the same `on` table; optional `next`; omit `next` to veto `inner`.
  */
-export interface Events<M extends EventsMap = EventMap, E = unknown> {
+export interface Events<M extends EventsMap = EventMap> {
   readonly on: <K extends keyof M & string>(
     name: K,
     handler: (
-      payload: M[K],
-      next?: () => Effect.Effect<unknown, E>
-    ) => Effect.Effect<unknown, E>
+      payload: EventPayload<M, K>,
+      next?: () => Effect.Effect<unknown, EventError<M, K>>
+    ) => Effect.Effect<unknown, EventError<M, K>>
   ) => Effect.Effect<void, never, Scope.Scope>
   readonly emit: <K extends keyof M & string>(
     name: K,
-    payload: M[K]
+    payload: EventPayload<M, K>
   ) => Effect.Effect<void>
   readonly parallel: <
-    AE extends E = E,
-    K extends keyof M & string = keyof M & string
+    K extends keyof M & string,
+    AE extends EventError<M, K> = EventError<M, K>
   >(
     name: K,
-    payload: M[K]
+    payload: EventPayload<M, K>
   ) => Effect.Effect<void, AE>
   readonly serial: <
-    AE extends E = E,
-    K extends keyof M & string = keyof M & string
+    K extends keyof M & string,
+    AE extends EventError<M, K> = EventError<M, K>
   >(
     name: K,
-    payload: M[K]
+    payload: EventPayload<M, K>
   ) => Effect.Effect<void, AE>
   readonly bail: <
-    AE extends E = E,
-    K extends keyof M & string = keyof M & string
+    K extends keyof M & string,
+    AE extends EventError<M, K> = EventError<M, K>
   >(
     name: K,
-    payload: M[K]
+    payload: EventPayload<M, K>
   ) => Effect.Effect<Option.Option<unknown>, AE>
   readonly waterfall: <
-    AE extends E = E,
+    K extends keyof M & string,
     A = unknown,
-    K extends keyof M & string = keyof M & string
+    AE extends EventError<M, K> = EventError<M, K>
   >(
     name: K,
-    payload: M[K],
+    payload: EventPayload<M, K>,
     inner: () => Effect.Effect<A, AE>
   ) => Effect.Effect<A, AE>
 }
 
 /**
- * Context tag — defaults to ambient {@link EventMap} and `E = unknown`.
+ * Context tag — defaults to ambient {@link EventMap}.
  * After plugins merge into `EventMap`, `yield* Events` is already name-typed.
  */
 export const Events: Context.Service<Events, Events> = Context.Service(
   "effect-ts-cordis/Events"
 )
 
-/** Zero-cost cast when you need a local table, {@link OpenEventsMap}, and/or a tighter `E`. */
-export const typed = <M extends EventsMap, E = unknown>(
-  events: Events
-): Events<M, E> => events as unknown as Events<M, E>
+/** Zero-cost cast when you need a local table or {@link OpenEventsMap}. */
+export const typed = <M extends EventsMap>(events: Events): Events<M> => events as unknown as Events<M>
 
-const makeHub = <M extends EventsMap, E = unknown>(): Effect.Effect<Events<M, E>> =>
+/**
+ * Prefer ambient {@link EventMap} + `yield* Events` when possible.
+ * Narrow a Context hub to a local map: `const ev = yield* Events.as<AppEvents>()`.
+ */
+export const as = <M extends EventsMap>(): Effect.Effect<Events<M>, never, Events> =>
+  Effect.map(Events, (ev) => typed<M>(ev))
+
+const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
   Effect.gen(function*() {
     const listeners = yield* Ref.make<ListenerMap>(HashMap.empty())
 
     const on = <K extends keyof M & string>(
       name: K,
       handler: (
-        payload: M[K],
-        next?: () => Effect.Effect<unknown, E>
-      ) => Effect.Effect<unknown, E>
+        payload: EventPayload<M, K>,
+        next?: () => Effect.Effect<unknown, EventError<M, K>>
+      ) => Effect.Effect<unknown, EventError<M, K>>
     ): Effect.Effect<void, never, Scope.Scope> =>
       Effect.gen(function*() {
         const scope = yield* Scope.Scope
@@ -132,7 +150,7 @@ const makeHub = <M extends EventsMap, E = unknown>(): Effect.Effect<Events<M, E>
 
     const emit = <K extends keyof M & string>(
       name: K,
-      payload: M[K]
+      payload: EventPayload<M, K>
     ): Effect.Effect<void> =>
       Effect.gen(function*() {
         const map = yield* Ref.get(listeners)
@@ -143,11 +161,11 @@ const makeHub = <M extends EventsMap, E = unknown>(): Effect.Effect<Events<M, E>
       })
 
     const parallel = <
-      AE extends E = E,
-      K extends keyof M & string = keyof M & string
+      K extends keyof M & string,
+      AE extends EventError<M, K> = EventError<M, K>
     >(
       name: K,
-      payload: M[K]
+      payload: EventPayload<M, K>
     ): Effect.Effect<void, AE> =>
       Effect.gen(function*() {
         const map = yield* Ref.get(listeners)
@@ -160,11 +178,11 @@ const makeHub = <M extends EventsMap, E = unknown>(): Effect.Effect<Events<M, E>
       }) as Effect.Effect<void, AE>
 
     const serial = <
-      AE extends E = E,
-      K extends keyof M & string = keyof M & string
+      K extends keyof M & string,
+      AE extends EventError<M, K> = EventError<M, K>
     >(
       name: K,
-      payload: M[K]
+      payload: EventPayload<M, K>
     ): Effect.Effect<void, AE> =>
       Effect.gen(function*() {
         const map = yield* Ref.get(listeners)
@@ -177,11 +195,11 @@ const makeHub = <M extends EventsMap, E = unknown>(): Effect.Effect<Events<M, E>
       }) as Effect.Effect<void, AE>
 
     const bail = <
-      AE extends E = E,
-      K extends keyof M & string = keyof M & string
+      K extends keyof M & string,
+      AE extends EventError<M, K> = EventError<M, K>
     >(
       name: K,
-      payload: M[K]
+      payload: EventPayload<M, K>
     ): Effect.Effect<Option.Option<unknown>, AE> =>
       Effect.gen(function*() {
         const map = yield* Ref.get(listeners)
@@ -196,12 +214,12 @@ const makeHub = <M extends EventsMap, E = unknown>(): Effect.Effect<Events<M, E>
       }) as Effect.Effect<Option.Option<unknown>, AE>
 
     const waterfall = <
-      AE extends E = E,
+      K extends keyof M & string,
       A = unknown,
-      K extends keyof M & string = keyof M & string
+      AE extends EventError<M, K> = EventError<M, K>
     >(
       name: K,
-      payload: M[K],
+      payload: EventPayload<M, K>,
       inner: () => Effect.Effect<A, AE>
     ): Effect.Effect<A, AE> =>
       Effect.gen(function*() {
@@ -227,8 +245,8 @@ const makeHub = <M extends EventsMap, E = unknown>(): Effect.Effect<Events<M, E>
         return yield* dispatch()
       })
 
-    return { on, emit, parallel, serial, bail, waterfall } as unknown as Events<M, E>
+    return { on, emit, parallel, serial, bail, waterfall } as unknown as Events<M>
   })
 
-/** Create a hub. Defaults: ambient {@link EventMap}, `E = unknown`. */
-export const make = <M extends EventsMap = EventMap, E = unknown>(): Effect.Effect<Events<M, E>> => makeHub<M, E>()
+/** Create a hub. Default table is ambient {@link EventMap}. */
+export const make = <M extends EventsMap = EventMap>(): Effect.Effect<Events<M>> => makeHub<M>()

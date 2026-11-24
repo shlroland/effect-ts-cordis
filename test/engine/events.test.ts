@@ -3,10 +3,19 @@ import { Deferred, Effect, Option, Ref } from "effect"
 import * as Events from "../../src/engine/Events.ts"
 
 interface AppEvents {
-  readonly ready: { readonly ok: boolean }
-  readonly tick: undefined
-  /** Waterfall demo: payload in, string out along the chain. */
-  readonly transform: string
+  readonly ready: {
+    readonly payload: { readonly ok: boolean }
+    readonly error: unknown
+  }
+  readonly tick: {
+    readonly payload: undefined
+    readonly error: unknown
+  }
+  /** Waterfall demo: payload in; success value still flows via inner/next. */
+  readonly transform: {
+    readonly payload: string
+    readonly error: unknown
+  }
 }
 
 describe("Events", () => {
@@ -16,8 +25,8 @@ describe("Events", () => {
 
       yield* Effect.scoped(
         Effect.gen(function*() {
-          const ev = Events.typed<AppEvents>(yield* Events.Events)
-          const got = yield* Deferred.make<AppEvents["ready"]>()
+          const ev = yield* Events.as<AppEvents>()
+          const got = yield* Deferred.make<Events.EventPayload<AppEvents, "ready">>()
 
           yield* ev.on("ready", (payload) => Deferred.succeed(got, payload))
           yield* ev.emit("ready", { ok: true })
@@ -30,10 +39,9 @@ describe("Events", () => {
 
   test("emit with no listeners is a noop", async () => {
     await Effect.runPromise(Effect.gen(function*() {
-      // Open map: arbitrary names; widen for Context (tag is ambient EventMap)
       const events = yield* Events.make<Events.OpenEventsMap>()
       yield* Effect.gen(function*() {
-        const ev = Events.typed<Events.OpenEventsMap>(yield* Events.Events)
+        const ev = yield* Events.as<Events.OpenEventsMap>()
         yield* ev.emit("nobody", 1)
       }).pipe(Effect.provideService(Events.Events, events as unknown as Events.Events))
     }))
@@ -46,13 +54,13 @@ describe("Events", () => {
 
       yield* Effect.scoped(
         Effect.gen(function*() {
-          const ev = Events.typed<AppEvents>(yield* Events.Events)
+          const ev = yield* Events.as<AppEvents>()
           yield* ev.on("tick", () => Ref.update(hits, (n) => n + 1))
         }).pipe(Effect.provideService(Events.Events, events))
       )
 
       yield* Effect.gen(function*() {
-        const ev = Events.typed<AppEvents>(yield* Events.Events)
+        const ev = yield* Events.as<AppEvents>()
         yield* ev.emit("tick", undefined)
       }).pipe(Effect.provideService(Events.Events, events))
 
@@ -64,7 +72,7 @@ describe("Events", () => {
   test("make<AppEvents> locks names without Context", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ev = yield* Events.make<AppEvents>()
-      const got = yield* Deferred.make<AppEvents["ready"]>()
+      const got = yield* Deferred.make<Events.EventPayload<AppEvents, "ready">>()
       yield* ev.on("ready", (payload) => Deferred.succeed(got, payload))
       yield* ev.emit("ready", { ok: true })
       expect(yield* Deferred.await(got)).toEqual({ ok: true })
@@ -86,7 +94,6 @@ describe("Events", () => {
       )
 
       yield* ev.parallel("ready", { ok: true })
-      // No yieldNow: parallel must have awaited both handlers.
       expect(yield* Ref.get(hits)).toBe(2)
     })))
   })

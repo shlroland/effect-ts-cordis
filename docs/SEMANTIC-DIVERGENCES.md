@@ -10,7 +10,7 @@ Per [ADR-0001](adr/0001-effect-first-over-cordis-parity.md). In-table gaps may b
 | **Inertia**                | **Required**      | Serial supervise: no reentry mid-transition; Failed waits next Registry revision then retries. Explicit targetEpoch coalescing may refine later without changing the contract |
 | **Isolate**                | **Required (S3)** | Per-context isolate map + realm-keyed Registry; `EngineContext.isolate` / `Instance.use({ context })`                                                                         |
 | **Intercept**              | **Required (S4)** | Per-context intercept fragments + shallow merge; `EngineContext.intercept` / `yield* ServiceConfig.ServiceConfig` then `.get(name)` (not Effect `Config`)                     |
-| **Events**                 | **S5 / deferred** | Four dispatch modes + listeners tied to Instance Scope                                                                                                                        |
+| **Events**                 | **Required (S5)** | Modes + ambient `EventMap` as `{ payload, error }` per name (declaration merging). Our `serial` ≠ Cordis async-bail `serial`; `bail` is Effect-async (Cordis sync → S6)       |
 | **Epoch as public debug**  | **Internal only** | Wait-reason strings yes; stable epoch numbers no (Phase 1)                                                                                                                    |
 
 Update this table when a divergence is intentional or when a soft item becomes required.

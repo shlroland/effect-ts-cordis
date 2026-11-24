@@ -61,9 +61,9 @@ A plain object (`Readonly<Record<string, unknown>>`) used as one intercept layer
 _Avoid_: arrays, scalars, or class instances as fragments
 
 **EventMap**:
-Ambient empty interface for event name → payload typing (Cordis-style). Plugins/apps extend it with `declare module "effect-ts-cordis/engine/Events/EventMap" { interface EventMap { … } }`. Default for `Events.make()` / `yield* Events.Events`.
-_Avoid_: putting sample events in library core; augmenting the barrel instead of `EventMap.ts`
+Ambient empty interface for event name → `{ payload, error }` specs (Cordis-style declaration merging). Plugins/apps extend with `declare module "effect-ts-cordis/engine/Events/EventMap" { interface EventMap { ready: { payload: …; error: … } } }`. Default for `Events.make()` / `yield* Events.Events`. Helpers: `EventPayload` / `EventError` / `EventSpec`.
+_Avoid_: flat payload-only entries; putting sample events in library core; augmenting the barrel instead of `EventMap.ts`
 
 **Events**:
-Ref-backed listener hub (`on` / `emit` / `parallel` / `serial` / `bail` / `waterfall`) as a `Context.Service`. Listeners register under `Scope` and drop on Scope close. Typed as `Events<M, E>`: `M` from ambient `EventMap` (or `typed` / `OpenEventsMap`); `E` is the shared handler error channel (default `unknown`). `parallel<AE>` / `serial<AE>` / `bail<AE>` / `waterfall<AE>` let call sites narrow `E` for humans/agents. `bail` stops on the first `isBailed` success value; `waterfall` passes optional `next` into the same `on` handlers and ends at `inner` unless vetoed.
+Ref-backed listener hub (`on` / `emit` / `parallel` / `serial` / `bail` / `waterfall`) as a `Context.Service`. Listeners register under `Scope` and drop on Scope close. Typed as `Events<M>` from ambient `EventMap` (or `as` / `typed` / `OpenEventsMap`). Per-event payload/error come from the map; call-site `AE` defaults to that event's `error`. `bail` stops on the first `isBailed` success value; `waterfall` passes optional `next` into the same `on` handlers and ends at `inner` unless vetoed.
 _Avoid_: PubSub/SubscriptionRef as the dispatch core; module-level `Events.on` free helpers; treating call-site `AE` as a runtime proof of listener errors; conflating our `serial` (run all in order) with Cordis `serial` (async bail)

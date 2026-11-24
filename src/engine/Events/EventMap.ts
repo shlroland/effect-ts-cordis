@@ -1,17 +1,20 @@
 /**
- * Ambient event name → payload table (Cordis-style).
+ * Ambient event name → `{ payload, error }` table (Cordis-style declaration merging).
  *
- * Library ships an empty interface. Plugins / apps extend it via declaration merging:
+ * Library ships an empty interface. Plugins / apps extend it via:
  *
  * ```ts
  * declare module "effect-ts-cordis/engine/Events/EventMap" {
  *   interface EventMap {
- *     ready: { ok: boolean }
+ *     ready: {
+ *       payload: { ok: boolean }
+ *       error: ReadyError
+ *     }
  *   }
  * }
  * ```
  *
  * After merge, `yield* Events.Events` / `Events.make()` see the augmented keys.
- * Escape hatch for untyped names: `OpenEventsMap` via `make<OpenEventsMap>()` / `typed<OpenEventsMap>()`.
+ * Escape hatch: {@link OpenEventsMap} via `make<OpenEventsMap>()` / `typed` / `as`.
  */
 export interface EventMap {}
