@@ -357,6 +357,7 @@ flowchart LR
   S3 --> S4["S4: intercept config merge"]
   S4 --> S5["S5: events modes"]
   S5 --> S6["S6: Cordis facade"]
+  S6 --> S7["S7: native plugin paradigm"]
 ```
 
 | 切片 | 内容                                                                                                                      |
@@ -367,7 +368,21 @@ flowchart LR
 | S4   | `EngineContext.intercept` + `ServiceConfig`（`yield*` 实例再 `.get`）；浅合并 plain fragments（**已落地**）               |
 | S5   | Events 六模式 + `{payload,error}` EventMap + `Instance.use` 共享 hub（**已落地**）                                        |
 | S5.x | 原生 `App.launch` + example + 文档（**已落地**）；内置生命周期事件留给 S6                                                 |
-| S6   | Cordis 门面与 spec 移植（含生态初始事件对标）                                                                             |
+| S6   | Cordis 门面与 spec 移植（含生态初始事件对标、根 Fiber ACTIVE 等门面语义）                                                 |
+| S7   | **原生插件范式**：S6 之后，本库第一公民插件如何编写与运行（见下）                                                         |
+
+### S7 — 原生插件编写与运行范式（规划）
+
+S6 解决「别人的 Cordis 插件怎么跑进来」。S7 解决 **我们自己的插件** 在双轨并存后的标准写法，避免作者默认抄 Proxy/`ctx.plugin`。
+
+建议交付（实现时再拆 issue，此处只定方向）：
+
+1. **作者指南**（如 `docs/NATIVE-PLUGIN-GUIDE.md`）：`Plugin.service` / `effect|gen` / `requires` / `provide|merge*` → `App.launch`；何时用 `EngineContext` / `ServiceConfig` / `Events`；Scope 与 dispose；错误与等待调试。
+2. **与 Cordis 门面的边界**：原生路径不依赖 Proxy；何时必须走 L3（复用生态）vs 何时应写 L2（新代码、Effect 类型）。
+3. **可运行范例集**：最小 bot、isolate 双 realm、intercept 配置、跨插件事件；可选「同一能力的 Cordis 写法 vs 原生写法」对照。
+4. **（可选）DX 增强**：`$` 注入等见 [PLUGIN-DOLLAR-INJECT.md](PLUGIN-DOLLAR-INJECT.md)——属 S7 候选，不阻塞指南与范例。
+
+**前置**：S6 门面可用且差异表对门面补丁有结论；S7 不重开 L1 语义，只定 **推荐范式与文档/示例**。
 
 ### 第一可演示切片（已定）
 
@@ -417,3 +432,4 @@ flowchart LR
 - Phase 1 其后：S3 isolate、S4 intercept/ServiceConfig、S5 Events（含 Instance 注入与公共导出）已落地。
 - Phase 1 S5.x：原生 `App.launch` / example / 文档已落地；内置生命周期事件与 Cordis 全面对标放到 S6。
 - Phase 2 / S6：目标 Cordis spec 子集对照差异表变绿；表内允许门面补丁；生态插件通过门面运行，无需改插件源码。
+- Phase 2 / S7：原生插件编写与运行范式（指南 + 范例 + L2/L3 边界）；可选 `$` DX；不重开 L1 语义。

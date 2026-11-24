@@ -2,7 +2,7 @@
 
 Effect **v4** library scaffolded by `create-effect-t-stack --template library`.
 
-Architecture baseline (Effect-first engine, Cordis facade later): [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Architecture baseline (Effect-first engine → S6 Cordis facade → S7 native plugin paradigm): [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Learning more about Effect
 

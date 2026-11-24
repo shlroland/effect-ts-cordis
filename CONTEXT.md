@@ -75,3 +75,7 @@ _Avoid_: custom Registry inject on launch (use `Instance.use` + your Layer); bui
 **Mount root**:
 The Instance created by `Instance.use` / `App.launch` as the parent of plugin-node children. Holds Scope for dispose cascade only; it is not supervised and need not become Active when children are Active.
 _Avoid_: treating root Pending as a failed launch; requiring root Active for “app ready”
+
+**Native plugin paradigm (S7)**:
+Post–Cordis-facade guidance for first-party plugins: Effect/Plugin/`App.launch` as the default author path; Cordis Proxy only when consuming ecosystem plugins. Documented under ARCHITECTURE S7 (guide + examples); optional `$` inject is DX, not required for S7.
+_Avoid_: treating Cordis `ctx.plugin` as the default for new in-repo plugins after S6
