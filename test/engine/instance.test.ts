@@ -1,9 +1,33 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Scope } from "effect"
+import { Effect, Ref, Scope, Stream } from "effect"
 import * as Instance from "../../src/engine/Instance.ts"
 import { run } from "../utils/run.ts"
 
 describe("Instance", () => {
+  test("lifecycle broadcasts Created and StatusChanged", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const instance = yield* Instance.make({ name: "root" })
+      const events = yield* Ref.make<Array<Instance.InstanceLifecycleEvent>>([])
+
+      yield* Effect.forkChild(
+        instance.lifecycle.pipe(
+          Stream.take(3),
+          Stream.runForEach((event) => Ref.update(events, (xs) => [...xs, event]))
+        )
+      )
+
+      yield* instance.transition("Loading")
+      yield* instance.transition("Active")
+      yield* Effect.sleep("10 millis")
+
+      expect(yield* Ref.get(events)).toEqual([
+        { _tag: "Created" },
+        { _tag: "StatusChanged", from: "Pending", to: "Loading" },
+        { _tag: "StatusChanged", from: "Loading", to: "Active" }
+      ])
+    })))
+  })
+
   test("create starts Pending and status Effect re-reads the snapshot", () => {
     run(Effect.gen(function*() {
       const instance = yield* Instance.make({ name: "root" })

@@ -4,7 +4,8 @@
 import { describe, expect, test } from "bun:test"
 import { Context as EffectContext, Effect } from "effect"
 import * as Context from "../../src/bridge/Context.ts"
-import type * as Instance from "../../src/engine/Instance.ts"
+import { getCordisUid } from "../../src/bridge/internal/lifecycleEvents.ts"
+import * as Instance from "../../src/engine/Instance.ts"
 import * as Plugin from "../../src/engine/Plugin.ts"
 
 /** Same key string as bridge `provide` uses for Registry slots. */
@@ -272,6 +273,59 @@ describe("bridge Context", () => {
       })
 
       expect(() => ctx.waterfall("transform", "x", () => "ok")).toThrow()
+    })))
+  })
+
+  test("internal/plugin + internal/status fire for plugin mounts", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const plugins: Array<{ name: string; uid: number | null }> = []
+      const statuses: Array<{ name: string; from: string; to: string }> = []
+
+      ctx.on("internal/plugin", (fiber: Instance.Instance) => {
+        plugins.push({ name: fiber.name, uid: getCordisUid(fiber) })
+      })
+      ctx.on("internal/status", (fiber: Instance.Instance, oldState: string) => {
+        statuses.push({
+          name: fiber.name,
+          from: oldState,
+          to: Effect.runSync(fiber.status)
+        })
+      })
+
+      yield* Effect.promise(() => ctx.plugin(DatabaseLive, "db"))
+      yield* Effect.sleep("20 millis")
+
+      expect(plugins.some((p) => p.name === "db" && p.uid !== null)).toBe(true)
+      expect(plugins.some((p) => p.name === "database" && p.uid !== null)).toBe(true)
+      expect(statuses.some((s) => s.name === "database" && s.to === "Active")).toBe(true)
+    })))
+  })
+
+  test("internal/plugin dispose clears uid; internal/status reaches Disposed", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const disposed: Array<{ name: string; uid: number | null }> = []
+      const disposedStatuses: Array<string> = []
+
+      ctx.on("internal/plugin", (fiber: Instance.Instance) => {
+        if (getCordisUid(fiber) === null) {
+          disposed.push({ name: fiber.name, uid: getCordisUid(fiber) })
+        }
+      })
+      ctx.on("internal/status", (fiber: Instance.Instance, _old: string) => {
+        if (Effect.runSync(fiber.status) === "Disposed") {
+          disposedStatuses.push(fiber.name)
+        }
+      })
+
+      yield* Instance.dispose(ctx.fiber)
+      yield* Effect.sleep("20 millis")
+
+      expect(disposed.some((d) => d.name === "root")).toBe(true)
+      expect(disposedStatuses).toContain("root")
+      expect(getCordisUid(ctx.fiber)).toBeNull()
+      expect((ctx.fiber as { uid?: number | null }).uid).toBeNull()
     })))
   })
 })

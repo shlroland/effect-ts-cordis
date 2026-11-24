@@ -5,7 +5,8 @@ import * as Instance from "../../engine/Instance.ts"
 import type * as Plugin from "../../engine/Plugin.ts"
 import * as Registry from "../../engine/Registry.ts"
 import { ChildFailed } from "../../runtime/App.ts"
-import { toEffect } from "./utils.ts"
+import { attachCordisLifecycle } from "./lifecycleEvents.ts"
+import { cordisArgs, isCordisArgs, toEffect } from "./utils.ts"
 
 const RESERVED = new Set([
   "fiber",
@@ -40,11 +41,11 @@ export interface Context {
    */
   readonly on: (
     name: string,
-    listener: (payload: any, next?: () => any) => any,
+    listener: (...args: Array<any>) => any,
     options?: boolean | { readonly prepend?: boolean }
   ) => () => void
   /** Cordis-shaped fire-and-forget emit (sync return; listeners not awaited). */
-  readonly emit: (name: string, payload: any) => void
+  readonly emit: (name: string, ...args: Array<any>) => void
   /**
    * Cordis `serial`: await listeners in order; stop on first {@link Events.isBailed} value.
    * Implemented via L1 `bail` (not L1 `serial`, which runs every listener).
@@ -65,6 +66,7 @@ export interface Context {
 }
 
 export const make = Effect.gen(function*() {
+  const runtimeScope = yield* Scope.Scope
   const registry = yield* Registry.make
   const events = yield* Events.make()
   const engineContext = EngineContext.make()
@@ -72,6 +74,7 @@ export const make = Effect.gen(function*() {
   const services = new Map<string, unknown>()
 
   const fiber = yield* Instance.make({ name: "root" })
+  yield* Effect.forkChild(attachCordisLifecycle(fiber, events))
   yield* fiber.transition("Loading")
   yield* fiber.transition("Active")
   yield* Effect.addFinalizer(() => Instance.dispose(fiber))
@@ -109,8 +112,10 @@ export const make = Effect.gen(function*() {
             context: engineContext,
             events
           })
+          yield* Effect.forkChild(attachCordisLifecycle(mount, events))
           const children = yield* mount.children
           for (const child of children) {
+            yield* Effect.forkChild(attachCordisLifecycle(child, events))
             while ((yield* child.status) !== "Active") {
               if ((yield* child.status) === "Failed") {
                 return yield* Effect.fail(
@@ -132,26 +137,33 @@ export const make = Effect.gen(function*() {
         throw new Error("cannot create effect on inactive context")
       }
 
-      // Per-listener child scope: closing it drops the L1 registration;
-      // parent fiber.scope close still cascades.
-      const listenerScope = Effect.runSync(Scope.fork(fiber.scope))
+      // Hang listeners on the Context runtime Scope (not fiber.scope) so
+      // fiber dispose can still emit internal/* before the ctx Scope closes.
+      const listenerScope = Effect.runSync(Scope.fork(runtimeScope))
       Effect.runSync(
-        events.on(name as any, (payload, next) =>
-          toEffect(
-            listener(
-              payload,
-              next ? () => Effect.runSync(next()) : undefined
+        events.on(name as any, (payload, next) => {
+          const syncNext = next ? () => Effect.runSync(next()) : undefined
+          if (isCordisArgs(payload)) {
+            return toEffect(
+              syncNext !== undefined
+                ? listener(...payload.args, syncNext)
+                : listener(...payload.args)
             )
-          )).pipe(
-            Effect.provideService(Scope.Scope, listenerScope)
+          }
+          return toEffect(
+            syncNext !== undefined ? listener(payload, syncNext) : listener(payload)
           )
+        }).pipe(
+          Effect.provideService(Scope.Scope, listenerScope)
+        )
       )
 
       return () => {
         Effect.runSync(Scope.close(listenerScope, Exit.void))
       }
     },
-    emit(name, payload) {
+    emit(name, ...args) {
+      const payload = args.length === 1 ? args[0] : cordisArgs(...args)
       Effect.runFork(events.emit(name as any, payload))
     },
     serial(name, payload) {

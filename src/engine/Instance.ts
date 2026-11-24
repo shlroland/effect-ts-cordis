@@ -3,6 +3,7 @@ export {
   dispose,
   IllegalInstanceTransition,
   type Instance,
+  type InstanceLifecycleEvent,
   InstanceStatus,
   make
 } from "./Instance/internal/lifecycle.ts"
