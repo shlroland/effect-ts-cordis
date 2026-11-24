@@ -1,10 +1,11 @@
 /**
- * Minimal demo: deferred Plugin.requires + normal Effect.gen body.
+ * End-to-end native bootstrap: Plugin graph → App.launch → Registry.get.
  *
  * Run: bun examples/plugin-gen-demo.ts
  */
 import { Effect } from "effect"
 import * as Plugin from "../src/engine/Plugin.ts"
+import * as App from "../src/runtime/App.ts"
 
 interface Db {
   readonly query: (sql: string) => string
@@ -24,7 +25,9 @@ const DatabaseLive = Plugin.effect(Database, function*() {
 
 const LoggerLive = Plugin.effect(Logger, function*() {
   return {
-    info: (_msg: string) => undefined
+    info: (msg: string) => {
+      void msg
+    }
   }
 })
 
@@ -44,21 +47,17 @@ const AppLive = BotLive.pipe(
   Plugin.provide(LoggerLive)
 )
 
-const orphan = Plugin.gen(function*() {
-  const db = yield* Database
-  return db.query("x")
-}).pipe(Plugin.requires(Database))
+const demo = Effect.scoped(Effect.gen(function*() {
+  const { root, registry } = yield* App.launch(AppLive, { name: "demo" })
+  const bot = yield* registry.get(Bot)
+  yield* Effect.log(`launched root=${root.name} bot.ready=${bot.ready}`)
 
-const demo = Effect.gen(function*() {
-  yield* Effect.log(
-    `BotLive requires: ${BotLive.nodes[0]!.requirements.map((s) => s.pluginKey).join(", ")}`
-  )
-  yield* Effect.log(
-    `AppLive nodes: ${AppLive.nodes.map((n) => n.provides[0]?.pluginKey ?? "anon").join(" → ")}`
-  )
-  yield* Effect.log(
-    `orphan requires: ${orphan.nodes[0]!.requirements.map((s) => s.pluginKey).join(", ")}`
-  )
-})
+  const children = yield* root.children
+  const statuses: Array<string> = []
+  for (const child of children) {
+    statuses.push(`${child.name}=${yield* child.status}`)
+  }
+  yield* Effect.log(`children: ${statuses.join(", ")}`)
+}))
 
 Effect.runPromise(demo)

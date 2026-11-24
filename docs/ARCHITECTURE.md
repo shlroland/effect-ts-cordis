@@ -263,7 +263,7 @@ yield * Instance.use(AppLive).pipe(
 - **非品牌条目 / 多节点 requires** → `InvalidRequirement`。
 - **不采用**干跑 / 探测 / `requires ≡ R` 全等。
 
-最小可运行示意：[examples/plugin-gen-demo.ts](../examples/plugin-gen-demo.ts)（`bun examples/plugin-gen-demo.ts`）。正式模型里实现节点也是 Plugin，经 `Plugin.provide` 组图后 `Instance.use`。
+最小可运行示意：[examples/plugin-gen-demo.ts](../examples/plugin-gen-demo.ts)（`bun examples/plugin-gen-demo.ts`）— `Plugin.provide` 组图后 `App.launch`。
 
 API 分工：
 
@@ -311,7 +311,7 @@ flowchart LR
 
 ```text
 src/
-  index.ts                 # Phase1: export * as EngineContext / Events / Instance / Plugin / Registry / ServiceConfig
+  index.ts                 # Phase1: export * as App / EngineContext / Events / Instance / Plugin / Registry / ServiceConfig
   engine/
     EngineContext.ts       # 公共门面：isolate + intercept maps
     Events.ts              # 公共门面：on / emit / parallel / serial / bail / waterfall
@@ -326,18 +326,25 @@ src/
     Plugin/internal/       # service / effect / gen / provide / graph
     Registry/internal/     # realm 服务表
     ServiceConfig/internal/
-  runtime/                 # 待补：App.launch 等原生启动糖（非 Cordis 门面）
+  runtime/
+    App.ts                 # 原生启动糖门面
+    internal/launch.ts     # App.launch + LaunchTimeout / ChildFailed
   bridge/                  # Phase2 / S6：Cordis Proxy 等
 examples/
-  plugin-gen-demo.ts       # 显式 requires + Effect.gen 正文最小 demo
+  plugin-gen-demo.ts       # App.launch 端到端 demo
 test/
   engine/                  # 语义测试（inject 闭环优先）
+  runtime/                 # App.launch 等
   compat/                  # Phase2
 ```
 
-根导出对齐 Effect：消费方 `import { EngineContext, Events, Instance, Plugin, Registry, ServiceConfig } from "effect-ts-cordis"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `Plugin.service` / `EngineContext.isolate|intercept` / `yield* ServiceConfig.ServiceConfig` / `yield* Events.Events` / `Instance.use` / `Registry.layer`（类型写作 `EngineContext.EngineContext`、`Events.Events`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`、`ServiceConfig.ServiceConfig`）。
+根导出对齐 Effect：消费方 `import { App, EngineContext, Events, Instance, Plugin, Registry, ServiceConfig } from "effect-ts-cordis"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `App.launch` / `Plugin.service` / `EngineContext.isolate|intercept` / `yield* ServiceConfig.ServiceConfig` / `yield* Events.Events` / `Instance.use` / `Registry.layer`（类型写作 `App.Launched`、`EngineContext.EngineContext`、`Events.Events`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`、`ServiceConfig.ServiceConfig`）。
 
-**原生启动（当前，无 App.launch）**：应用边界 `Effect.runPromise` / `ManagedRuntime`；内核内 `Effect.gen` + `Registry.layer` + `Plugin.provide/merge*` 组图 + 一次 `Instance.use(graph, { context?, events? })`。库不发射初始事件；需要「就绪」语义由应用自己 `emit` 或插件约定。
+**原生启动（已落地）**：`App.launch(graph, { name?, context?, events?, within? })` = 默认 `Registry.layer` + `Instance.use` + 等待每个 **子** Instance Active，返回 `{ root, registry }`；`Effect.addFinalizer` → `Instance.dispose(root)`（调用方 `Effect.scoped`）。超时 → `LaunchTimeout`；子节点 Failed → `ChildFailed`。应用边界仍自己 `Effect.runPromise` / `ManagedRuntime`（内核不 `run*`）。
+
+**Mount root**：`use` / `launch` 创建的父 Instance 只做 Scope / dispose 级联，**不**经 supervise，children Active 时 root 仍可停在 Pending。
+
+**事件**：库不发射内置生命周期事件；需要「就绪」由应用扩展 `EventMap` 自行 `emit`。Cordis 风格初始/系统事件放到 **S6 门面** 再对标。
 
 ---
 
@@ -359,8 +366,8 @@ flowchart LR
 | S3   | `EngineContext.isolate` + realm-keyed Registry；`Instance.use({ context })`（**已落地**）                                 |
 | S4   | `EngineContext.intercept` + `ServiceConfig`（`yield*` 实例再 `.get`）；浅合并 plain fragments（**已落地**）               |
 | S5   | Events 六模式 + `{payload,error}` EventMap + `Instance.use` 共享 hub（**已落地**）                                        |
-| S6   | Cordis 门面与 spec 移植                                                                                                   |
-| S5.x | （建议）原生 `App.launch` / 启动示例 — 非 Cordis，方便作者开跑整棵插件树                                                  |
+| S5.x | 原生 `App.launch` + example + 文档（**已落地**）；内置生命周期事件留给 S6                                                 |
+| S6   | Cordis 门面与 spec 移植（含生态初始事件对标）                                                                             |
 
 ### 第一可演示切片（已定）
 
@@ -368,7 +375,7 @@ flowchart LR
 - **作者面最小集**：`Plugin.service` / `effect|gen` / `provide|merge*` + `Instance.use` + Registry `provide`/`get`。
 - **调试**：能打印 `Instance X waiting for service Y`（可简陋）；epoch 为内部细节，不进稳定调试合约。
 - **生命周期**：依赖缺失 → L-Unload 后落 **Pending**（可恢复）；Loading 失败 → **Failed**（可再进 Loading）；满血状态集保留。
-- **入口**：第一刀以 `Effect.gen` + 显式根 Instance/Registry 为准（内核不 `runPromise`）；`App.launch` 类糖可后补。
+- **入口**：第一刀以 `Effect.gen` + 显式根 Instance/Registry 为准（内核不 `runPromise`）；其后已补 `App.launch`（见上）。
 - **双模 Registry**：Plugin 图 `provides` 与裸 `Registry.provide`（mount）都写入同一 Registry，并能触发依赖方刷新。
 - **错误**：生命周期失败用 `Schema.TaggedError`（或同等 typed error），与业务 `E` 区分。
 - **差异表**：[docs/SEMANTIC-DIVERGENCES.md](SEMANTIC-DIVERGENCES.md)。
@@ -408,5 +415,5 @@ flowchart LR
 
 - Phase 1（第一刀 = S1+S2）：上节五条验收场景全绿；调试能打印等待原因；无悬挂计时器；committed view / inertia 已为硬约束（见差异表）。
 - Phase 1 其后：S3 isolate、S4 intercept/ServiceConfig、S5 Events（含 Instance 注入与公共导出）已落地。
-- Phase 1 可选：原生启动糖（`App.launch` / 端到端 example），再开 S6 Cordis 门面。
-- Phase 2：目标 Cordis spec 子集对照差异表变绿；表内允许门面补丁；生态插件通过门面运行，无需改插件源码。
+- Phase 1 S5.x：原生 `App.launch` / example / 文档已落地；内置生命周期事件与 Cordis 全面对标放到 S6。
+- Phase 2 / S6：目标 Cordis spec 子集对照差异表变绿；表内允许门面补丁；生态插件通过门面运行，无需改插件源码。

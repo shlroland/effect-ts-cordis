@@ -48,7 +48,7 @@ export interface Instance {
   readonly updateWaitReason: (reason: string | Option.Option<string>) => Effect.Effect<void>
 }
 
-export const createInstance = Effect.fnUntraced(function*(
+export const make = Effect.fnUntraced(function*(
   options: CreateInstanceOptions
 ): Effect.fn.Return<Instance> {
   const scope = yield* Option.match(Option.fromUndefinedOr(options.parent), {

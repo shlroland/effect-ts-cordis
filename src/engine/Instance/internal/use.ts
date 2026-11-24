@@ -3,7 +3,7 @@ import * as EngineContext from "../../EngineContext.ts"
 import * as Events from "../../Events.ts"
 import type { PluginGraph, PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
-import { createInstance } from "./lifecycle.ts"
+import { make } from "./lifecycle.ts"
 import { supervise } from "./supervise.ts"
 
 export interface UseOptions {
@@ -30,7 +30,7 @@ export const use = Effect.fnUntraced(function*(
   options?: UseOptions
 ) {
   const registry = yield* Registry.Registry
-  const root = yield* createInstance({
+  const root = yield* make({
     name: options?.name ?? "app"
   })
   const ctx = options?.context ?? EngineContext.make()
@@ -38,7 +38,7 @@ export const use = Effect.fnUntraced(function*(
 
   for (let index = 0; index < graph.nodes.length; index++) {
     const node = graph.nodes[index]!
-    const child = yield* createInstance({
+    const child = yield* make({
       name: nodeName(node, index),
       parent: root
     })

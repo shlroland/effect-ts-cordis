@@ -66,4 +66,12 @@ _Avoid_: flat payload-only entries; putting sample events in library core; augme
 
 **Events**:
 Ref-backed listener hub (`on` / `emit` / `parallel` / `serial` / `bail` / `waterfall`) as a `Context.Service`. Listeners register under `Scope` and drop on Scope close. Typed as `Events<M>` from ambient `EventMap` (or `as` / `typed` / `OpenEventsMap`). Per-event payload/error come from the map; call-site `AE` defaults to that event's `error`. `bail` stops on the first `isBailed` success value; `waterfall` passes optional `next` into the same `on` handlers and ends at `inner` unless vetoed.
-_Avoid_: PubSub/SubscriptionRef as the dispatch core; module-level `Events.on` free helpers; treating call-site `AE` as a runtime proof of listener errors; conflating our `serial` (run all in order) with Cordis `serial` (async bail)
+_Avoid_: PubSub/SubscriptionRef as the dispatch core; module-level `Events.on` free helpers; treating call-site `AE` as a runtime proof of listener errors; conflating our `serial` (run all in order) with Cordis `serial` (async bail); library-built-in lifecycle event names (app EventMap or S6 facade)
+
+**App**:
+Native bootstrap sugar (`App.launch`): default `Registry.layer` + `Instance.use` + wait until every child Instance is Active; returns `{ root, registry }`; disposes the root when the ambient Scope closes. Typed failures: `LaunchTimeout`, `ChildFailed`. Not the Cordis facade.
+_Avoid_: custom Registry inject on launch (use `Instance.use` + your Layer); built-in `ready` / system emits; calling `Effect.run*` inside the library
+
+**Mount root**:
+The Instance created by `Instance.use` / `App.launch` as the parent of plugin-node children. Holds Scope for dispose cascade only; it is not supervised and need not become Active when children are Active.
+_Avoid_: treating root Pending as a failed launch; requiring root Active for “app ready”
