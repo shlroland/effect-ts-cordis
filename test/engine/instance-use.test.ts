@@ -310,7 +310,9 @@ describe("Instance.use (committed view / inertia)", () => {
       yield* awaitActive(bot)
       expect((yield* registry.get(BotTag)).ping()).toBe("v1:ping")
 
-      // Same tag, new object → committed view stale → unload + reload (not live hot-swap).
+      // Cordis: replace = withdraw then provide (no in-place overwrite).
+      yield* registry.unregister(Database)
+      yield* awaitStatus(bot, "Pending")
       yield* registry.provide(Database, dbV2)
 
       const ping = yield* Effect.gen(function*() {
@@ -352,7 +354,8 @@ describe("Instance.use (committed view / inertia)", () => {
       expect(yield* child.status).toBe("Failed")
       expect(yield* Ref.get(boots)).toBe(1)
 
-      // Bump epoch while deps stay present (replace impl) → Failed → Loading → Active.
+      // Withdraw + re-provide bumps Registry epoch → Failed retries Loading → Active.
+      yield* registry.unregister(Database)
       yield* registry.provide(Database, { query: (sql) => `v2:${sql}` })
       yield* awaitActive(child)
       expect(yield* Ref.get(boots)).toBe(2)

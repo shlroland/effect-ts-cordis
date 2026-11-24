@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Deferred, Effect, Fiber, Stream } from "effect"
+import { Context, Deferred, Effect, Fiber, Option, Ref, Stream } from "effect"
 import * as Plugin from "../../src/engine/Plugin.ts"
 import * as Registry from "../../src/engine/Registry.ts"
 import { run } from "../utils/run.ts"
@@ -42,12 +42,63 @@ describe("Registry", () => {
     }))
   })
 
-  test("provide overwrites an existing tag", () => {
+  test("second provide on the same realm fails with ServiceAlreadyRegistered", () => {
     run(Effect.gen(function*() {
       const registry = yield* Registry.make
       yield* registry.provide(Database, { query: () => "v1" })
+      const error = yield* Effect.flip(
+        registry.provide(Database, { query: () => "v2" })
+      )
+      expect(error).toBeInstanceOf(Registry.ServiceAlreadyRegistered)
+      expect(error.key).toBe("database")
+      expect((yield* registry.get(Database)).query("")).toBe("v1")
+    }))
+  })
+
+  test("unregister then provide replaces the slot", () => {
+    run(Effect.gen(function*() {
+      const registry = yield* Registry.make
+      yield* registry.provide(Database, { query: () => "v1" })
+      yield* registry.unregister(Database)
       yield* registry.provide(Database, { query: () => "v2" })
       expect((yield* registry.get(Database)).query("")).toBe("v2")
+    }))
+  })
+
+  test("provide records owner; strict get hides non-Active owners", () => {
+    run(Effect.gen(function*() {
+      const registry = yield* Registry.make
+      const status = yield* Ref.make<"Active" | "Unloading">("Active")
+      const owner = {
+        name: "db-fiber",
+        status: Ref.get(status)
+      }
+      yield* registry.provide(Database, { query: () => "x" }, undefined, owner)
+      expect(Option.getOrThrow(yield* registry.ownerOf(Database)).name).toBe("db-fiber")
+      expect((yield* registry.get(Database, undefined, { strict: true })).query("")).toBe("x")
+
+      yield* Ref.set(status, "Unloading")
+      const hidden = yield* Effect.flip(registry.get(Database, undefined, { strict: true }))
+      expect(hidden).toBeInstanceOf(Registry.ServiceNotFound)
+      // Non-strict still sees the slot (committed / L-Unload paths).
+      expect((yield* registry.get(Database)).query("")).toBe("x")
+    }))
+  })
+
+  test("duplicate provide includes ownerName when known", () => {
+    run(Effect.gen(function*() {
+      const registry = yield* Registry.make
+      yield* registry.provide(
+        Database,
+        { query: () => "x" },
+        undefined,
+        { name: "provider-a", status: Effect.succeed("Active" as const) }
+      )
+      const error = yield* Effect.flip(
+        registry.provide(Database, { query: () => "y" })
+      )
+      expect(error).toBeInstanceOf(Registry.ServiceAlreadyRegistered)
+      expect(error.ownerName).toBe("provider-a")
     }))
   })
 

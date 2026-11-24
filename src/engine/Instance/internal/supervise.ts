@@ -112,7 +112,9 @@ export const supervise = (
       const activeScope = yield* Scope.fork(child.scope)
       const committed = yield* snapshot(registry, node.requirements, ctx)
 
-      const exit = yield* Effect.exit(load(registry, node, activeScope, committed, ctx, events))
+      const exit = yield* Effect.exit(
+        load(registry, node, activeScope, committed, ctx, events, child)
+      )
       if (Exit.isFailure(exit)) {
         yield* Scope.close(activeScope, exit)
         yield* child.transition("Failed")

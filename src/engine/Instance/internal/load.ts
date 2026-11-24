@@ -2,9 +2,10 @@ import { Effect, Scope } from "effect"
 import * as EngineContext from "../../EngineContext.ts"
 import * as Events from "../../Events.ts"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
-import type { Registry } from "../../Registry/internal/core.ts"
+import type { Registry, ServiceOwner } from "../../Registry/internal/core.ts"
 import * as ServiceConfig from "../../ServiceConfig.ts"
 import type { CommittedView } from "./committed.ts"
+import type { Instance } from "./lifecycle.ts"
 
 /** Run a node's effect with Registry deps + Scope injected, then register its provides. */
 export const load = Effect.fnUntraced(function*(
@@ -13,7 +14,8 @@ export const load = Effect.fnUntraced(function*(
   scope: Scope.Scope,
   committed: CommittedView,
   ctx: EngineContext.EngineContext,
-  events: Events.Events
+  events: Events.Events,
+  owner?: Instance
 ): Effect.fn.Return<void, unknown> {
   let runnable: Effect.Effect<unknown, unknown, any> = node.effect
   for (const { tag, value } of committed) {
@@ -26,9 +28,12 @@ export const load = Effect.fnUntraced(function*(
   )
   // Requirements come from Registry; residual ambient R is the host's job (same as Instance.use boundary).
   const value = yield* (runnable as Effect.Effect<unknown, unknown>)
+  const serviceOwner: ServiceOwner | undefined = owner === undefined
+    ? undefined
+    : { name: owner.name, status: owner.status }
   for (const tag of node.provides) {
     const realm = EngineContext.realmFor(ctx, tag.pluginKey)
-    yield* registry.provide(tag, value, realm)
+    yield* registry.provide(tag, value, realm, serviceOwner)
   }
 })
 

@@ -1,5 +1,6 @@
 import { Context, Deferred, Effect, HashMap, HashSet, Layer, Option, Ref, Schema, type Stream } from "effect"
 import type * as InstanceId from "../../Instance/internal/id.ts"
+import type { InstanceStatus } from "../../Instance/internal/lifecycle.ts"
 import * as Realm from "./realm.ts"
 import * as Revision from "./revision.ts"
 
@@ -10,9 +11,31 @@ export class ServiceNotFound extends Schema.TaggedError<ServiceNotFound>()("Serv
   key: Schema.String
 }) {}
 
+/** Cordis-aligned: same isolate/realm slot may only have one live provider. */
+export class ServiceAlreadyRegistered
+  extends Schema.TaggedError<ServiceAlreadyRegistered>()("ServiceAlreadyRegistered", {
+    key: Schema.String,
+    /** Providing Instance name when known (Cordis: fiber.name). */
+    ownerName: Schema.optionalKey(Schema.String)
+  })
+{}
+
 export interface Dependent {
   readonly id: InstanceId.InstanceId
   readonly unloaded: Deferred.Deferred<void>
+}
+
+/**
+ * Optional provide-time owner (Cordis `Impl.ctx.fiber`).
+ * Used for duplicate-provide errors and strict {@link Registry.get}.
+ */
+export interface ServiceOwner {
+  readonly name: string
+  readonly status: Effect.Effect<InstanceStatus>
+}
+
+interface SlotMeta {
+  readonly owner: ServiceOwner | undefined
 }
 
 type RealmStore = HashMap.HashMap<Realm.RealmLabel, Context.Context<any>>
@@ -21,6 +44,7 @@ type RealmDependents = HashMap.HashMap<
   Realm.RealmLabel,
   HashMap.HashMap<string, ReadonlyArray<Dependent>>
 >
+type RealmMeta = HashMap.HashMap<Realm.RealmLabel, HashMap.HashMap<string, SlotMeta>>
 
 /**
  * Realm-keyed service table.
@@ -34,14 +58,25 @@ type RealmDependents = HashMap.HashMap<
  * - layer: `Registry.layer`
  */
 export interface Registry {
+  /**
+   * Register `value` at (`realm`, `tag.key`).
+   * Fails with {@link ServiceAlreadyRegistered} if the slot is occupied (Cordis parity).
+   * Replace = `unregister` then `provide`.
+   */
   readonly provide: <I, S>(
     tag: Context.Key<I, S>,
     value: S,
-    realm?: Realm.RealmLabel
-  ) => Effect.Effect<void>
+    realm?: Realm.RealmLabel,
+    owner?: ServiceOwner
+  ) => Effect.Effect<void, ServiceAlreadyRegistered>
+  /**
+   * Read a service.
+   * `strict: true` (Cordis default for reflect.get) → missing when owner exists but is not Active.
+   */
   readonly get: <I, S>(
     tag: Context.Key<I, S>,
-    realm?: Realm.RealmLabel
+    realm?: Realm.RealmLabel,
+    options?: { readonly strict?: boolean }
   ) => Effect.Effect<S, ServiceNotFound>
   readonly unregister: <I, S>(
     tag: Context.Key<I, S>,
@@ -63,6 +98,11 @@ export interface Registry {
     id: InstanceId.InstanceId,
     realm?: Realm.RealmLabel
   ) => Effect.Effect<void>
+  /** Owner recorded at provide time, if any. */
+  readonly ownerOf: (
+    tag: Context.Key<any, any>,
+    realm?: Realm.RealmLabel
+  ) => Effect.Effect<Option.Option<ServiceOwner>>
 }
 
 /** Effect Context tag for the app-scoped Registry (one per runtime tree). */
@@ -76,6 +116,9 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
   const revision = yield* Revision.Revision
 
   const store = yield* Ref.make(HashMap.empty<Realm.RealmLabel, Context.Context<any>>())
+  const metaRef = yield* Ref.make(
+    HashMap.empty<Realm.RealmLabel, HashMap.HashMap<string, SlotMeta>>()
+  )
   const tearingDownRef = yield* Ref.make(
     HashMap.empty<Realm.RealmLabel, HashSet.HashSet<string>>()
   )
@@ -86,29 +129,71 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
   const provide = <I, S>(
     tag: Context.Key<I, S>,
     value: S,
-    realm?: Realm.RealmLabel
-  ): Effect.Effect<void> =>
+    realm?: Realm.RealmLabel,
+    owner?: ServiceOwner
+  ): Effect.Effect<void, ServiceAlreadyRegistered> =>
     Effect.gen(function*() {
       const r = Realm.resolveRealm(realm)
-      yield* Ref.update(store, (map: RealmStore) => {
-        const ctx = Option.getOrElse(HashMap.get(map, r), emptyContext)
-        return HashMap.set(map, r, Context.add(ctx, tag, value))
-      })
+      const map = yield* Ref.get(store)
+      const ctx = Option.getOrElse(HashMap.get(map, r), emptyContext)
+      if (Option.isSome(Context.getOption(ctx, tag))) {
+        const metaByRealm = yield* Ref.get(metaRef)
+        const slot = Option.flatMap(
+          HashMap.get(metaByRealm, r),
+          (inner) => HashMap.get(inner, tag.key)
+        )
+        const ownerName = Option.flatMap(
+          slot,
+          (m) => Option.fromNullishOr(m.owner?.name)
+        )
+        return yield* new ServiceAlreadyRegistered({
+          key: tag.key,
+          ...(Option.isSome(ownerName) ? { ownerName: ownerName.value } : {})
+        })
+      }
+
+      yield* Ref.set(store, HashMap.set(map, r, Context.add(ctx, tag, value)))
+      yield* Ref.update(metaRef, (metaMap: RealmMeta) =>
+        HashMap.modifyAt(metaMap, r, (realmOpt) => {
+          const inner = Option.getOrElse(
+            realmOpt,
+            () => HashMap.empty<string, SlotMeta>()
+          )
+          return Option.some(HashMap.set(inner, tag.key, { owner }))
+        }))
       yield* revision.increment()
     })
 
   const get = <I, S>(
     tag: Context.Key<I, S>,
-    realm?: Realm.RealmLabel
+    realm?: Realm.RealmLabel,
+    options?: { readonly strict?: boolean }
   ): Effect.Effect<S, ServiceNotFound> =>
     Effect.gen(function*() {
       const r = Realm.resolveRealm(realm)
       const map = yield* Ref.get(store)
       const ctx = Option.getOrElse(HashMap.get(map, r), emptyContext)
-      return yield* Option.match(Context.getOption(ctx, tag), {
+      const value = yield* Option.match(Context.getOption(ctx, tag), {
         onNone: () => new ServiceNotFound({ key: tag.key }),
-        onSome: (value) => Effect.succeed(value)
+        onSome: (v) => Effect.succeed(v)
       })
+
+      if (options?.strict === true) {
+        const metaByRealm = yield* Ref.get(metaRef)
+        const slot = Option.flatMap(
+          HashMap.get(metaByRealm, r),
+          (inner) => HashMap.get(inner, tag.key)
+        )
+        const owner = Option.flatMap(slot, (m) => Option.fromNullishOr(m.owner))
+        if (Option.isSome(owner)) {
+          const status = yield* owner.value.status
+          if (status !== "Active") {
+            return yield* new ServiceNotFound({ key: tag.key })
+          }
+        }
+      }
+
+      return value
     })
 
   const unregister = <I, S>(
@@ -144,6 +229,11 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
       yield* Ref.update(
         store,
         (map: RealmStore) => HashMap.modifyAt(map, r, (opt) => Option.map(opt, Context.omit(tag)))
+      )
+      yield* Ref.update(
+        metaRef,
+        (map: RealmMeta) =>
+          HashMap.modifyAt(map, r, (opt) => Option.map(opt, (inner) => HashMap.remove(inner, tag.key)))
       )
       yield* Ref.update(
         tearingDownRef,
@@ -216,7 +306,29 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
     )
   }
 
-  return { provide, get, unregister, changes, isTearingDown, registerDependent, unregisterDependent }
+  const ownerOf = (
+    tag: Context.Key<any, any>,
+    realm?: Realm.RealmLabel
+  ): Effect.Effect<Option.Option<ServiceOwner>> =>
+    Effect.gen(function*() {
+      const r = Realm.resolveRealm(realm)
+      const metaByRealm = yield* Ref.get(metaRef)
+      return Option.flatMap(
+        HashMap.get(metaByRealm, r),
+        (inner) => Option.flatMap(HashMap.get(inner, tag.key), (slot) => Option.fromNullishOr(slot.owner))
+      )
+    })
+
+  return {
+    provide,
+    get,
+    unregister,
+    changes,
+    isTearingDown,
+    registerDependent,
+    unregisterDependent,
+    ownerOf
+  }
 }).pipe(Effect.provide(Revision.layer))
 
 /** Default Layer: construct a Registry and bind it to {@link Registry}. */

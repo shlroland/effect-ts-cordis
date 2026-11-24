@@ -39,7 +39,7 @@ describe("Registry realms", () => {
     }))
   })
 
-  test("same realm label shares one slot", () => {
+  test("same realm label shares one slot (second provide rejected)", () => {
     run(Effect.gen(function*() {
       const registry = yield* Registry.make
       const shared = "lab"
@@ -48,8 +48,9 @@ describe("Registry realms", () => {
       yield* registry.provide(Database, db, shared)
       expect(yield* registry.get(Database, shared)).toBe(db)
       const db2 = { query: (sql: string) => `shared2:${sql}` }
-      yield* registry.provide(Database, db2, shared)
-      expect(yield* registry.get(Database, shared)).toBe(db2)
+      const error = yield* Effect.flip(registry.provide(Database, db2, shared))
+      expect(error).toBeInstanceOf(Registry.ServiceAlreadyRegistered)
+      expect(yield* registry.get(Database, shared)).toBe(db)
     }))
   })
 

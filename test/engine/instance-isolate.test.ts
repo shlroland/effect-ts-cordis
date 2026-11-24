@@ -19,24 +19,20 @@ interface Log {
   readonly info: (msg: string) => void
 }
 
-interface Bot {
-  readonly ready: true
-  readonly ping: () => string
-}
-
 const Database = Plugin.service<Db>("database")
 const Logger = Plugin.service<Log>("logger")
-const BotTag = Plugin.service<Bot>("bot")
 
-const BotLive = Plugin.effect(BotTag, function*() {
+// Status-only probe: no Registry provides — two trees would otherwise collide on
+// DefaultRealm `bot` now that duplicate provide is rejected (Cordis parity).
+const BotLive = Plugin.gen([Database, Logger], function*() {
   const db = yield* Database
   const log = yield* Logger
   log.info("bot boot")
   return {
     ready: true as const,
     ping: () => db.query("ping")
-  } satisfies Bot
-}).pipe(Plugin.requires([Database, Logger]))
+  }
+})
 
 const withRegistry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.provide(effect, Registry.layer) as Effect.Effect<A, E>
