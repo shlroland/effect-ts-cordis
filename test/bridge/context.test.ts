@@ -233,4 +233,45 @@ describe("bridge Context", () => {
       expect(hits.n).toBe(2)
     })))
   })
+
+  test("waterfall wraps downstream return (Cordis onion)", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+
+      ctx.on("transform", (_payload, next) => next!() * 2)
+      ctx.on("transform", (_payload, next) => next!() + 1)
+
+      const result = ctx.waterfall("transform", 10, () => 100)
+      expect(result).toBe(202)
+    })))
+  })
+
+  test("waterfall vetoes when next is not called", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      let innerHits = 0
+
+      ctx.on("transform", () => "blocked")
+
+      const result = ctx.waterfall("transform", "x", () => {
+        innerHits += 1
+        return "inner"
+      })
+      expect(result).toBe("blocked")
+      expect(innerHits).toBe(0)
+    })))
+  })
+
+  test("waterfall dies when next is called twice", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+
+      ctx.on("transform", (_payload, next) => {
+        next!()
+        return next!()
+      })
+
+      expect(() => ctx.waterfall("transform", "x", () => "ok")).toThrow()
+    })))
+  })
 })

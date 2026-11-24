@@ -18,7 +18,8 @@ const RESERVED = new Set([
   "emit",
   "serial",
   "bail",
-  "parallel"
+  "parallel",
+  "waterfall"
 ])
 
 export interface Context {
@@ -32,29 +33,35 @@ export interface Context {
     name?: string
   ) => Promise<Instance.Instance>
   /**
-   * Cordis-shaped listener registration (no `next`).
+   * Cordis-shaped listener registration.
+   * Second arg `next` is only supplied under {@link Context.waterfall}; omit it to veto.
    * `options` / `prepend` are accepted for duck-typing; prepend is not wired yet.
    * Returns a disposer that unregisters the listener (child Scope close).
    */
   readonly on: (
     name: string,
-    listener: (payload: unknown) => unknown,
+    listener: (payload: any, next?: () => any) => any,
     options?: boolean | { readonly prepend?: boolean }
   ) => () => void
   /** Cordis-shaped fire-and-forget emit (sync return; listeners not awaited). */
-  readonly emit: (name: string, payload: unknown) => void
+  readonly emit: (name: string, payload: any) => void
   /**
    * Cordis `serial`: await listeners in order; stop on first {@link Events.isBailed} value.
    * Implemented via L1 `bail` (not L1 `serial`, which runs every listener).
    */
-  readonly serial: (name: string, payload: unknown) => Promise<unknown>
+  readonly serial: (name: string, payload: any) => Promise<any>
   /**
    * Cordis `bail`: sync short-circuit (same stop rule as serial).
    * Prefer sync listeners; async returns need `serial` instead.
    */
-  readonly bail: (name: string, payload: unknown) => unknown
+  readonly bail: (name: string, payload: any) => any
   /** Cordis `parallel`: wait for all listeners (Promise). L1 fail-fast, not allSettled. */
-  readonly parallel: (name: string, payload: unknown) => Promise<void>
+  readonly parallel: (name: string, payload: any) => Promise<void>
+  /**
+   * Cordis `waterfall`: sync onion around `inner`.
+   * Listeners receive sync `next`; return value is the outermost listener's return.
+   */
+  readonly waterfall: (name: string, payload: any, inner: () => any) => any
 }
 
 export const make = Effect.gen(function*() {
@@ -129,9 +136,15 @@ export const make = Effect.gen(function*() {
       // parent fiber.scope close still cascades.
       const listenerScope = Effect.runSync(Scope.fork(fiber.scope))
       Effect.runSync(
-        events.on(name as any, (payload) => toEffect(listener(payload))).pipe(
-          Effect.provideService(Scope.Scope, listenerScope)
-        )
+        events.on(name as any, (payload, next) =>
+          toEffect(
+            listener(
+              payload,
+              next ? () => Effect.runSync(next()) : undefined
+            )
+          )).pipe(
+            Effect.provideService(Scope.Scope, listenerScope)
+          )
       )
 
       return () => {
@@ -157,6 +170,11 @@ export const make = Effect.gen(function*() {
     },
     parallel(name, payload) {
       return Effect.runPromise(events.parallel(name as any, payload))
+    },
+    waterfall(name, payload, inner) {
+      return Effect.runSync(
+        events.waterfall(name as any, payload, () => toEffect(inner()))
+      )
     }
   } satisfies Context
 
