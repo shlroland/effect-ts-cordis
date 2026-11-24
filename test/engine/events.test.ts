@@ -5,6 +5,8 @@ import * as Events from "../../src/engine/Events.ts"
 interface AppEvents {
   readonly ready: { readonly ok: boolean }
   readonly tick: undefined
+  /** Waterfall demo: payload in, string out along the chain. */
+  readonly transform: string
 }
 
 describe("Events", () => {
@@ -142,6 +144,74 @@ describe("Events", () => {
 
       const result = yield* ev.bail("ready", { ok: true })
       expect(Option.isNone(result)).toBe(true)
+    })))
+  })
+
+  test("waterfall reaches inner when listeners call next", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ev = yield* Events.make<AppEvents>()
+
+      yield* ev.on("transform", (_payload, next) => next!())
+      yield* ev.on("transform", (_payload, next) => next!())
+
+      const result = yield* ev.waterfall(
+        "transform",
+        "hello",
+        () => Effect.succeed("done")
+      )
+      expect(result).toBe("done")
+    })))
+  })
+
+  test("waterfall can transform the downstream value", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ev = yield* Events.make<AppEvents>()
+
+      yield* ev.on(
+        "transform",
+        (_payload, next) => next!().pipe(Effect.map((s) => String(s).toUpperCase()))
+      )
+
+      const result = yield* ev.waterfall(
+        "transform",
+        "hi",
+        () => Effect.succeed("hi")
+      )
+      expect(result).toBe("HI")
+    })))
+  })
+
+  test("waterfall skips inner when next is not called", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ev = yield* Events.make<AppEvents>()
+      const innerHits = yield* Ref.make(0)
+
+      yield* ev.on("transform", () => Effect.succeed("blocked"))
+
+      const result = yield* ev.waterfall(
+        "transform",
+        "hello",
+        () => Ref.update(innerHits, (n) => n + 1).pipe(Effect.as("inner"))
+      )
+      expect(result).toBe("blocked")
+      expect(yield* Ref.get(innerHits)).toBe(0)
+    })))
+  })
+
+  test("waterfall dies when next is called twice", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ev = yield* Events.make<AppEvents>()
+
+      yield* ev.on("transform", (_payload, next) =>
+        Effect.gen(function*() {
+          yield* next!()
+          return yield* next!()
+        }))
+
+      const exit = yield* Effect.exit(
+        ev.waterfall("transform", "x", () => Effect.succeed("ok"))
+      )
+      expect(exit._tag).toBe("Failure")
     })))
   })
 })

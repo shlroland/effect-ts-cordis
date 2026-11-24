@@ -15,7 +15,10 @@ export type OpenEventsMap = Record<string, unknown>
 export const isBailed: Predicate.Predicate<unknown> = (value: unknown): boolean =>
   Predicate.isNotNullish(value) && value !== false
 
-type Handler = (payload: unknown) => Effect.Effect<unknown, unknown>
+type Handler = (
+  payload: unknown,
+  next?: () => Effect.Effect<unknown, unknown>
+) => Effect.Effect<unknown, unknown>
 
 interface Entry {
   readonly id: symbol
@@ -29,17 +32,23 @@ type ListenerMap = HashMap.HashMap<string, ReadonlyArray<Entry>>
  * - `M`: ambient {@link EventMap} (mergeable) or a local table / {@link OpenEventsMap}
  * - `E`: shared error channel for `on` handlers and default for `parallel` / `serial`
  *
- * Call-site: `parallel<MyError>(name, payload)` / `serial` / `bail` narrow the
+ * Call-site: `parallel<MyError>(name, payload)` / `serial` / `bail` / `waterfall` narrow the
  * returned `E` (must extend hub `E`) so humans/agents can see and fill error types.
  * Runtime storage still erases handler `E`; the annotation is a type-level contract.
  *
  * `bail` runs handlers in order and stops on the first {@link isBailed} success value
  * (Effect async; Cordis sync exit is S6). Unlike our `serial`, later listeners are skipped.
+ *
+ * `waterfall` reuses the same `on` table; handlers may take an optional `next` continuation.
+ * Calling `next` advances the chain; omitting it vetoes downstream listeners and `inner`.
  */
 export interface Events<M extends EventsMap = EventMap, E = unknown> {
   readonly on: <K extends keyof M & string>(
     name: K,
-    handler: (payload: M[K]) => Effect.Effect<unknown, E>
+    handler: (
+      payload: M[K],
+      next?: () => Effect.Effect<unknown, E>
+    ) => Effect.Effect<unknown, E>
   ) => Effect.Effect<void, never, Scope.Scope>
   readonly emit: <K extends keyof M & string>(
     name: K,
@@ -66,6 +75,15 @@ export interface Events<M extends EventsMap = EventMap, E = unknown> {
     name: K,
     payload: M[K]
   ) => Effect.Effect<Option.Option<unknown>, AE>
+  readonly waterfall: <
+    AE extends E = E,
+    A = unknown,
+    K extends keyof M & string = keyof M & string
+  >(
+    name: K,
+    payload: M[K],
+    inner: () => Effect.Effect<A, AE>
+  ) => Effect.Effect<A, AE>
 }
 
 /**
@@ -87,7 +105,10 @@ const makeHub = <M extends EventsMap, E = unknown>(): Effect.Effect<Events<M, E>
 
     const on = <K extends keyof M & string>(
       name: K,
-      handler: (payload: M[K]) => Effect.Effect<unknown, E>
+      handler: (
+        payload: M[K],
+        next?: () => Effect.Effect<unknown, E>
+      ) => Effect.Effect<unknown, E>
     ): Effect.Effect<void, never, Scope.Scope> =>
       Effect.gen(function*() {
         const scope = yield* Scope.Scope
@@ -174,7 +195,39 @@ const makeHub = <M extends EventsMap, E = unknown>(): Effect.Effect<Events<M, E>
         return Option.none()
       }) as Effect.Effect<Option.Option<unknown>, AE>
 
-    return { on, emit, parallel, serial, bail } as unknown as Events<M, E>
+    const waterfall = <
+      AE extends E = E,
+      A = unknown,
+      K extends keyof M & string = keyof M & string
+    >(
+      name: K,
+      payload: M[K],
+      inner: () => Effect.Effect<A, AE>
+    ): Effect.Effect<A, AE> =>
+      Effect.gen(function*() {
+        const map = yield* Ref.get(listeners)
+        const entries = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
+        let index = 0
+
+        const dispatch = (): Effect.Effect<A, AE> =>
+          Effect.suspend(() => {
+            const entry = entries[index++]
+            if (!entry) return inner()
+            let called = false
+            const next = (): Effect.Effect<A, AE> => {
+              if (called) {
+                return Effect.die(new Error("next() called multiple times"))
+              }
+              called = true
+              return dispatch()
+            }
+            return entry.run(payload, next) as Effect.Effect<A, AE>
+          })
+
+        return yield* dispatch()
+      })
+
+    return { on, emit, parallel, serial, bail, waterfall } as unknown as Events<M, E>
   })
 
 /** Create a hub. Defaults: ambient {@link EventMap}, `E = unknown`. */
