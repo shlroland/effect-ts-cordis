@@ -1,4 +1,4 @@
-import { Context as EffectContext, Effect, Exit, Option, Scope } from "effect"
+import { Effect, Exit, Option, Scope } from "effect"
 import * as EngineContext from "../../engine/EngineContext.ts"
 import type * as Events from "../../engine/Events.ts"
 import * as Instance from "../../engine/Instance.ts"
@@ -81,7 +81,7 @@ export interface AssembleOptions {
 export const assemble = (options: AssembleOptions): Context => {
   const { fiber, registry, events, engineContext, runtimeScope } = options
   const services = new Map<string, unknown>()
-  const tags = new Map<string, EffectContext.Key<any, any>>()
+  const tags = new Map<string, Plugin.PluginService<any>>()
 
   const self = {
     fiber,
@@ -91,10 +91,10 @@ export const assemble = (options: AssembleOptions): Context => {
     provide(name: string, value: unknown) {
       services.set(name, value)
 
+      // Same Registry identity as Plugin.service(name) (S6.R1) — not a bridge-only key.
       let tag = tags.get(name)
       if (!tag) {
-        tag = EffectContext.Service(`effect-ts-cordis/bridge/${name}`)
-
+        tag = Plugin.service(name)
         tags.set(name, tag)
       }
       const realm = EngineContext.realmFor(engineContext, name)

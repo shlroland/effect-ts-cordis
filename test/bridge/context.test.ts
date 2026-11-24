@@ -2,14 +2,11 @@
  * bridge Context — Cordis-shaped shell over one L1 runtime.
  */
 import { describe, expect, test } from "bun:test"
-import { Context as EffectContext, Effect } from "effect"
+import { Effect } from "effect"
 import * as Context from "../../src/bridge/Context.ts"
 import { getCordisUid } from "../../src/bridge/internal/lifecycleEvents.ts"
 import * as Instance from "../../src/engine/Instance.ts"
 import * as Plugin from "../../src/engine/Plugin.ts"
-
-/** Same key string as bridge `provide` uses for Registry slots. */
-const bridgeTag = <S>(name: string) => EffectContext.Service<S>(`effect-ts-cordis/bridge/${name}`)
 
 interface Db {
   readonly query: (sql: string) => string
@@ -23,8 +20,6 @@ interface Bot {
   readonly ready: true
   readonly ping: () => string
 }
-
-const BridgeDatabase = bridgeTag<Db>("database")
 
 const Database = Plugin.service<Db>("database")
 const Logger = Plugin.service<Log>("logger")
@@ -89,12 +84,12 @@ describe("bridge Context", () => {
       )
 
       expect((ctx as any).database.query("select 1")).toBe("ok:select 1")
-      expect((yield* ctx.registry.get(BridgeDatabase)).query("select 1")).toBe("ok:select 1")
+      expect((yield* ctx.registry.get(Database)).query("select 1")).toBe("ok:select 1")
 
       dispose()
 
       expect((ctx as any).database).toBeUndefined()
-      const missing = yield* Effect.flip(ctx.registry.get(BridgeDatabase))
+      const missing = yield* Effect.flip(ctx.registry.get(Database))
       expect(missing._tag).toBe("ServiceNotFound")
     })))
   })
