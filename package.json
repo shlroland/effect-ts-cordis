@@ -1,6 +1,6 @@
 {
   "name": "effect-ts-cordis",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Effect v4 library created by create-effect-t-stack.",
   "type": "module",
   "license": "MIT",
