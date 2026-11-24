@@ -1,0 +1,123 @@
+/**
+ * bridge Context — Cordis-shaped shell over one L1 runtime.
+ */
+import { describe, expect, test } from "bun:test"
+import { Context as EffectContext, Effect } from "effect"
+import * as Context from "../../src/bridge/Context.ts"
+import type * as Instance from "../../src/engine/Instance.ts"
+import * as Plugin from "../../src/engine/Plugin.ts"
+
+/** Same key string as bridge `provide` uses for Registry slots. */
+const bridgeTag = <S>(name: string) => EffectContext.Service<S>(`effect-ts-cordis/bridge/${name}`)
+
+interface Db {
+  readonly query: (sql: string) => string
+}
+
+interface Log {
+  readonly info: (msg: string) => void
+}
+
+interface Bot {
+  readonly ready: true
+  readonly ping: () => string
+}
+
+const BridgeDatabase = bridgeTag<Db>("database")
+
+const Database = Plugin.service<Db>("database")
+const Logger = Plugin.service<Log>("logger")
+const BotTag = Plugin.service<Bot>("bot")
+
+const DatabaseLive = Plugin.effect(Database, function*() {
+  return { query: (sql: string) => `ok:${sql}` } satisfies Db
+})
+
+const LoggerLive = Plugin.effect(Logger, function*() {
+  return { info: (_msg: string) => undefined } satisfies Log
+})
+
+const BotLive = Plugin.effect(BotTag, function*() {
+  const db = yield* Database
+  const log = yield* Logger
+  log.info("bot boot")
+  return {
+    ready: true as const,
+    ping: () => db.query("ping")
+  } satisfies Bot
+}).pipe(Plugin.requires([Database, Logger]))
+
+const AppLive = BotLive.pipe(
+  Plugin.provide(DatabaseLive),
+  Plugin.provide(LoggerLive)
+)
+
+describe("bridge Context", () => {
+  test("root fiber starts Active and disposes with Scope", async () => {
+    let fiber: Instance.Instance | undefined
+
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      fiber = ctx.fiber
+      expect(ctx.fiber.name).toBe("root")
+      expect(yield* ctx.fiber.status).toBe("Active")
+    })))
+
+    expect(fiber).toBeDefined()
+    expect(await Effect.runPromise(fiber!.status)).toBe("Disposed")
+  })
+
+  test("proxy exposes reserved props and provided services", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      expect(ctx.fiber.name).toBe("root")
+      ctx.provide("database", { query: (s: string) => s })
+      expect((ctx as any).database.query("x")).toBe("x")
+      expect((ctx as any).missing).toBeUndefined()
+    })))
+  })
+
+  test("provide writes Registry and disposer clears bag + Registry", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const dispose = ctx.provide(
+        "database",
+        {
+          query: (sql: string) => `ok:${sql}`
+        } satisfies Db
+      )
+
+      expect((ctx as any).database.query("select 1")).toBe("ok:select 1")
+      expect((yield* ctx.registry.get(BridgeDatabase)).query("select 1")).toBe("ok:select 1")
+
+      dispose()
+
+      expect((ctx as any).database).toBeUndefined()
+      const missing = yield* Effect.flip(ctx.registry.get(BridgeDatabase))
+      expect(missing._tag).toBe("ServiceNotFound")
+    })))
+  })
+
+  test("plugin mounts a Plugin graph under root fiber", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const mount = yield* Effect.promise(() => ctx.plugin(AppLive, "app"))
+
+      expect(mount.name).toBe("app")
+      const roots = yield* ctx.fiber.children
+      expect(roots.map((c) => c.name)).toContain("app")
+      expect(roots.some((c) => c === mount)).toBe(true)
+
+      const children = yield* mount.children
+      expect(children.map((c) => c.name).toSorted()).toEqual(["bot", "database", "logger"])
+      for (const child of children) {
+        expect(yield* child.status).toBe("Active")
+      }
+
+      expect((yield* ctx.registry.get(Database)).query("x")).toBe("ok:x")
+      expect((yield* ctx.registry.get(BotTag)).ping()).toBe("ok:ping")
+      // Plugin provides use Plugin.service tags — not the sync Proxy bag
+      expect((ctx as any).bot).toBeUndefined()
+    })))
+  })
+})

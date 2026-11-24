@@ -3,7 +3,7 @@ import * as EngineContext from "../../EngineContext.ts"
 import * as Events from "../../Events.ts"
 import type { PluginGraph, PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
-import { make } from "./lifecycle.ts"
+import { type Instance, make } from "./lifecycle.ts"
 import { supervise } from "./supervise.ts"
 
 export interface UseOptions {
@@ -12,6 +12,8 @@ export interface UseOptions {
   readonly context?: EngineContext.EngineContext | undefined
 
   readonly events?: Events.Events | undefined
+
+  readonly parent?: Instance | undefined // 类型用 lifecycle 的 Instance
 }
 
 const nodeName = (node: PluginNode<any, any, any>, index: number): string => {
@@ -31,7 +33,8 @@ export const use = Effect.fnUntraced(function*(
 ) {
   const registry = yield* Registry.Registry
   const root = yield* make({
-    name: options?.name ?? "app"
+    name: options?.name ?? "app",
+    parent: options?.parent
   })
   const ctx = options?.context ?? EngineContext.make()
   const events = options?.events ?? (yield* Events.make())
