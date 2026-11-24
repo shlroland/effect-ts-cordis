@@ -360,16 +360,16 @@ flowchart LR
   S6 --> S7["S7: native plugin paradigm"]
 ```
 
-| 切片 | 内容                                                                                                                                                                                              |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| S1   | 根上下文、`provide`/`get`、Instance 挂载、Scope finalizer 在 dispose 时必跑                                                                                                                       |
-| S2   | 按 Plugin `requirements` 就绪才 Loading→Active；依赖消失走 Unloading；**硬**：L-Unload、父子级联、committed view、inertia                                                                         |
-| S3   | `EngineContext.isolate` + realm-keyed Registry；`Instance.use({ context })`（**已落地**）                                                                                                         |
-| S4   | `EngineContext.intercept` + `ServiceConfig`（`yield*` 实例再 `.get`）；浅合并 plain fragments（**已落地**）                                                                                       |
-| S5   | Events 六模式 + `{payload,error}` EventMap + `Instance.use` 共享 hub（**已落地**）                                                                                                                |
-| S5.x | 原生 `App.launch` + example + 文档（**已落地**）；内置生命周期事件留给 S6                                                                                                                         |
-| S6   | Cordis 门面：主脊 **R0–R4 已落地**（`from(launch)`、provide≡`Plugin.service`、`plugin(Class\|Graph)`、Service↔activeScope、混用金路径）。polish：callable / `internal/get\|set` / spec 子集仍开放 |
-| S7   | **原生插件范式**：S6 之后，本库第一公民插件如何编写与运行（见下）                                                                                                                                 |
+| 切片 | 内容                                                                                                                                                                    |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1   | 根上下文、`provide`/`get`、Instance 挂载、Scope finalizer 在 dispose 时必跑                                                                                             |
+| S2   | 按 Plugin `requirements` 就绪才 Loading→Active；依赖消失走 Unloading；**硬**：L-Unload、父子级联、committed view、inertia                                               |
+| S3   | `EngineContext.isolate` + realm-keyed Registry；`Instance.use({ context })`（**已落地**）                                                                               |
+| S4   | `EngineContext.intercept` + `ServiceConfig`（`yield*` 实例再 `.get`）；浅合并 plain fragments（**已落地**）                                                             |
+| S5   | Events 六模式 + `{payload,error}` EventMap + `Instance.use` 共享 hub（**已落地**）                                                                                      |
+| S5.x | 原生 `App.launch` + example + 文档（**已落地**）；内置生命周期事件留给 S6                                                                                               |
+| S6   | Cordis 门面：主脊 **R0–R4 已落地**；**P1 callable 已落地**（`[Service.invoke]` → `ctx.logger(...)`）。polish 仍开放：`internal/get\|set` / spec 子集 / traceable shadow |
+| S7   | **原生插件范式**：S6 之后，本库第一公民插件如何编写与运行（见下）                                                                                                       |
 
 ### S7 — 原生插件编写与运行范式（规划）
 

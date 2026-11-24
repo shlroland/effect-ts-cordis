@@ -1,7 +1,7 @@
-import { Effect, Scope } from "effect"
+import { Effect, Predicate, Scope } from "effect"
 import type { Context } from "./core.ts"
 
-/** Cordis-aligned symbol keys (behavior for invoke/init/check comes in later slices). */
+/** Cordis-aligned symbol keys. */
 export const symbols = {
   init: Symbol.for("cordis.init"),
   check: Symbol.for("cordis.check"),
@@ -16,12 +16,40 @@ type ServiceConstructor = {
   readonly provide?: string
 }
 
+/** Cordis `joinPrototype`: fold `proto1` keys onto a chain ending at `proto2`. */
+export const joinPrototype = (proto1: object, proto2: object): object => {
+  if (proto1 === Object.prototype) {
+    return proto2
+  }
+  const result = Object.create(joinPrototype(Object.getPrototypeOf(proto1), proto2))
+  for (const key of Reflect.ownKeys(proto1)) {
+    Object.defineProperty(result, key, Object.getOwnPropertyDescriptor(proto1, key)!)
+  }
+  return result
+}
+
 /**
- * Cordis-shaped Service base (S6.6a).
- * `super(ctx, name?)` → `ctx.provide(name, this)`.
- * Plugin construction also hooks `provide` onto activeScope; this fiber.scope
- * finalizer covers standalone `new Service(ctx)` (idempotent if already unloaded).
- * Callable `[Service.invoke]` is S6.6b.
+ * Cordis-shaped callable shell (P1).
+ * Calling the function routes to `[Service.invoke]` on the prototype chain.
+ * Full isolate/traceable shadowing is deferred past P1.
+ */
+export const createCallable = (name: string, proto: object) => {
+  const self = function(this: unknown, ...args: Array<any>) {
+    const invoke = (self as any)[symbols.invoke]
+    if (!Predicate.isFunction(invoke)) {
+      throw new TypeError(`${name} is not a function`)
+    }
+    return invoke.apply(self, args)
+  }
+  Object.defineProperty(self, "name", { value: name, configurable: true })
+  return Object.setPrototypeOf(self, proto)
+}
+
+/**
+ * Cordis-shaped Service base.
+ * `super(ctx, name?)` → `ctx.provide(name, self)`.
+ * When the instance implements `[Service.invoke]`, constructor returns a callable
+ * so `ctx.logger(...)` works (P1). Traceable `this.ctx` shadowing is later polish.
  */
 export abstract class Service {
   static readonly init: typeof symbols.init = symbols.init
@@ -44,9 +72,26 @@ export abstract class Service {
       throw new Error("Service name required (pass name or set static provide)")
     }
 
+    if (Predicate.isFunction((this as any)[symbols.invoke])) {
+      const self: any = createCallable(
+        resolved,
+        joinPrototype(Object.getPrototypeOf(this), Function.prototype)
+      )
+      self.ctx = ctx
+      // Function#name is readonly — match Cordis defineProperty for callables.
+      Object.defineProperty(self, "name", { value: resolved, configurable: true })
+      const dispose = ctx.provide(resolved, self)
+      Effect.runSync(
+        Scope.addFinalizer(
+          ctx.fiber.scope,
+          Effect.sync(dispose)
+        )
+      )
+      return self
+    }
+
     this.ctx = ctx
     this.name = resolved
-
     const dispose = ctx.provide(resolved, this)
     Effect.runSync(
       Scope.addFinalizer(
@@ -56,8 +101,30 @@ export abstract class Service {
     )
   }
 
+  /** Cordis `Symbol.hasInstance` so callable shells still match the class. */
+  static [Symbol.hasInstance](instance: any): boolean {
+    if (instance == null) {
+      return false
+    }
+    let constructor: any = instance.constructor
+    while (constructor) {
+      constructor = constructor.prototype?.constructor
+      if (constructor === this) {
+        return true
+      }
+      constructor &&= Object.getPrototypeOf(constructor)
+    }
+    return false
+  }
+
   /** Derive a shallow extension; does not re-register with `provide`. */
   [symbols.extend](props: Record<string, any>): this {
-    return Object.assign(Object.create(this), props)
+    let self: any
+    if (Predicate.isFunction((this as any)[symbols.invoke])) {
+      self = createCallable(this.name, this)
+    } else {
+      self = Object.create(this)
+    }
+    return Object.assign(self, props)
   }
 }

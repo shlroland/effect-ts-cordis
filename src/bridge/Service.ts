@@ -1,4 +1,4 @@
 /**
- * Cordis facade Service base (S6.6a).
+ * Cordis facade Service base (provide + P1 callable invoke).
  */
-export { Service, symbols } from "./internal/service.ts"
+export { createCallable, joinPrototype, Service, symbols } from "./internal/service.ts"
