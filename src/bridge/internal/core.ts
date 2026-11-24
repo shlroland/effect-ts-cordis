@@ -22,6 +22,7 @@ const RESERVED = new Set([
   "engineContext",
   "provide",
   "runWithProvideScope",
+  "extend",
   "plugin",
   "on",
   "emit",
@@ -30,6 +31,11 @@ const RESERVED = new Set([
   "parallel",
   "waterfall"
 ])
+
+export interface ExtendMeta {
+  /** Cordis `extend({ fiber })` — child Instance for this derived Context. */
+  readonly fiber?: Instance.Instance
+}
 
 export interface Context {
   readonly fiber: Instance.Instance
@@ -48,9 +54,15 @@ export interface Context {
    */
   readonly runWithProvideScope: <A>(scope: Scope.Scope, fn: () => A) => A
   /**
+   * Cordis `extend({ fiber })` — same Registry/Events/engineContext, overridden `fiber`.
+   * `ctx.on` listeners attach to a Scope forked from the new fiber.
+   */
+  readonly extend: (meta?: ExtendMeta) => Context
+  /**
    * Mount a native {@link Plugin.PluginGraph} or a Cordis class plugin.
    * - `plugin(graph, name?)`
    * - `plugin(Class, config?, name?)` — Class may declare `static inject` / `provide`
+   * Class plugins receive `parent.extend({ fiber: nodeInstance })` (childCtx).
    */
   readonly plugin: {
     (
@@ -194,6 +206,17 @@ export const assemble = (options: AssembleOptions): Context => {
       } finally {
         provideScope = prev
       }
+    },
+    extend(meta: ExtendMeta = {}) {
+      const nextFiber = meta.fiber ?? fiber
+      const nextRuntimeScope = Effect.runSync(Scope.fork(nextFiber.scope))
+      return assemble({
+        fiber: nextFiber,
+        registry,
+        events,
+        engineContext,
+        runtimeScope: nextRuntimeScope
+      })
     },
     plugin(
       entry: Plugin.PluginGraph<any, any, any> | CordisPluginClass,

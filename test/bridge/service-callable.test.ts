@@ -6,20 +6,19 @@ import { Effect } from "effect"
 import * as Context from "../../src/bridge/Context.ts"
 import { Service, symbols } from "../../src/bridge/Service.ts"
 
-const invoke = symbols.invoke
-
 class Logger extends Service {
   static override readonly provide = "logger"
 
   readonly lines: Array<string> = [];
 
-  [invoke](msg: string) {
+  // Use Service.invoke (not a local alias) so TS keeps distinct symbol keys vs [extend].
+  [Service.invoke](msg: string) {
     this.lines.push(msg)
     return `log:${msg}`
   }
 
   info(msg: string) {
-    return this[invoke](`info ${msg}`)
+    return (this as any)[Service.invoke](`info ${msg}`)
   }
 }
 
@@ -40,7 +39,7 @@ describe("bridge Service callable (S6.P1)", () => {
       expect(typeof (ctx as any).logger).toBe("function")
       expect((ctx as any).logger).toBe(logger)
 
-      expect(logger("hello")).toBe("log:hello")
+      expect((logger as any)("hello")).toBe("log:hello")
       expect((ctx as any).logger("world")).toBe("log:world")
       expect(logger.lines).toEqual(["hello", "world"])
     })))
@@ -75,11 +74,11 @@ describe("bridge Service callable (S6.P1)", () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
       const logger = new Logger(ctx)
-      const child = logger[symbols.extend]!({ tag: "child" })
+      const child = (logger as any)[symbols.extend]({ tag: "child" })
 
       expect(typeof child).toBe("function")
       expect(child("z")).toBe("log:z")
-      expect((child as any).tag).toBe("child")
+      expect(child.tag).toBe("child")
       expect((ctx as any).logger).toBe(logger)
       expect((ctx as any).logger).not.toBe(child)
     })))

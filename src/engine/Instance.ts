@@ -1,3 +1,4 @@
+export { Current } from "./Instance/internal/current.ts"
 export {
   type CreateInstanceOptions,
   dispose,

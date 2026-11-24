@@ -47,8 +47,7 @@ describe("bridge Service", () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
       const counter = new Counter(ctx)
-      const extend = counter[symbols.extend]!
-      const child = extend.call(counter, { label: "a" })
+      const child = (counter as any)[symbols.extend]({ label: "a" })
 
       expect(child.n).toBe(0)
       expect((child as any).label).toBe("a")

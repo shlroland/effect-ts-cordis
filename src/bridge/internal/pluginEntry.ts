@@ -1,4 +1,5 @@
 import { Effect, Predicate, Scope } from "effect"
+import * as Instance from "../../engine/Instance.ts"
 import * as Plugin from "../../engine/Plugin.ts"
 import type { Context } from "./core.ts"
 import { symbols } from "./service.ts"
@@ -49,18 +50,21 @@ const displayName = (Ctor: CordisPluginClass): string | undefined => {
 /**
  * Wrap a Cordis class plugin as a single-node Plugin graph.
  * Construction runs under Instance supervision with `Scope.Scope` = activeScope;
+ * Cordis childCtx: `parent.extend({ fiber: Instance.Current })`;
  * `runWithProvideScope` makes `Service`/`provide` finalizers unload with the plugin.
  */
 export const classToGraph = (
   Ctor: CordisPluginClass,
-  ctx: Context,
+  parentCtx: Context,
   config?: unknown
 ): Plugin.PluginGraph<never, never, never> => {
   const requires = injectNames(Ctor).map((name) => Plugin.service(name))
 
   return Plugin.gen(requires, function*() {
     const scope = yield* Scope.Scope
-    const instance = ctx.runWithProvideScope(scope, () => new Ctor(ctx, config))
+    const fiber = yield* Instance.Current
+    const childCtx = parentCtx.extend({ fiber })
+    const instance = childCtx.runWithProvideScope(scope, () => new Ctor(childCtx, config))
     const init = instance?.[symbols.init]
     if (Predicate.isFunction(init)) {
       const result = init.call(instance)

@@ -116,15 +116,17 @@ export abstract class Service {
     }
     return false
   }
+} /** Assigned on prototype so subclasses can declare `[Service.invoke]` without TS symbol merge. */
 
-  /** Derive a shallow extension; does not re-register with `provide`. */
-  [symbols.extend](props: Record<string, any>): this {
-    let self: any
-    if (Predicate.isFunction((this as any)[symbols.invoke])) {
-      self = createCallable(this.name, this)
-    } else {
-      self = Object.create(this)
-    }
-    return Object.assign(self, props)
+;(Service.prototype as any)[symbols.extend] = function(
+  this: Service,
+  props: Record<string, any>
+): Service {
+  let self: any
+  if (Predicate.isFunction((this as any)[symbols.invoke])) {
+    self = createCallable(this.name, this)
+  } else {
+    self = Object.create(this)
   }
+  return Object.assign(self, props)
 }

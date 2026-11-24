@@ -5,6 +5,7 @@ import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import type { Registry, ServiceOwner } from "../../Registry/internal/core.ts"
 import * as ServiceConfig from "../../ServiceConfig.ts"
 import type { CommittedView } from "./committed.ts"
+import { Current } from "./current.ts"
 import type { Instance } from "./lifecycle.ts"
 
 /** Run a node's effect with Registry deps + Scope injected, then register its provides. */
@@ -26,6 +27,10 @@ export const load = Effect.fnUntraced(function*(
     Effect.provideService(ServiceConfig.ServiceConfig, ServiceConfig.make(ctx)),
     Effect.provideService(Events.Events, events)
   )
+  // Optional ambient: Cordis childCtx; native Plugin.effect/gen may ignore.
+  if (owner !== undefined) {
+    runnable = Effect.provideService(runnable, Current, owner)
+  }
   // Requirements come from Registry; residual ambient R is the host's job (same as Instance.use boundary).
   const value = yield* (runnable as Effect.Effect<unknown, unknown>)
   const serviceOwner: ServiceOwner | undefined = owner === undefined
