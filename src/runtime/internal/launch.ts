@@ -1,6 +1,6 @@
 import { Cause, type Duration, Effect, Schema } from "effect"
-import type * as EngineContext from "../../engine/EngineContext.ts"
-import type * as Events from "../../engine/Events.ts"
+import * as EngineContext from "../../engine/EngineContext.ts"
+import * as Events from "../../engine/Events.ts"
 import * as Instance from "../../engine/Instance.ts"
 import type * as Plugin from "../../engine/Plugin.ts"
 import * as Registry from "../../engine/Registry.ts"
@@ -57,28 +57,32 @@ const awaitChildrenActive = (root: Instance.Instance, within: Duration.Input) =>
   })
 
 /**
- * Result of {@link launch}: root Instance plus the Registry that backs it.
+ * Result of {@link launch}: one L1 runtime handle.
  *
  * `provide(Registry.layer)` is internal to launch, so the ambient Context after
  * launch does not carry that Registry — callers must use `registry` here.
+ * Pass this object to `Context.from` so the Cordis facade shares the same world.
  */
 export interface Launched {
   readonly root: Instance.Instance
   readonly registry: Registry.Registry
+  readonly events: Events.Events
+  readonly engineContext: EngineContext.EngineContext
 }
 
 /**
  * Mount a Plugin graph under a fresh {@link Registry.layer}, wait until every
- * child Instance is Active, then return `{ root, registry }`.
+ * child Instance is Active, then return a {@link Launched} runtime handle.
  *
  * Registers `Instance.dispose(root)` on the ambient {@link Scope}; wrap with
  * `Effect.scoped` (or an outer Scope) so teardown runs on close.
  *
- * Does not call `Effect.run*`. Does not emit built-in lifecycle events
- * (application EventMap / S6 Cordis facade later).
+ * Does not call `Effect.run*`. Cordis lifecycle emits are bridged via
+ * `Context.from(launched)`, not by launch itself.
  *
  * The mount root is a structural parent (Scope / dispose cascade) and is not
- * supervised — it may remain Pending while children are Active.
+ * supervised — it may remain Pending while children are Active until the
+ * facade activates it for Cordis duck-typing.
  */
 export const launch = (
   graph: Plugin.PluginGraph<any, any, any>,
@@ -87,14 +91,16 @@ export const launch = (
   Effect.gen(function*() {
     const within = options?.within ?? "5 seconds"
     const registry = yield* Registry.Registry
+    const engineContext = options?.context ?? EngineContext.make()
+    const events = options?.events ?? (yield* Events.make())
     const root = yield* Instance.use(graph, {
       name: options?.name ?? "app",
-      context: options?.context,
-      events: options?.events
+      context: engineContext,
+      events
     })
 
     yield* Effect.addFinalizer(() => Instance.dispose(root))
 
     yield* awaitChildrenActive(root, within)
-    return { root, registry } satisfies Launched
+    return { root, registry, events, engineContext } satisfies Launched
   }).pipe(Effect.provide(Registry.layer))

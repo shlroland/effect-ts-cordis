@@ -1,0 +1,42 @@
+/**
+ * S6.R0 — Context.from(launched) shares App.launch's L1 runtime.
+ */
+import { describe, expect, test } from "bun:test"
+import { Effect } from "effect"
+import * as Context from "../../src/bridge/Context.ts"
+import * as Plugin from "../../src/engine/Plugin.ts"
+import * as App from "../../src/runtime/App.ts"
+
+interface Db {
+  readonly query: (sql: string) => string
+}
+
+const Database = Plugin.service<Db>("database")
+
+const DatabaseLive = Plugin.effect(Database, function*() {
+  return { query: (sql: string) => `ok:${sql}` } satisfies Db
+})
+
+describe("Context.from (S6.R0)", () => {
+  test("shares registry, events, and root with App.launch", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const launched = yield* App.launch(DatabaseLive, { name: "app" })
+      const ctx = yield* Context.from(launched)
+
+      expect(ctx.registry).toBe(launched.registry)
+      expect(ctx.events).toBe(launched.events)
+      expect(ctx.engineContext).toBe(launched.engineContext)
+      expect(ctx.fiber).toBe(launched.root)
+      expect(yield* ctx.fiber.status).toBe("Active")
+      expect((yield* launched.registry.get(Database)).query("x")).toBe("ok:x")
+    })))
+  })
+
+  test("make bootstraps via launch + from (same shape)", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      expect(yield* ctx.fiber.status).toBe("Active")
+      expect(ctx.fiber.name).toBe("root")
+    })))
+  })
+})

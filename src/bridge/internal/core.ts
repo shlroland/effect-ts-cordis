@@ -1,10 +1,10 @@
 import { Context as EffectContext, Effect, Exit, Option, Scope } from "effect"
 import * as EngineContext from "../../engine/EngineContext.ts"
-import * as Events from "../../engine/Events.ts"
+import type * as Events from "../../engine/Events.ts"
 import * as Instance from "../../engine/Instance.ts"
-import type * as Plugin from "../../engine/Plugin.ts"
+import * as Plugin from "../../engine/Plugin.ts"
 import * as Registry from "../../engine/Registry.ts"
-import { ChildFailed } from "../../runtime/App.ts"
+import { ChildFailed, launch as appLaunch, type Launched } from "../../runtime/App.ts"
 import { attachCordisLifecycle } from "./lifecycleEvents.ts"
 import { cordisArgs, isCordisArgs, toEffect } from "./utils.ts"
 
@@ -65,20 +65,22 @@ export interface Context {
   readonly waterfall: (name: string, payload: any, inner: () => any) => any
 }
 
-export const make = Effect.gen(function*() {
-  const runtimeScope = yield* Scope.Scope
-  const registry = yield* Registry.make
-  const events = yield* Events.make()
-  const engineContext = EngineContext.make()
+export interface AssembleOptions {
+  readonly fiber: Instance.Instance
+  readonly registry: Registry.Registry
+  readonly events: Events.Events
+  readonly engineContext: EngineContext.EngineContext
+  /** Scope that owns `ctx.on` listener registrations. */
+  readonly runtimeScope: Scope.Scope
+}
 
+/**
+ * Build a Cordis-shaped Context over an existing L1 runtime (S6.R0).
+ * Does not create Registry / Events / root — use {@link from} or {@link make}.
+ */
+export const assemble = (options: AssembleOptions): Context => {
+  const { fiber, registry, events, engineContext, runtimeScope } = options
   const services = new Map<string, unknown>()
-
-  const fiber = yield* Instance.make({ name: "root" })
-  yield* Effect.forkChild(attachCordisLifecycle(fiber, events))
-  yield* fiber.transition("Loading")
-  yield* fiber.transition("Active")
-  yield* Effect.addFinalizer(() => Instance.dispose(fiber))
-
   const tags = new Map<string, EffectContext.Key<any, any>>()
 
   const self = {
@@ -108,7 +110,7 @@ export const make = Effect.gen(function*() {
         Effect.gen(function*() {
           const mount = yield* Instance.use(graph, {
             name,
-            parent: fiber, // ctx.fiber
+            parent: fiber,
             context: engineContext,
             events
           })
@@ -137,8 +139,6 @@ export const make = Effect.gen(function*() {
         throw new Error("cannot create effect on inactive context")
       }
 
-      // Hang listeners on the Context runtime Scope (not fiber.scope) so
-      // fiber dispose can still emit internal/* before the ctx Scope closes.
       const listenerScope = Effect.runSync(Scope.fork(runtimeScope))
       Effect.runSync(
         events.on(name as any, (payload, next) => {
@@ -203,4 +203,41 @@ export const make = Effect.gen(function*() {
       return services.get(prop)
     }
   }) as Context
+}
+
+/** Cordis duck-type: ensure the launch root is Active when exposing as `ctx.fiber`. */
+const ensureRootActive = (fiber: Instance.Instance) =>
+  Effect.gen(function*() {
+    const status = yield* fiber.status
+    if (status === "Pending") {
+      yield* fiber.transition("Loading")
+      yield* fiber.transition("Active")
+    }
+  })
+
+/**
+ * Attach a Cordis facade to an existing {@link Launched} runtime (S6.R0).
+ * Shares registry / events / engineContext / root with `App.launch`.
+ */
+export const from = (launched: Launched): Effect.Effect<Context, never, Scope.Scope> =>
+  Effect.gen(function*() {
+    const runtimeScope = yield* Scope.Scope
+    yield* ensureRootActive(launched.root).pipe(Effect.orDie)
+    yield* Effect.forkChild(attachCordisLifecycle(launched.root, launched.events))
+    return assemble({
+      fiber: launched.root,
+      registry: launched.registry,
+      events: launched.events,
+      engineContext: launched.engineContext,
+      runtimeScope
+    })
+  })
+
+/**
+ * Bootstrap an empty L1 runtime via {@link appLaunch}, then {@link from}.
+ * Prefer `App.launch(graph)` + `Context.from` when mounting a real plugin graph.
+ */
+export const make = Effect.gen(function*() {
+  const launched = yield* appLaunch(Plugin.mergeAll(), { name: "root" })
+  return yield* from(launched)
 })
