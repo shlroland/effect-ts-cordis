@@ -46,7 +46,9 @@ export const use = Effect.fnUntraced(function*(
       parent: root
     })
 
-    yield* Effect.forkChild(supervise(registry, child, node, ctx, events))
+    // Tie supervise to the Instance scope — not the caller fiber — so
+    // `Effect.runPromise(Instance.use)` (ctx.plugin) does not interrupt the loop.
+    yield* Effect.forkIn(supervise(registry, child, node, ctx, events), child.scope)
   }
 
   return root

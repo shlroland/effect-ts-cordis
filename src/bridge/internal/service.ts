@@ -18,7 +18,9 @@ type ServiceConstructor = {
 
 /**
  * Cordis-shaped Service base (S6.6a).
- * `super(ctx, name?)` → `ctx.provide(name, this)` and unregister with the owning fiber.
+ * `super(ctx, name?)` → `ctx.provide(name, this)`.
+ * Plugin construction also hooks `provide` onto activeScope; this fiber.scope
+ * finalizer covers standalone `new Service(ctx)` (idempotent if already unloaded).
  * Callable `[Service.invoke]` is S6.6b.
  */
 export abstract class Service {
@@ -49,9 +51,7 @@ export abstract class Service {
     Effect.runSync(
       Scope.addFinalizer(
         ctx.fiber.scope,
-        Effect.sync(() => {
-          dispose()
-        })
+        Effect.sync(dispose)
       )
     )
   }

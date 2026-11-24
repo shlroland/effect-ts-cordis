@@ -21,6 +21,7 @@ const RESERVED = new Set([
   "events",
   "engineContext",
   "provide",
+  "runWithProvideScope",
   "plugin",
   "on",
   "emit",
@@ -35,7 +36,17 @@ export interface Context {
   readonly registry: Registry.Registry
   readonly events: Events.Events
   readonly engineContext: EngineContext.EngineContext
+  /**
+   * Register a Cordis service on the bag + Registry.
+   * Under {@link Context.runWithProvideScope}, also attaches an async Scope finalizer
+   * so plugin unload clears bag + Registry. Returns a sync disposer for manual clear.
+   */
   readonly provide: (name: string, value: unknown) => () => void
+  /**
+   * Temporarily bind {@link Context.provide} finalizers to `scope` (L1 plugin activeScope).
+   * Used by class plugin construction so unload closes services with the plugin.
+   */
+  readonly runWithProvideScope: <A>(scope: Scope.Scope, fn: () => A) => A
   /**
    * Mount a native {@link Plugin.PluginGraph} or a Cordis class plugin.
    * - `plugin(graph, name?)`
@@ -101,6 +112,8 @@ export const assemble = (options: AssembleOptions): Context => {
   const { fiber, registry, events, engineContext, runtimeScope } = options
   const services = new Map<string, unknown>()
   const tags = new Map<string, Plugin.PluginService<any>>()
+  /** When set (class plugin load), `provide` finalizers attach here instead of `fiber.scope`. */
+  let provideScope: Scope.Scope | undefined
   // Assigned after Proxy creation; class plugins receive the Proxy as `ctx`.
   let ctx: Context
 
@@ -152,9 +165,34 @@ export const assemble = (options: AssembleOptions): Context => {
       const realm = EngineContext.realmFor(engineContext, name)
       Effect.runSync(registry.provide(tag, value, realm))
 
-      return () => {
+      let disposed = false
+      // Async-capable: Registry.unregister may await dependents (cannot runSync in Scope close).
+      const disposeEffect = Effect.suspend(() => {
+        if (disposed) {
+          return Effect.void
+        }
+        disposed = true
         services.delete(name)
-        Effect.runSync(registry.unregister(tag!, realm))
+        return registry.unregister(tag!, realm)
+      })
+
+      // Only hook plugin activeScope here. Root-scoped Service attaches to fiber.scope itself —
+      // bare provide must not finalizer-unregister on root dispose (dependents would deadlock).
+      if (provideScope !== undefined) {
+        Effect.runSync(Scope.addFinalizer(provideScope, disposeEffect))
+      }
+
+      return () => {
+        Effect.runSync(disposeEffect)
+      }
+    },
+    runWithProvideScope<A>(scope: Scope.Scope, fn: () => A): A {
+      const prev = provideScope
+      provideScope = scope
+      try {
+        return fn()
+      } finally {
+        provideScope = prev
       }
     },
     plugin(
