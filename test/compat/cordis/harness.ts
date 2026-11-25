@@ -6,7 +6,9 @@
  */
 import { Effect, Exit, Scope } from "effect"
 import * as Context from "../../../src/bridge/Context.ts"
+import type { FiberState } from "../../../src/bridge/FiberState.ts"
 import type { ExtendMeta } from "../../../src/bridge/internal/core/types.ts"
+import { asCordisFiber } from "../../../src/bridge/internal/fiberControl.ts"
 import { clearFiberClosing, markFiberClosing } from "../../../src/bridge/internal/fiberInject.ts"
 import type * as EngineContext from "../../../src/engine/EngineContext.ts"
 import * as Instance from "../../../src/engine/Instance.ts"
@@ -16,6 +18,11 @@ const rootScopes = new WeakMap<object, Scope.Closeable>()
 
 export type CompatFiber = Instance.Instance & {
   dispose: () => Promise<void>
+  readonly state: FiberState
+  readonly inertia: Promise<void> | undefined
+  await: () => Promise<CompatFiber>
+  update: (config?: unknown, noSave?: boolean) => void | PromiseLike<unknown>
+  restart: () => Promise<CompatFiber>
 }
 
 export type CompatContext = Context.Context & {
@@ -30,7 +37,7 @@ export type CompatContext = Context.Context & {
 const attachDispose = (fiber: Instance.Instance): CompatFiber => {
   const existing = (fiber as CompatFiber).dispose
   if (typeof existing === "function") {
-    return fiber as CompatFiber
+    return asCordisFiber(fiber) as CompatFiber
   }
   Object.defineProperty(fiber, "dispose", {
     configurable: true,
@@ -45,7 +52,7 @@ const attachDispose = (fiber: Instance.Instance): CompatFiber => {
       return Effect.runPromise(disposeEffect).finally(() => clearFiberClosing(fiber))
     }
   })
-  return fiber as CompatFiber
+  return asCordisFiber(fiber) as CompatFiber
 }
 
 /** Install Cordis `use` + re-wrap isolate/intercept/extend derivatives. */

@@ -1,12 +1,13 @@
-import { Brand, Ref } from "effect"
+import { Brand } from "effect"
 
-export type InstanceId = Brand.Brand<"InstanceId">
+export type InstanceId = number & Brand.Brand<"InstanceId">
 
 export const InstanceId = Brand.nominal<InstanceId>()
 
-const nextInstanceSeq = Ref.makeUnsafe(0)
+let nextInstanceSeq = 0
 
-export const makeInstanceId = () => {
-  const seq = Ref.getAndUpdate(nextInstanceSeq, (seq) => seq + 1)
-  return InstanceId(seq)
+/** Sync monotonic id — Cordis `fiber.uid` facade needs a plain number. */
+export const makeInstanceId = (): InstanceId => {
+  nextInstanceSeq += 1
+  return InstanceId(nextInstanceSeq)
 }

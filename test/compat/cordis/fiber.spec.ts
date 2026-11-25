@@ -1,8 +1,10 @@
 /**
  * Upstream: cordiverse/cordis@bea04de packages/core/tests/fiber.spec.ts
- * Compat C2b — imported for skip matrix; unlock when surface lands.
+ * Compat — H1 unlocks dispose status sequence; rest stays skipped.
  */
-import { describe, test } from "bun:test"
+import { describe, expect, mock, test } from "bun:test"
+import { FiberState } from "../../../src/bridge/FiberState.ts"
+import { type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 
 describe("Fiber", () => {
   test.skip("inertia lock 1 — needs FiberState surface + update/restart + fake-timer inertia harness", () => undefined)
@@ -13,40 +15,241 @@ describe("Fiber", () => {
 
   test.skip("component error — needs FiberState surface + update/restart + fake-timer inertia harness", () => undefined)
 
-  test.skip("failed fiber does not re-enter on dependency refresh — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+  test("failed fiber does not re-enter on dependency refresh", async () => {
+    const root = await createRoot()
+    try {
+      const apply = mock(() => {
+        throw new Error("boom")
+      })
+      const dispose = root.provide("foo", 1)
+      const fiber = await root.inject(["foo"], apply as any) as CompatFiber
+      await expect(fiber.await()).rejects.toThrow("boom")
+      expect(fiber.state).toBe(FiberState.FAILED)
 
-  test.skip("update recovers a failed fiber — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+      await Promise.resolve(dispose())
+      root.provide("foo", 2)
+      await new Promise((r) => setTimeout(r, 30))
+
+      expect(apply.mock.calls).toHaveLength(1)
+      expect(fiber.state).toBe(FiberState.FAILED)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("update recovers a failed fiber", async () => {
+    const root = await createRoot()
+    try {
+      const apply = mock(() => {
+        throw new Error("boom")
+      })
+      root.provide("foo", 1)
+      const fiber = await root.inject(["foo"], apply as any) as CompatFiber
+      await expect(fiber.await()).rejects.toThrow("boom")
+      expect(fiber.state).toBe(FiberState.FAILED)
+
+      apply.mockImplementationOnce((() => {}) as typeof apply)
+      await fiber.update(undefined)
+      expect(apply.mock.calls).toHaveLength(2)
+      expect(fiber.state).toBe(FiberState.ACTIVE)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test.skip("update waits for asynchronous recovery — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
     undefined)
 
-  test.skip("update surfaces a failed recovery to its caller — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+  test("update surfaces a failed recovery to its caller", async () => {
+    const root = await createRoot()
+    try {
+      const fiber = await root.use((_ctx: unknown, config: { message: string }) => {
+        throw new Error(config.message)
+      }, { message: "initial failure" }) as CompatFiber
+      await expect(fiber.await()).rejects.toThrow("initial failure")
 
-  test.skip("update surfaces a failed reload to its caller — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+      await expect(fiber.update({ message: "retry failure" })).rejects.toThrow("retry failure")
+      expect(fiber.state).toBe(FiberState.FAILED)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
-  test.skip("update does not leak a dropped failure — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+  test("update surfaces a failed reload to its caller", async () => {
+    const root = await createRoot()
+    try {
+      const apply = mock(() => undefined)
+      const fiber = await root.use(apply as any) as CompatFiber
+      await fiber.await()
+      apply.mockImplementationOnce(() => {
+        throw new Error("boom")
+      })
+      await expect(fiber.update({})).rejects.toThrow("boom")
+      expect(fiber.state).toBe(FiberState.FAILED)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("update does not leak a dropped failure", async () => {
+    const root = await createRoot()
+    try {
+      const apply = mock(() => undefined)
+      const fiber = await root.use(apply as any) as CompatFiber
+      await fiber.await()
+      apply.mockImplementationOnce(() => {
+        throw new Error("boom")
+      })
+      fiber.update({})
+      await new Promise((r) => setTimeout(r, 20))
+      expect(fiber.state).toBe(FiberState.FAILED)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test.skip("dispose error — needs FiberState surface + update/restart + fake-timer inertia harness", () => undefined)
 
-  test.skip("settles a pending fiber to DISPOSED on dispose — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+  test("settles a pending fiber to DISPOSED on dispose", async () => {
+    const root = await createRoot()
+    try {
+      const fiber = await root.inject(["never-provided"], (() => {}) as any) as CompatFiber
+      const target = Object.getPrototypeOf(fiber)
+      const transitions: Array<[FiberState, FiberState]> = []
+      const off = root.on("internal/status" as any, (current: CompatFiber, oldState: FiberState) => {
+        if (current === target) {
+          transitions.push([oldState, current.state])
+        }
+      })
 
-  test.skip("settles a failed fiber to DISPOSED on dispose — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+      try {
+        expect(fiber.state).toBe(FiberState.PENDING)
 
-  test.skip("keeps the active dispose sequence stable — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+        await fiber.dispose()
 
-  test.skip("update config on wrapped fiber — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+        expect((fiber as any).uid).toBe(null)
+        expect(fiber.inertia).toBeUndefined()
+        expect(fiber.state).toBe(FiberState.DISPOSED)
+        expect(transitions).toEqual([
+          [FiberState.PENDING, FiberState.DISPOSED]
+        ])
+      } finally {
+        off()
+      }
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
-  test.skip("restart wrapped fiber — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+  test("settles a failed fiber to DISPOSED on dispose", async () => {
+    const root = await createRoot()
+    try {
+      const fiber = await root.use(
+        (() => {
+          throw new Error("boom")
+        }) as any
+      ) as CompatFiber
+
+      await expect(fiber.await()).rejects.toThrow("boom")
+      expect(fiber.state).toBe(FiberState.FAILED)
+
+      const target = Object.getPrototypeOf(fiber)
+      const transitions: Array<[FiberState, FiberState]> = []
+      const off = root.on("internal/status" as any, (current: CompatFiber, oldState: FiberState) => {
+        if (current === target) {
+          transitions.push([oldState, current.state])
+        }
+      })
+
+      try {
+        await fiber.dispose()
+
+        expect((fiber as any).uid).toBe(null)
+        expect(fiber.inertia).toBeUndefined()
+        expect(fiber.state).toBe(FiberState.DISPOSED)
+        expect(transitions).toEqual([
+          [FiberState.FAILED, FiberState.DISPOSED]
+        ])
+      } finally {
+        off()
+      }
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("keeps the active dispose sequence stable", async () => {
+    const root = await createRoot()
+    try {
+      const fiber = await root.use((() => {}) as any) as CompatFiber
+      await fiber.await()
+
+      const target = Object.getPrototypeOf(fiber)
+      const transitions: Array<[FiberState, FiberState]> = []
+      const off = root.on("internal/status" as any, (current: CompatFiber, oldState: FiberState) => {
+        if (current === target) {
+          transitions.push([oldState, current.state])
+        }
+      })
+
+      try {
+        await fiber.dispose()
+
+        expect((fiber as any).uid).toBe(null)
+        expect(fiber.inertia).toBeUndefined()
+        expect(fiber.state).toBe(FiberState.DISPOSED)
+        expect(transitions).toEqual([
+          [FiberState.ACTIVE, FiberState.UNLOADING],
+          [FiberState.UNLOADING, FiberState.DISPOSED]
+        ])
+      } finally {
+        off()
+      }
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("update config on wrapped fiber", async () => {
+    const root = await createRoot()
+    try {
+      const callback = mock((_ctx: unknown, _config: unknown) => undefined)
+      const fiber = await root.use(callback as any, { msg: "hello" }) as CompatFiber
+      await fiber.await()
+      expect(callback.mock.calls).toHaveLength(1)
+      expect(callback.mock.calls[0]![1]).toEqual({ msg: "hello" })
+
+      await fiber.update({ msg: "world" })
+      await fiber.await()
+      expect(callback.mock.calls).toHaveLength(2)
+      expect(callback.mock.calls[1]![1]).toEqual({ msg: "world" })
+
+      await fiber.update({ msg: "!!!" })
+      await fiber.await()
+      expect(callback.mock.calls).toHaveLength(3)
+      expect(callback.mock.calls[2]![1]).toEqual({ msg: "!!!" })
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("restart wrapped fiber", async () => {
+    const root = await createRoot()
+    try {
+      const callback = mock(() => undefined)
+      const fiber = await root.use(callback as any) as CompatFiber
+
+      await fiber.await()
+      await fiber.restart()
+
+      expect(callback.mock.calls).toHaveLength(2)
+      expect(fiber.state).toBe(FiberState.ACTIVE)
+      expect(Object.hasOwn(fiber, "state")).toBe(false)
+      expect(Object.hasOwn(fiber, "inertia")).toBe(false)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test.skip("update config while injected service reloads — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
     undefined)

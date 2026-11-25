@@ -38,7 +38,7 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 | ------------------------- | ---- | ---- | ----------------------------------------------------------------------------------------------------------- |
 | `associate.spec.ts`       | 5    | 1    | session associate + mixin + accessor green; inspect skipped                                                 |
 | `decorator.spec.ts`       | 0    | 1    | `@Inject` method decorator                                                                                  |
-| `fiber.spec.ts`           | 0    | 24   | `FiberState` surface + `update`/`restart` + fake-timer inertia                                              |
+| `fiber.spec.ts`           | 10   | 14   | H1 dispose + update/restart + sticky-fail hold; inertia locks / config validation / leak still open         |
 | `logger.spec.ts`          | 0    | 11   | Cordis `logger` / exporter                                                                                  |
 | `reflect.spec.ts`         | 4    | 2    | `Context.is` + access gates; logger mixin / mid-notify dispose skipped                                      |
 | `replace.spec.ts`         | 0    | 16   | `registry.replace` / fiber replace                                                                          |
@@ -47,12 +47,12 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 | `update.spec.ts`          | 0    | 8    | `fiber.update` / config coalescing                                                                          |
 | `utils.spec.ts`           | 6    | 0    | `DisposableList`                                                                                            |
 
-**Totals (C0–C2b):** **79 pass · 83 skip · 0 fail** (`bun test test/compat/cordis`).
+**Totals (C0–C2b):** **89 pass · 73 skip · 0 fail** (`bun test test/compat/cordis`).
 
 ### Suggested unlock order
 
 1. ~~reflect / associate / shadow / service-dispose core / utils / once / Context.is~~
 2. **service-dispose** remainder (concurrent bar unload / cleanup logger / inject reload after in-place replace)
 3. ~~**associate** mixin dotted paths + accessor~~
-4. **fiber** / **update** / **replace** (hot-reload cluster)
+4. **fiber** H1 remainder (`update`/`restart`/inertia) → **update** → **replace**
 5. **logger** / **decorator** / dispose mid-abort semantics

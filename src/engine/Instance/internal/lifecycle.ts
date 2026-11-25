@@ -74,7 +74,23 @@ const disposeAnnounce = new WeakMap<Instance, Effect.Effect<void>>()
  */
 const disposingInstances = new WeakSet<Instance>()
 
+/**
+ * Cordis sticky-failure hold: supervise must not auto-retry on Registry refresh
+ * until the facade clears the hold (`fiber.update` / `restart`).
+ */
+const holdRetryInstances = new WeakSet<Instance>()
+
 export const isDisposing = (instance: Instance): boolean => disposingInstances.has(instance)
+
+export const setHoldRetry = (instance: Instance, hold: boolean): void => {
+  if (hold) {
+    holdRetryInstances.add(instance)
+  } else {
+    holdRetryInstances.delete(instance)
+  }
+}
+
+export const isHoldRetry = (instance: Instance): boolean => holdRetryInstances.has(instance)
 
 export const make = Effect.fnUntraced(function*(
   options: CreateInstanceOptions
@@ -167,11 +183,18 @@ export const dispose = Effect.fnUntraced(function*(instance: Instance): Effect.f
     if (Option.isSome(registry)) {
       yield* registry.value.awaitOwnerDependents(instance.id)
     }
+    // Cordis Active dispose: ACTIVE → UNLOADING → DISPOSED on internal/status.
+    const statusNow = yield* instance.status
+    if (statusNow === "Active") {
+      yield* instance.transition("Unloading").pipe(Effect.ignore)
+    }
     const announce = disposeAnnounce.get(instance)
     if (announce !== undefined) {
       yield* announce
-      // Let lifecycle Stream subscribers observe Disposed before Scope teardown
-      // shuts down the PubSub (finalizer runs announce again as a no-op).
+      // Let lifecycle Stream subscribers (forkIn Instance.scope) observe Unloading
+      // / Disposed and emit Cordis `internal/status` before Scope.close interrupts
+      // them and shuts down the PubSub (finalizer runs announce again as a no-op).
+      yield* Effect.yieldNow
       yield* Effect.yieldNow
     }
     yield* Scope.close(instance.scope, Exit.void)

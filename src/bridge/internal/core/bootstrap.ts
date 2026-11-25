@@ -26,7 +26,9 @@ export const from = (launched: Launched): Effect.Effect<Context, never, Scope.Sc
     const runtimeScope = yield* Scope.Scope
     yield* ensureRootActive(launched.root).pipe(Effect.orDie)
     markRootFiber(launched.root)
-    yield* Effect.forkChild(attachCordisLifecycle(launched.root, launched.events))
+    yield* attachCordisLifecycle(launched.root, launched.events).pipe(
+      Effect.forkIn(launched.root.scope)
+    )
     return assemble({
       fiber: launched.root,
       registry: launched.registry,

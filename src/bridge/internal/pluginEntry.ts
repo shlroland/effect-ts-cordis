@@ -2,6 +2,8 @@ import { Effect, Predicate, Scope } from "effect"
 import * as Instance from "../../engine/Instance.ts"
 import * as Plugin from "../../engine/Plugin.ts"
 import type { Context } from "./core/types.ts"
+import { setStickyError } from "./fiberMeta.ts"
+import { getCordisMount, registerCordisMount, toCatchError } from "./fiberMount.ts"
 import { symbols } from "./service.ts"
 import { type CordisEffectResult, isThenable } from "./utils.ts"
 
@@ -134,15 +136,56 @@ export const classToGraph = (
       writable: true,
       value: childCtx
     })
-    const instance = childCtx.runWithProvideScope(scope, () => new Ctor(childCtx, config))
+    const existing = getCordisMount(fiber)
+    if (existing === undefined) {
+      registerCordisMount(fiber, {
+        config,
+        scope,
+        ctx: childCtx,
+        run: (ctx, cfg) => {
+          const instance = new Ctor(ctx, cfg)
+          const init = instance?.[symbols.init]
+          if (Predicate.isFunction(init)) {
+            return init.call(instance)
+          }
+          return undefined
+        }
+      })
+    } else {
+      existing.scope = scope
+      existing.ctx = childCtx
+    }
+    const liveConfig = getCordisMount(fiber)!.config
+    const instance = yield* Effect.try({
+      try: () => childCtx.runWithProvideScope(scope, () => new Ctor(childCtx, liveConfig)),
+      catch: (error) => {
+        const err = toCatchError(error)
+        setStickyError(fiber, err)
+        return err
+      }
+    })
     const init = instance?.[symbols.init]
     if (Predicate.isFunction(init)) {
       // Cordis `[Service.init]`: disposer / Promise / sync·async generator yields.
       // Await thenables so load stays in Loading until init settles (inject gate).
-      const result = init.call(instance)
+      const result = yield* Effect.try({
+        try: () => init.call(instance),
+        catch: (error) => {
+          const err = toCatchError(error)
+          setStickyError(fiber, err)
+          return err
+        }
+      })
       if (result != null) {
         if (isThenable(result)) {
-          const resolved = yield* Effect.promise(() => Promise.resolve(result))
+          const resolved = yield* Effect.tryPromise({
+            try: () => Promise.resolve(result),
+            catch: (error) => {
+              const err = toCatchError(error)
+              setStickyError(fiber, err)
+              return err
+            }
+          })
           if (resolved != null) {
             yield* collectReturnEffect(childCtx, scope, resolved)
           }
@@ -179,9 +222,36 @@ export const applyToGraph = (
       writable: true,
       value: childCtx
     })
-    const result = childCtx.runWithProvideScope(scope, () => run(childCtx, config))
+    const existing = getCordisMount(fiber)
+    if (existing === undefined) {
+      registerCordisMount(fiber, {
+        config,
+        scope,
+        ctx: childCtx,
+        run: (ctx, cfg) => run(ctx, cfg)
+      })
+    } else {
+      existing.scope = scope
+      existing.ctx = childCtx
+    }
+    const liveConfig = getCordisMount(fiber)!.config
+    const result = yield* Effect.try({
+      try: () => childCtx.runWithProvideScope(scope, () => run(childCtx, liveConfig)),
+      catch: (error) => {
+        const err = toCatchError(error)
+        setStickyError(fiber, err)
+        return err
+      }
+    })
     if (isThenable(result)) {
-      const resolved = yield* Effect.promise(() => Promise.resolve(result))
+      const resolved = yield* Effect.tryPromise({
+        try: () => Promise.resolve(result),
+        catch: (error) => {
+          const err = toCatchError(error)
+          setStickyError(fiber, err)
+          return err
+        }
+      })
       yield* collectReturnEffect(childCtx, scope, resolved)
     } else {
       yield* collectReturnEffect(childCtx, scope, result)

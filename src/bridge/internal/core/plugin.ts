@@ -4,7 +4,6 @@ import type * as Events from "../../../engine/Events.ts"
 import * as Instance from "../../../engine/Instance.ts"
 import type * as Plugin from "../../../engine/Plugin.ts"
 import * as Registry from "../../../engine/Registry.ts"
-import { ChildFailed } from "../../../runtime/App.ts"
 import { setFiberInject } from "../fiberInject.ts"
 import { attachCordisLifecycle } from "../lifecycleEvents.ts"
 import {
@@ -27,19 +26,15 @@ export type PluginApiOptions = {
 }
 
 /**
- * Cordis `fiber.await`: settle when Active/Failed, or Pending with a waitReason
- * (inject deps missing). Do not hang forever on unmet inject.
+ * Cordis `ctx.use` returns the fiber even when apply Failed — callers use
+ * `fiber.await()` / sticky error. Settle when Active/Failed/Disposed, or
+ * Pending with a waitReason (inject deps missing).
  */
-const waitSettled = (node: Instance.Instance): Effect.Effect<void, ChildFailed> =>
+const waitSettled = (node: Instance.Instance): Effect.Effect<void> =>
   Effect.gen(function*() {
     for (;;) {
       const status = yield* node.status
       if (status === "Active" || status === "Failed" || status === "Disposed") {
-        if (status === "Failed") {
-          return yield* Effect.fail(
-            new ChildFailed({ name: node.name, status })
-          )
-        }
         return
       }
       if (status === "Pending") {
@@ -51,7 +46,6 @@ const waitSettled = (node: Instance.Instance): Effect.Effect<void, ChildFailed> 
       yield* Effect.sleep("5 millis")
     }
   })
-
 /** Cordis `ctx.plugin` — native graph or Cordis component → Instance.use. */
 export const createPluginApi = (options: PluginApiOptions): Context["plugin"] => {
   const { fiber, registry, events, engineContext, getCtx } = options
@@ -69,11 +63,13 @@ export const createPluginApi = (options: PluginApiOptions): Context["plugin"] =>
           context: engineContext,
           events
         })
-        yield* Effect.forkChild(attachCordisLifecycle(mount, events))
+        // forkIn(Instance.scope): outlives mountGraph's runPromise fiber; drained
+        // through dispose's announce → yieldNow before Scope.close.
+        yield* attachCordisLifecycle(mount, events).pipe(Effect.forkIn(mount.scope))
         const children = yield* mount.children
         for (const child of children) {
           setFiberInject(child, inject, fiber)
-          yield* Effect.forkChild(attachCordisLifecycle(child, events))
+          yield* attachCordisLifecycle(child, events).pipe(Effect.forkIn(child.scope))
           yield* waitSettled(child)
         }
         return mount

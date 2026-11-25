@@ -6,7 +6,7 @@ import type { PluginService } from "../../Plugin/internal/service.ts"
 import * as Registry from "../../Registry/internal/core.ts"
 import type { RealmLabel, Registry as RegistryService } from "../../Registry/internal/core.ts"
 import { type CommittedView, isStale, missingKeys, snapshot } from "./committed.ts"
-import { dispose, type Instance } from "./lifecycle.ts"
+import { dispose, type Instance, isHoldRetry } from "./lifecycle.ts"
 import { load, unload } from "./load.ts"
 
 type Requirements = PluginNode<any, any, any>["requirements"]
@@ -155,6 +155,14 @@ export const supervise = (
       if (Exit.isFailure(exit)) {
         yield* Scope.close(lifetime, exit)
         yield* child.transition("Failed")
+        // Cordis sticky failure: park until facade clears holdRetry (update/restart).
+        // Native graphs never set the hold, so Registry refresh still re-enters.
+        if (isHoldRetry(child)) {
+          while (isHoldRetry(child)) {
+            yield* Effect.sleep("5 millis")
+          }
+          return
+        }
         yield* registry.changes.pipe(
           Stream.drop(1),
           Stream.take(1),

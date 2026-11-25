@@ -7,6 +7,8 @@ export {
   type InstanceLifecycleEvent,
   InstanceStatus,
   isDisposing,
-  make
+  isHoldRetry,
+  make,
+  setHoldRetry
 } from "./Instance/internal/lifecycle.ts"
 export { use, type UseOptions } from "./Instance/internal/use.ts"
