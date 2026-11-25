@@ -7,9 +7,12 @@ import * as Registry from "../../engine/Registry.ts"
 import { ChildFailed, launch as appLaunch, type Launched } from "../../runtime/App.ts"
 import { attachCordisLifecycle } from "./lifecycleEvents.ts"
 import {
-  classToGraph,
+  componentToGraph,
+  type CordisComponent,
   type CordisPluginClass,
-  isCordisPluginClass,
+  type CordisPluginFunction,
+  type CordisPluginObject,
+  isCordisComponent,
   isPluginGraph,
   resolvePluginMountName
 } from "./pluginEntry.ts"
@@ -79,10 +82,12 @@ export interface Context {
     label?: string
   ) => () => void | PromiseLike<void>
   /**
-   * Mount a native {@link Plugin.PluginGraph} or a Cordis class plugin.
+   * Mount a native {@link Plugin.PluginGraph} or a Cordis component.
    * - `plugin(graph, name?)`
-   * - `plugin(Class, config?, name?)` — Class may declare `static inject` / `provide`
-   * Class plugins receive `parent.extend({ fiber: nodeInstance })` (childCtx).
+   * - `plugin(Class, config?, name?)` — `static inject` / `provide`
+   * - `plugin(fn, config?, name?)` — `(ctx, config) => disposer?`
+   * - `plugin({ apply }, config?, name?)` — object form
+   * Components receive `parent.extend({ fiber: nodeInstance })` (childCtx).
    */
   readonly plugin: {
     (
@@ -91,6 +96,16 @@ export interface Context {
     ): Promise<Instance.Instance>
     (
       plugin: CordisPluginClass,
+      config?: unknown,
+      name?: string
+    ): Promise<Instance.Instance>
+    (
+      plugin: CordisPluginFunction,
+      config?: unknown,
+      name?: string
+    ): Promise<Instance.Instance>
+    (
+      plugin: CordisPluginObject,
       config?: unknown,
       name?: string
     ): Promise<Instance.Instance>
@@ -286,7 +301,7 @@ export const assemble = (options: AssembleOptions): Context => {
       return () => Effect.runPromise(disposeEffect)
     },
     plugin(
-      entry: Plugin.PluginGraph<any, any, any> | CordisPluginClass,
+      entry: Plugin.PluginGraph<any, any, any> | CordisComponent,
       second?: unknown,
       third?: string
     ) {
@@ -294,12 +309,14 @@ export const assemble = (options: AssembleOptions): Context => {
         const name = typeof second === "string" ? second : undefined
         return mountGraph(entry, name)
       }
-      if (!isCordisPluginClass(entry)) {
-        return Promise.reject(new Error("ctx.plugin expects a PluginGraph or class"))
+      if (!isCordisComponent(entry)) {
+        return Promise.reject(
+          new Error("ctx.plugin expects a PluginGraph, class, function, or { apply }")
+        )
       }
       const config = second
       const name = resolvePluginMountName(entry, third)
-      return mountGraph(classToGraph(entry, ctx, config), name)
+      return mountGraph(componentToGraph(entry, ctx, config), name)
     },
     on(name, listener, _options?) {
       const status = Effect.runSync(fiber.status)
