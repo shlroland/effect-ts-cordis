@@ -15,21 +15,23 @@ export type Tracker = {
  * (isolate / intercept / effects), not the definition-site bag.
  */
 export const getTraceable = <T>(ctx: Context, value: T): T => {
-  if (!Predicate.isObject(value) || value === null) {
+  // Callable Services are functions — Predicate.isObject(fn) is false.
+  if (value == null || (typeof value !== "object" && typeof value !== "function")) {
     return value
   }
-  if (Object.hasOwn(value, symbols.shadow)) {
+  if (Object.hasOwn(value as object, symbols.shadow)) {
     return Object.getPrototypeOf(value) as T
   }
   const tracker = (value as any)[symbols.tracker] as Tracker | undefined
   if (tracker === undefined) {
     return value
   }
-  return createTraceable(ctx, value, tracker) as T
+  // Always proxy (Cordis): use-site `ctx` + `symbols.original` unwrap.
+  return createTraceable(ctx, value as object, tracker) as T
 }
 
-const createTraceable = (ctx: Context, value: object, tracker: Tracker): object =>
-  new Proxy(value, {
+const createTraceable = (ctx: Context, value: object, tracker: Tracker): object => {
+  const proxy: object = new Proxy(value, {
     get(target, prop, receiver) {
       if (prop === symbols.original) {
         return target
@@ -62,8 +64,13 @@ const createTraceable = (ctx: Context, value: object, tracker: Tracker): object 
         return (...args: Array<any>) => Reflect.apply(inner, receiver, args)
       }
       return inner
+    },
+    apply(target, _thisArg, args) {
+      return Reflect.apply(target as (...args: Array<any>) => unknown, proxy, args)
     }
   })
+  return proxy
+}
 
 const getPropertyDescriptor = (
   target: object,

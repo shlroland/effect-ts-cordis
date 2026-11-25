@@ -1,8 +1,13 @@
 /**
- * Cordis-shaped test harness over the S6 bridge (compat C0).
+ * Cordis-shaped test harness over the S6 bridge (compat C0/C1).
+ *
+ * Context is already a Proxy whose `set` rejects reserved keys — so we wrap
+ * another Proxy for `use` / re-wrapping `isolate`·`intercept`·`extend`.
  */
 import { Effect, Exit, Scope } from "effect"
 import * as Context from "../../../src/bridge/Context.ts"
+import type { ExtendMeta } from "../../../src/bridge/internal/core/types.ts"
+import type * as EngineContext from "../../../src/engine/EngineContext.ts"
 import * as Instance from "../../../src/engine/Instance.ts"
 
 const rootScopes = new WeakMap<object, Scope.Closeable>()
@@ -14,6 +19,9 @@ export type CompatFiber = Instance.Instance & {
 export type CompatContext = Context.Context & {
   use: (...args: Parameters<Context.Context["plugin"]>) => Promise<CompatFiber>
   fiber: CompatFiber
+  isolate: (name: string, label?: symbol) => CompatContext
+  intercept: (name: string, config: EngineContext.InterceptFragment) => CompatContext
+  extend: (meta?: ExtendMeta) => CompatContext
 }
 
 const attachDispose = (fiber: Instance.Instance): CompatFiber => {
@@ -28,17 +36,51 @@ const attachDispose = (fiber: Instance.Instance): CompatFiber => {
   return fiber as CompatFiber
 }
 
-const installUse = (root: Context.Context): CompatContext => {
-  attachDispose(root.fiber)
-  const compat = root as CompatContext
-  compat.use = (...args: Parameters<Context.Context["plugin"]>) =>
-    root.plugin(...args).then(async (mount) => {
+/** Install Cordis `use` + re-wrap isolate/intercept/extend derivatives. */
+export const asCompat = (ctx: Context.Context): CompatContext => {
+  attachDispose(ctx.fiber)
+
+  const use = (...args: Parameters<Context.Context["plugin"]>) =>
+    ctx.plugin(...args).then(async (mount) => {
       const children = await Effect.runPromise(mount.children)
       // Cordis `use` returns the plugin fiber (effects live on the child node).
       const fiber = children.length > 0 ? children[0]! : mount
       return attachDispose(fiber)
     })
-  return compat
+
+  const isolate = (name: string, label?: symbol) => asCompat(ctx.isolate(name, label))
+  const intercept = (name: string, config: EngineContext.InterceptFragment) => asCompat(ctx.intercept(name, config))
+  const extend = (meta?: ExtendMeta) => asCompat(ctx.extend(meta))
+
+  return new Proxy(ctx, {
+    get(target, prop, _receiver) {
+      if (prop === "use") {
+        return use
+      }
+      if (prop === "isolate") {
+        return isolate
+      }
+      if (prop === "intercept") {
+        return intercept
+      }
+      if (prop === "extend") {
+        return extend
+      }
+      // Inner Context Proxy already binds methods; do not `.bind` again —
+      // that would unwrap getTraceable callable Proxies and break use-site ctx.
+      return Reflect.get(target, prop, target)
+    },
+    set(target, prop, value) {
+      return Reflect.set(target, prop, value, target)
+    },
+    has(target, prop) {
+      return prop === "use"
+        || prop === "isolate"
+        || prop === "intercept"
+        || prop === "extend"
+        || Reflect.has(target, prop)
+    }
+  }) as CompatContext
 }
 
 /** Build a live Cordis-shaped root; pair with {@link destroyRoot} or {@link withRoot}. */
@@ -47,7 +89,7 @@ export const createRoot = async (): Promise<CompatContext> => {
   const root = await Effect.runPromise(
     Context.make.pipe(Effect.provideService(Scope.Scope, scope))
   )
-  const compat = installUse(root)
+  const compat = asCompat(root)
   rootScopes.set(compat, scope)
   rootScopes.set(root, scope)
   return compat

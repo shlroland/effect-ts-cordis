@@ -37,7 +37,7 @@ describe("bridge Service callable (S6.P1)", () => {
 
       expect(typeof logger).toBe("function")
       expect(typeof (ctx as any).logger).toBe("function")
-      expect((ctx as any).logger).toBe(logger)
+      expect((ctx as any).logger[symbols.original]).toBe(logger)
 
       expect((logger as any)("hello")).toBe("log:hello")
       expect((ctx as any).logger("world")).toBe("log:world")
@@ -79,7 +79,7 @@ describe("bridge Service callable (S6.P1)", () => {
       expect(typeof child).toBe("function")
       expect(child("z")).toBe("log:z")
       expect(child.tag).toBe("child")
-      expect((ctx as any).logger).toBe(logger)
+      expect((ctx as any).logger[symbols.original]).toBe(logger)
       expect((ctx as any).logger).not.toBe(child)
     })))
   })

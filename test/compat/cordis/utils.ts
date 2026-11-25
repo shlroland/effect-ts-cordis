@@ -1,10 +1,12 @@
 /**
- * Upstream: cordiverse/cordis packages/core/tests/utils.ts (timers subset for C0).
+ * Upstream: cordiverse/cordis packages/core/tests/utils.ts (C0/C1 subset).
  */
 import type { CompatContext } from "./harness.ts"
 import { withRoot } from "./harness.ts"
 
 export const sleep = (ms = 0) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+export const event = "custom-event"
 
 /**
  * Cordis `withTimers` — C0 uses real time (no fake timers).

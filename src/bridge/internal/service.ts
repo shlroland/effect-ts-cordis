@@ -45,11 +45,18 @@ export const joinPrototype = (proto1: object, proto2: object): object => {
  */
 export const createCallable = (name: string, proto: object) => {
   const self = function(this: unknown, ...args: Array<any>) {
-    const invoke = (self as any)[symbols.invoke]
+    // Prefer getTraceable proxy (`symbols.tracker`) so `this.ctx` is use-site;
+    // callable Proxies are typeof "function", not "object".
+    const receiver = this != null
+        && (typeof this === "object" || typeof this === "function")
+        && (this as any)[symbols.tracker] !== undefined
+      ? this
+      : self
+    const invoke = (receiver as any)[symbols.invoke] ?? (self as any)[symbols.invoke]
     if (!Predicate.isFunction(invoke)) {
       throw new TypeError(`${name} is not a function`)
     }
-    return invoke.apply(self, args)
+    return invoke.apply(receiver, args)
   }
   Object.defineProperty(self, "name", { value: name, configurable: true })
   return Object.setPrototypeOf(self, proto)

@@ -1,0 +1,93 @@
+/**
+ * Upstream: cordiverse/cordis@bea04de packages/core/tests/events.spec.ts (subset)
+ * Compat C1 — on/emit/bail/serial/waterfall; skip once/dispatch/filter/logger.
+ */
+import { describe, expect, mock, test } from "bun:test"
+import { createRoot, destroyRoot } from "./harness.ts"
+import { event } from "./utils.ts"
+
+describe("Events", () => {
+  test("ctx.on()", async () => {
+    const root = await createRoot()
+    try {
+      const callback = mock(() => undefined)
+      const dispose = root.on(event, callback)
+      root.emit(event)
+      expect(callback.mock.calls).toHaveLength(1)
+      root.emit(event)
+      expect(callback.mock.calls).toHaveLength(2)
+      dispose()
+      root.emit(event)
+      expect(callback.mock.calls).toHaveLength(2)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("supports symbol event names across dispatch modes", async () => {
+    const root = await createRoot()
+    try {
+      const name = Symbol("event")
+      const callback = mock((value: number) => value)
+      const dispose = root.on(name as any, callback)
+
+      root.emit(name as any, 1)
+      expect(root.bail(name as any, 2)).toBe(2)
+      expect(await root.serial(name as any, 3)).toBe(3)
+      await root.parallel(name as any, 4)
+      expect(callback.mock.calls.map((call) => call[0])).toEqual([1, 2, 3, 4])
+
+      dispose()
+      root.emit(name as any, 5)
+      expect(callback.mock.calls).toHaveLength(4)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("ctx.bail()", async () => {
+    const root = await createRoot()
+    try {
+      root.on(event, () => undefined)
+      root.on(event, (value: number) => value + 1)
+      root.on(event, () => 100)
+      expect(root.bail(event, 1)).toBe(2)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("ctx.waterfall()", async () => {
+    const root = await createRoot()
+    try {
+      root.on("test/waterfall" as any, (value: number, next: () => number) => next() + 1)
+      root.on("test/waterfall" as any, (value: number, next: () => number) => value * 2 + next())
+      const result = root.waterfall("test/waterfall" as any, 10, () => 1)
+      // Outer: next()+1 where next is second listener: 10*2+1 = 21, then +1 → 22
+      expect(result).toBe(22)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("waterfall veto when next is not called", async () => {
+    const root = await createRoot()
+    try {
+      root.on("test/waterfall" as any, () => 99)
+      const result = root.waterfall("test/waterfall" as any, 10, () => 1)
+      expect(result).toBe(99)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test.skip("deprecated dispatch — Cordis events.dispatch", () => undefined)
+
+  test.skip("ctx.once() — not on facade yet", () => undefined)
+
+  test.skip("prototype property names / _hooks buckets — Cordis internals", () => undefined)
+
+  test.skip("filter / Session — Cordis Context.filter", () => undefined)
+
+  test.skip("logger warn paths — no Cordis logger", () => undefined)
+})

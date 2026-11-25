@@ -20,6 +20,7 @@ export const RESERVED = new Set([
   "mixin",
   "effect",
   "plugin",
+  "use",
   "on",
   "emit",
   "serial",
@@ -118,6 +119,8 @@ export interface Context {
       name?: string
     ): Promise<Instance.Instance>
   }
+  /** Cordis `ctx.use` — alias of {@link Context.plugin}. */
+  readonly use: Context["plugin"]
   /**
    * Cordis-shaped listener registration.
    * Second arg `next` is only supplied under {@link Context.waterfall}; omit it to veto.

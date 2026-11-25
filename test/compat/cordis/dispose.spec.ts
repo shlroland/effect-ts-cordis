@@ -3,7 +3,7 @@
  * Compat C0 — Effects dispose / getEffects / async yield.
  */
 import { describe, expect, mock, test } from "bun:test"
-import { type CompatContext, createRoot, destroyRoot } from "./harness.ts"
+import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 import { sleep, withTimers } from "./utils.ts"
 
 describe("Effects", () => {
@@ -18,9 +18,9 @@ describe("Effects", () => {
         { label: "test", children: [] }
       ])
       expect(dispose.mock.calls).toHaveLength(0)
-      await fiber.dispose()
+      await (fiber as CompatFiber).dispose()
       expect(dispose.mock.calls).toHaveLength(1)
-      await fiber.dispose()
+      await (fiber as CompatFiber).dispose()
       expect(dispose.mock.calls).toHaveLength(1)
     } finally {
       await destroyRoot(root)

@@ -130,7 +130,11 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
     ): Effect.Effect<void, never, Scope.Scope> =>
       Effect.gen(function*() {
         const scope = yield* Scope.Scope
-        const id = Symbol(`events:${name}`)
+        const id = Symbol(
+          typeof name === "string" || typeof name === "number"
+            ? `events:${name}`
+            : "events"
+        )
         const run = handler as Handler
         yield* Ref.update(listeners, (map) => {
           const prev = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])

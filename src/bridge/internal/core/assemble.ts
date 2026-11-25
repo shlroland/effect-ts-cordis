@@ -88,6 +88,7 @@ export const assemble = (options: AssembleOptions): Context => {
     mixin,
     effect,
     plugin,
+    use: plugin,
     ...eventsApi
   } satisfies Context
 
