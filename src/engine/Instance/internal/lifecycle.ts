@@ -1,4 +1,5 @@
 import { Effect, Exit, Option, Predicate, PubSub, Ref, Schema, Scope, Stream } from "effect"
+import * as Registry from "../../Registry/internal/core.ts"
 import * as InstanceId from "./id.ts"
 
 export const InstanceStatus = Schema.Literals([
@@ -65,6 +66,15 @@ export interface Instance {
 
 /** Internal: mark Disposed + publish before Scope close. */
 const disposeAnnounce = new WeakMap<Instance, Effect.Effect<void>>()
+
+/**
+ * Instances currently inside {@link dispose} (incl. child cascade).
+ * Bridge inject may still resolve services while status is already `Disposed`
+ * but Scope finalizers / effect cleanup are running (Cordis Unloading window).
+ */
+const disposingInstances = new WeakSet<Instance>()
+
+export const isDisposing = (instance: Instance): boolean => disposingInstances.has(instance)
 
 export const make = Effect.fnUntraced(function*(
   options: CreateInstanceOptions
@@ -144,16 +154,28 @@ export const dispose = Effect.fnUntraced(function*(instance: Instance): Effect.f
   if (current === "Disposed") {
     return
   }
-  const children = yield* instance.children
-  for (const child of children) {
-    yield* dispose(child)
+  disposingInstances.add(instance)
+  try {
+    const children = yield* instance.children
+    for (const child of children) {
+      yield* dispose(child)
+    }
+    // Cordis `_unload`: await owned dependents while still Active so consumers
+    // can read services during their effect drain (strict get checks owner status).
+    // Optional — bridge/engine tests may dispose without Registry in ambient R.
+    const registry = yield* Effect.serviceOption(Registry.Registry)
+    if (Option.isSome(registry)) {
+      yield* registry.value.awaitOwnerDependents(instance.id)
+    }
+    const announce = disposeAnnounce.get(instance)
+    if (announce !== undefined) {
+      yield* announce
+      // Let lifecycle Stream subscribers observe Disposed before Scope teardown
+      // shuts down the PubSub (finalizer runs announce again as a no-op).
+      yield* Effect.yieldNow
+    }
+    yield* Scope.close(instance.scope, Exit.void)
+  } finally {
+    disposingInstances.delete(instance)
   }
-  const announce = disposeAnnounce.get(instance)
-  if (announce !== undefined) {
-    yield* announce
-    // Let lifecycle Stream subscribers observe Disposed before Scope teardown
-    // shuts down the PubSub (finalizer runs announce again as a no-op).
-    yield* Effect.yieldNow
-  }
-  yield* Scope.close(instance.scope, Exit.void)
 })

@@ -19,6 +19,37 @@ export const isCordisArgs = (value: unknown): value is CordisArgs =>
 export const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   Predicate.isObject(value) && Predicate.isNotNullish(value) && "then" in value
 
+/** Cordis `withProps` — overlay `props` on `target` for mixin accessor `this`. */
+export const withProps = (target: object, props?: object): object => {
+  if (props === undefined) {
+    return target
+  }
+  return new Proxy(target, {
+    get(t, prop, receiver) {
+      if (typeof prop === "string" && prop in props && prop !== "constructor") {
+        return Reflect.get(props, prop, receiver)
+      }
+      return Reflect.get(t, prop, receiver)
+    },
+    set(t, prop, value, receiver) {
+      if (typeof prop === "string" && prop in props && prop !== "constructor") {
+        return Reflect.set(props, prop, value, receiver)
+      }
+      return Reflect.set(t, prop, value, receiver)
+    }
+  })
+}
+
+/** Cordis `withProp` — single-property overlay (e.g. `symbols.receiver`). */
+export const withProp = (target: object, prop: string | symbol, value: unknown): object =>
+  withProps(
+    target,
+    Object.defineProperty(Object.create(null), prop, {
+      value,
+      writable: false
+    })
+  )
+
 /** Lift a Cordis listener return value (sync or Promise) into an Effect. */
 export const toEffect = (result: unknown): Effect.Effect<unknown> => {
   if (isThenable(result)) {

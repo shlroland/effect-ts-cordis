@@ -1,11 +1,12 @@
-import { Effect, Exit, HashMap } from "effect"
+import { Effect, Exit, HashMap, Option } from "effect"
 import * as EngineContext from "../../../engine/EngineContext.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
 import { locateFiberCtx } from "../contextShadow.ts"
 import { admitsInject, getFiberInjectMeta, isFiberAncestor, isFiberClosing, providerRecord } from "../fiberInject.ts"
+import { symbols } from "../service.ts"
 import { getTraceable } from "../traceable.ts"
-import { cordisArgs } from "../utils.ts"
+import { cordisArgs, withProps } from "../utils.ts"
 import type { Context, MixinEntry } from "./types.ts"
 import { RESERVED } from "./types.ts"
 
@@ -122,13 +123,23 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
     const record = providerRecord(realm, prop)
     const ownLineage = record !== undefined && isFiberAncestor(fiber, record.fiber)
 
-    if (!isRoot && admitsInject(fiber, prop)) {
-      const status = Effect.runSync(fiber.status)
-      if (status === "Failed") {
-        throw new Error(`cannot get required service "${prop}" in inactive context`)
-      }
-      if (status === "Disposed" && !isFiberClosing(fiber)) {
-        throw new Error(`cannot get required service "${prop}" in inactive context`)
+    const status = !isRoot && admitsInject(fiber, prop)
+      ? Effect.runSync(fiber.status)
+      : undefined
+
+    if (status === "Failed") {
+      throw new Error(`cannot get required service "${prop}" in inactive context`)
+    }
+    if (status === "Disposed" && !isFiberClosing(fiber)) {
+      throw new Error(`cannot get required service "${prop}" in inactive context`)
+    }
+
+    if (status === "Unloading") {
+      const tag = Plugin.service(prop)
+      const realm = EngineContext.realmFor(accessCtx.engineContext, prop)
+      const draining = Effect.runSync(registry.drainingValueOf(tag, realm))
+      if (Option.isSome(draining)) {
+        return getTraceable(accessCtx, draining.value)
       }
     }
 
@@ -145,10 +156,31 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
     return undefined
   }
 
-  const resolveMixin = (prop: string, accessCtx: Context): unknown => {
+  const resolveMixinReceiver = (proxyReceiver: unknown): unknown => {
+    if (
+      proxyReceiver != null
+      && typeof proxyReceiver === "object"
+      && Object.hasOwn(proxyReceiver as object, symbols.receiver)
+    ) {
+      return Reflect.get(proxyReceiver as object, symbols.receiver, proxyReceiver)
+    }
+    return proxyReceiver
+  }
+
+  const mixinAccessorTarget = (service: object, proxyReceiver: unknown): object => {
+    const outer = resolveMixinReceiver(proxyReceiver)
+    return outer != null && typeof outer === "object"
+      ? withProps(outer as object, service)
+      : service
+  }
+
+  const resolveMixin = (prop: string, accessCtx: Context, proxyReceiver?: unknown): unknown => {
     const entry = mixinProps.get(prop)
     if (entry === undefined) {
       return undefined
+    }
+    if (!mayAccess(entry.injectGate, accessCtx)) {
+      throw new Error(`cannot get property "${prop}" without inject`)
     }
     const service = typeof entry.source === "string"
       ? resolveService(entry.source, accessCtx)
@@ -156,8 +188,9 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
     if (service == null) {
       return service
     }
-    const value = Reflect.get(service as object, entry.serviceKey, service as object)
-    return typeof value === "function" ? value.bind(service) : value
+    const mixin = mixinAccessorTarget(service as object, proxyReceiver)
+    const value = Reflect.get(service as object, entry.serviceKey, mixin)
+    return typeof value === "function" ? value.bind(mixin) : value
   }
 
   return new Proxy(self, {
@@ -186,7 +219,7 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
           cordisArgs(accessCtx, prop, error),
           () =>
             mixinProps.has(prop)
-              ? resolveMixin(prop, accessCtx)
+              ? resolveMixin(prop, accessCtx, receiver)
               : resolveService(prop, accessCtx)
         )
       } catch (e) {
@@ -210,13 +243,17 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
             "internal/set",
             cordisArgs(accessCtx, prop, value, error),
             () => {
+              if (!mayAccess(entry.injectGate, accessCtx)) {
+                throw new Error(`cannot set property "${prop}" without provide`)
+              }
               const service = typeof entry.source === "string"
                 ? resolveService(entry.source, accessCtx)
                 : entry.source
               if (service == null) {
                 return false
               }
-              return Reflect.set(service as object, entry.serviceKey, value, service as object)
+              const mixin = mixinAccessorTarget(service as object, receiver)
+              return Reflect.set(service as object, entry.serviceKey, value, mixin)
             }
           ) as boolean
         }

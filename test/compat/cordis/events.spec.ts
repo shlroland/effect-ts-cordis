@@ -83,7 +83,36 @@ describe("Events", () => {
 
   test.skip("deprecated dispatch — Cordis events.dispatch", () => undefined)
 
-  test.skip("ctx.once() — not on facade yet", () => undefined)
+  test("ctx.once()", async () => {
+    const root = await createRoot()
+    try {
+      const callback = mock(() => undefined)
+      const dispose = root.once(event, callback)
+      root.emit(event)
+      expect(callback.mock.calls).toHaveLength(1)
+      root.emit(event)
+      expect(callback.mock.calls).toHaveLength(1)
+      dispose()
+      root.emit(event)
+      expect(callback.mock.calls).toHaveLength(1)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("supports symbol event names with ctx.once()", async () => {
+    const root = await createRoot()
+    try {
+      const name = Symbol("once")
+      const callback = mock(() => undefined)
+      root.once(name as any, callback)
+      root.emit(name as any)
+      root.emit(name as any)
+      expect(callback.mock.calls).toHaveLength(1)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test.skip("prototype property names / _hooks buckets — Cordis internals", () => undefined)
 

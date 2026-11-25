@@ -1,9 +1,8 @@
-import { Effect, Exit, Predicate } from "effect"
-import * as EngineContext from "../../engine/EngineContext.ts"
-import * as Plugin from "../../engine/Plugin.ts"
+import { Predicate } from "effect"
 import { createShadowContext, shadowOf, unwrapShadow } from "./contextShadow.ts"
 import type { Context } from "./core/types.ts"
 import { symbols } from "./service.ts"
+import { withProp } from "./utils.ts"
 
 /** Cordis `symbols.tracker` shape (Service / reflect mixins). */
 export type Tracker = {
@@ -34,14 +33,9 @@ export const getTraceable = <T>(ctx: Context, value: T): T => {
 }
 
 /**
- * Cordis `reflect.props[name]` — slot exists after `provide` (value may be undefined).
+ * Cordis `reflect.props[name]` — Registry slot or mixin projection.
  */
-const isProvidedName = (ctx: Context, name: string): boolean => {
-  const tag = Plugin.service(name)
-  const realm = EngineContext.realmFor(ctx.engineContext, name)
-  const exit = Effect.runSync(Effect.exit(ctx.registry.get(tag, realm)))
-  return Exit.isSuccess(exit)
-}
+const isProvidedName = (ctx: Context, name: string): boolean => ctx.hasProvided(name)
 
 /**
  * Cordis `createShadow`: rebind `tracker.property` (`ctx`) on the service receiver
@@ -120,7 +114,11 @@ const createTraceable = (ctx: Context, value: object, tracker: Tracker): object 
 
       // Cordis associate: `foo.bar` → `ctx['foo.bar']` (same def site as dotted access).
       if (tracker.associate !== undefined && isProvidedName(useSite, `${tracker.associate}.${prop}`)) {
-        return Reflect.get(ctx, `${tracker.associate}.${prop}`, ctx)
+        return Reflect.get(
+          ctx,
+          `${tracker.associate}.${prop}`,
+          withProp(ctx as object, symbols.receiver, receiver)
+        )
       }
 
       let shadow: object | undefined
@@ -157,7 +155,12 @@ const createTraceable = (ctx: Context, value: object, tracker: Tracker): object 
         return Reflect.set(target, prop, next, receiver)
       }
       if (tracker.associate !== undefined && isProvidedName(useSite, `${tracker.associate}.${prop}`)) {
-        return Reflect.set(ctx, `${tracker.associate}.${prop}`, next, ctx)
+        return Reflect.set(
+          ctx,
+          `${tracker.associate}.${prop}`,
+          next,
+          withProp(ctx as object, symbols.receiver, receiver)
+        )
       }
       const shadow = createShadow(useSite, target, tracker.property, receiver)
       return Reflect.set(target, prop, next, shadow)

@@ -26,7 +26,12 @@ export const createMixinApi = (options: MixinApiOptions): Context["mixin"] => {
         if (mixinProps.has(ctxKey) || RESERVED.has(ctxKey)) {
           throw new Error(`property "${ctxKey}" is already declared`)
         }
-        mixinProps.set(ctxKey, { source, serviceKey })
+        const injectGate = typeof source === "string"
+          ? source
+          : ctxKey.includes(".")
+          ? ctxKey.slice(ctxKey.lastIndexOf(".") + 1)
+          : ctxKey
+        mixinProps.set(ctxKey, { source, serviceKey, injectGate })
         yield () => {
           mixinProps.delete(ctxKey)
         }

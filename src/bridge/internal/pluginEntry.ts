@@ -137,9 +137,18 @@ export const classToGraph = (
     const instance = childCtx.runWithProvideScope(scope, () => new Ctor(childCtx, config))
     const init = instance?.[symbols.init]
     if (Predicate.isFunction(init)) {
+      // Cordis `[Service.init]`: disposer / Promise / sync·async generator yields.
+      // Await thenables so load stays in Loading until init settles (inject gate).
       const result = init.call(instance)
-      if (isThenable(result)) {
-        yield* Effect.promise(() => Promise.resolve(result))
+      if (result != null) {
+        if (isThenable(result)) {
+          const resolved = yield* Effect.promise(() => Promise.resolve(result))
+          if (resolved != null) {
+            yield* collectReturnEffect(childCtx, scope, resolved)
+          }
+        } else {
+          yield* collectReturnEffect(childCtx, scope, result)
+        }
       }
     }
   }) as Plugin.PluginGraph<never, never, never>

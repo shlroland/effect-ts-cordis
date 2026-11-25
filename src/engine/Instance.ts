@@ -6,6 +6,7 @@ export {
   type Instance,
   type InstanceLifecycleEvent,
   InstanceStatus,
+  isDisposing,
   make
 } from "./Instance/internal/lifecycle.ts"
 export { use, type UseOptions } from "./Instance/internal/use.ts"

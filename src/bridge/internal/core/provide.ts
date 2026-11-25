@@ -78,6 +78,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
       services.set(name, value)
       Effect.runSync(
         registry.provide(tag, value, realm, {
+          id: fiber.id,
           name: fiber.name,
           status: fiber.status
         })
@@ -99,6 +100,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
       const exit = Effect.runSync(
         Effect.exit(
           registry.provide(tag, value, realm, {
+            id: fiber.id,
             name: fiber.name,
             status: fiber.status
           })
@@ -112,6 +114,10 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
         }
         throw err
       }
+      const generation = Exit.match(exit, {
+        onFailure: () => 1,
+        onSuccess: (value) => value
+      })
       recordProvider(
         realm,
         name,
@@ -120,7 +126,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
       )
 
       let disposed = false
-      // Async-capable: Registry.unregister may await dependents (cannot runSync in Scope close).
+      // Async-capable: withdraw may await dependents (cannot runSync in Scope close).
       const disposeEffect = Effect.suspend(() => {
         if (disposed) {
           return Effect.void
@@ -128,7 +134,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
         disposed = true
         services.delete(name)
         clearProvider(realm, name)
-        return registry.unregister(tag, realm)
+        return registry.withdrawAtGeneration(tag, realm, generation)
       })
 
       // Only hook plugin activeScope here. Root-scoped Service attaches to fiber.scope itself —

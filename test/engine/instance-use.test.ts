@@ -315,16 +315,9 @@ describe("Instance.use (committed view / inertia)", () => {
       yield* awaitStatus(bot, "Pending")
       yield* registry.provide(Database, dbV2)
 
-      const ping = yield* Effect.gen(function*() {
-        while (true) {
-          const botExit = yield* Effect.exit(registry.get(BotTag))
-          if (Exit.isSuccess(botExit) && botExit.value.ping() === "v2:ping") {
-            return botExit.value.ping()
-          }
-          yield* Effect.sleep("5 millis")
-        }
-      }).pipe(Effect.timeout("500 millis"))
-
+      // BotTag is provided at end of load while status is still Loading; wait for Active.
+      yield* awaitActive(bot)
+      const ping = (yield* registry.get(BotTag)).ping()
       expect(ping).toBe("v2:ping")
       expect(yield* bot.status).toBe("Active")
     })))

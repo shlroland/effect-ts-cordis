@@ -2,7 +2,7 @@
  * Cordis `fiber.inject` admission — bridge-only metadata on Instance.
  * Root fibers are unchecked; plugin fibers admit names in `inject` (walk parents).
  */
-import type * as Instance from "../../engine/Instance.ts"
+import * as Instance from "../../engine/Instance.ts"
 import type { CordisInject } from "./pluginEntry.ts"
 
 export type FiberInjectMeta = {
@@ -31,7 +31,8 @@ export const clearFiberClosing = (fiber: Instance.Instance): void => {
   closingFibers.delete(fiber)
 }
 
-export const isFiberClosing = (fiber: Instance.Instance): boolean => closingFibers.has(fiber)
+export const isFiberClosing = (fiber: Instance.Instance): boolean =>
+  closingFibers.has(fiber) || Instance.isDisposing(fiber)
 
 /** Which Instance `provide`d a Registry slot (for own-provision access without inject). */
 const providerBySlot = new Map<string, {

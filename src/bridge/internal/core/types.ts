@@ -35,6 +35,8 @@ export const RESERVED = new Set([
 export type MixinEntry = {
   readonly source: string | object
   readonly serviceKey: string
+  /** Cordis mixin inject gate — `bar` for `session.bar` / `ctx.mixin('bar', …)`. */
+  readonly injectGate: string
 }
 
 export interface ExtendMeta {
@@ -70,6 +72,8 @@ export interface Context {
    * Used by class plugin construction so unload closes services with the plugin.
    */
   readonly runWithProvideScope: <A>(scope: Scope.Scope, fn: () => A) => A
+  /** Active {@link runWithProvideScope} target, if any (plugin `activeScope`). */
+  readonly getProvideScope: () => Scope.Scope | undefined
   /**
    * Cordis `extend({ fiber })` — same Registry/Events, optional fiber / engineContext.
    * `ctx.on` listeners attach to a Scope forked from the new fiber.
@@ -148,12 +152,23 @@ export interface Context {
    */
   readonly get: (name: string) => unknown
   /**
+   * Cordis `reflect.props[name]` presence — Registry slot **or** mixin projection
+   * (used by associate tracker for `session.answer` → `ctx['session.answer']`).
+   */
+  readonly hasProvided: (name: string) => boolean
+  /**
    * Cordis-shaped listener registration.
    * Second arg `next` is only supplied under {@link Context.waterfall}; omit it to veto.
    * `options` / `prepend` are accepted for duck-typing; prepend is not wired yet.
    * Returns a disposer that unregisters the listener (child Scope close).
    */
   readonly on: (
+    name: string,
+    listener: (...args: Array<any>) => any,
+    options?: boolean | { readonly prepend?: boolean }
+  ) => () => void
+  /** Cordis `ctx.once` — `on` then auto-dispose after the first invocation. */
+  readonly once: (
     name: string,
     listener: (...args: Array<any>) => any,
     options?: boolean | { readonly prepend?: boolean }

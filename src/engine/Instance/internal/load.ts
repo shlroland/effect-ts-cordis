@@ -35,7 +35,7 @@ export const load = Effect.fnUntraced(function*(
   const value = yield* (runnable as Effect.Effect<unknown, unknown>)
   const serviceOwner: ServiceOwner | undefined = owner === undefined
     ? undefined
-    : { name: owner.name, status: owner.status }
+    : { id: owner.id, name: owner.name, status: owner.status }
   for (const tag of node.provides) {
     const realm = EngineContext.realmFor(ctx, tag.pluginKey)
     yield* registry.provide(tag, value, realm, serviceOwner)

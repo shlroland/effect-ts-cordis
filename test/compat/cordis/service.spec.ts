@@ -1,10 +1,11 @@
 /**
  * Upstream: cordiverse/cordis@bea04de packages/core/tests/service.spec.ts
- * Compat C1 — mostly inject/init/set; skip until accessor surface lands.
+ * Compat C1 — provide + traceable Counter; accessor variants still skipped.
  */
 import { describe, expect, test } from "bun:test"
 import { Service } from "../../../src/bridge/Service.ts"
-import { type CompatContext, createRoot, destroyRoot } from "./harness.ts"
+import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
+import { Counter } from "./utils.ts"
 
 describe("Service", () => {
   test("basic Service provide on construct", async () => {
@@ -23,9 +24,87 @@ describe("Service", () => {
     }
   })
 
-  test.skip("traceable effect (with inject) — needs warn + set surface", () => undefined)
+  test("traceable effect (with inject)", async () => {
+    class Foo extends Service {
+      static inject = ["counter"]
 
-  test.skip("traceable effect (without inject) — needs warn + set surface", () => undefined)
+      constructor(ctx: CompatContext) {
+        super(ctx, "foo")
+      }
+
+      get value() {
+        return (this.ctx as any).counter.value
+      }
+
+      increase() {
+        return (this.ctx as any).counter.increase()
+      }
+    }
+
+    const root = await createRoot()
+    try {
+      root.provide("counter")
+      root.set("counter", new Counter(root))
+
+      await root.use(Foo)
+      ;(root as any).foo.increase()
+      expect((root as any).foo.value).toBe(1)
+
+      const fiber = await root.inject(
+        ["foo"],
+        ((ctx: CompatContext) => {
+          ;(root as any).foo.increase()
+          expect((ctx as any).foo.value).toBe(2)
+        }) as any
+      ) as CompatFiber
+
+      await fiber.dispose()
+      ;(root as any).foo.increase()
+      expect((root as any).foo.value).toBe(3)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("traceable effect (without inject)", async () => {
+    class Foo extends Service {
+      constructor(ctx: CompatContext) {
+        super(ctx, "foo")
+      }
+
+      get value() {
+        return (this.ctx as any).counter.value
+      }
+
+      increase() {
+        return (this.ctx as any).counter.increase()
+      }
+    }
+
+    const root = await createRoot()
+    try {
+      root.provide("counter")
+      root.set("counter", new Counter(root))
+
+      await root.use(Foo)
+      ;(root as any).foo.increase()
+      expect((root as any).foo.value).toBe(1)
+
+      const fiber = await root.inject(
+        ["foo"],
+        ((_ctx: CompatContext) => {
+          ;(root as any).foo.increase()
+          expect((root as any).foo.value).toBe(2)
+        }) as any
+      ) as CompatFiber
+
+      await fiber.dispose()
+      ;(root as any).foo.increase()
+      expect((root as any).foo.value).toBe(3)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test.skip("provide / set / accessor variants — needs full accessor", () => undefined)
 })

@@ -81,6 +81,15 @@ export const assemble = (options: AssembleOptions): Context => {
     return Exit.isSuccess(exit) ? getTraceable(ctx, exit.value) : undefined
   }
 
+  const hasProvided = (name: string): boolean => {
+    if (services.has(name) || mixinProps.has(name)) {
+      return true
+    }
+    const tag = Plugin.service(name)
+    const realm = EngineContext.realmFor(engineContext, name)
+    return Exit.isSuccess(Effect.runSync(Effect.exit(registry.get(tag, realm))))
+  }
+
   const self = {
     fiber,
     registry,
@@ -89,6 +98,8 @@ export const assemble = (options: AssembleOptions): Context => {
     provide: provideApi.provide,
     set: provideApi.set,
     runWithProvideScope: provideApi.runWithProvideScope,
+    getProvideScope: provideApi.getProvideScope,
+    hasProvided,
     // `this` may be a shadow Context (Object.create(useSite)); do not close over assemble `ctx`.
     extend(this: Context, meta: ExtendMeta = {}) {
       const nextFiber = meta.fiber as Instance.Instance | undefined

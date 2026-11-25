@@ -17,12 +17,12 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 
 ## C1 — events / component / invoke / service
 
-| File                | Pass | Skip | Notes                                                     |
-| ------------------- | ---- | ---- | --------------------------------------------------------- |
-| `events.spec.ts`    | 5    | 5    | on/emit/bail/serial/waterfall/symbol; once/filter skipped |
-| `component.spec.ts` | 6    | 5    | apply fn/object/plugin/nested; inspect/registry skipped   |
-| `invoke.spec.ts`    | 2    | 0    | callable + use-site intercept + callable shadow           |
-| `service.spec.ts`   | 1    | 3    | basic provide; warn/set/accessor skipped                  |
+| File                | Pass | Skip | Notes                                                              |
+| ------------------- | ---- | ---- | ------------------------------------------------------------------ |
+| `events.spec.ts`    | 7    | 4    | on/once/emit/bail/serial/waterfall/symbol; dispatch/filter/logger  |
+| `component.spec.ts` | 7    | 4    | apply + plain-class `Service.init`; inspect/registry/hooks skipped |
+| `invoke.spec.ts`    | 2    | 0    | Callable + use-site intercept + callable shadow                    |
+| `service.spec.ts`   | 3    | 1    | provide + traceable Counter; accessor variants skipped             |
 
 ## C2a — inject facade (+ C2a.1 init gate / inject-config)
 
@@ -32,39 +32,27 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 | `isolate.spec.ts`   | 7    | 0    | inject admission, realm wait, own vs injected view               |
 | `intercept.spec.ts` | 7    | 0    | resolveIntercept + fiber.inject config + mergeIntercept          |
 
-### Bridge tweaks
+## C2b — remaining upstream specs
 
-- `ctx.use` / `ctx.inject` / `ctx.get`
-- Mount settles on Active **or** Pending+waitReason
-- Fiber inject meta + Proxy admission; isolate cuts inject walk
-- Registry `strict` get + `notify()` on Active (Service.init gate)
-- `Service.resolveIntercept` / `mergeIntercept` + def-site `runWithDefSite`
-- `provide` disposer is thenable (L-Unload may await dependents)
+| File                      | Pass | Skip | Blocker                                                                                                     |
+| ------------------------- | ---- | ---- | ----------------------------------------------------------------------------------------------------------- |
+| `associate.spec.ts`       | 5    | 1    | session associate + mixin + accessor green; inspect skipped                                                 |
+| `decorator.spec.ts`       | 0    | 1    | `@Inject` method decorator                                                                                  |
+| `fiber.spec.ts`           | 0    | 24   | `FiberState` surface + `update`/`restart` + fake-timer inertia                                              |
+| `logger.spec.ts`          | 0    | 11   | Cordis `logger` / exporter                                                                                  |
+| `reflect.spec.ts`         | 4    | 2    | `Context.is` + access gates; logger mixin / mid-notify dispose skipped                                      |
+| `replace.spec.ts`         | 0    | 16   | `registry.replace` / fiber replace                                                                          |
+| `service-dispose.spec.ts` | 11   | 4    | + in-place same-owner provide-replace (partial); logger / concurrent bar / inject reload after replace skip |
+| `shadow.spec.ts`          | 8    | 1    | use/def shadow pairing green; same-name isolate symbol map skipped                                          |
+| `update.spec.ts`          | 0    | 8    | `fiber.update` / config coalescing                                                                          |
+| `utils.spec.ts`           | 6    | 0    | `DisposableList`                                                                                            |
 
-## C2b — remaining upstream specs (skip matrix)
-
-Imported for the full Cordis core matrix. Bodies not ported yet; unlock when the named surface lands.
-
-| File                      | Pass | Skip | Blocker                                                                               |
-| ------------------------- | ---- | ---- | ------------------------------------------------------------------------------------- |
-| `associate.spec.ts`       | 3    | 3    | nested projection + fiber-governed access green; mixin/accessor/inspect skipped       |
-| `decorator.spec.ts`       | 0    | 1    | `@Inject` method decorator                                                            |
-| `fiber.spec.ts`           | 0    | 24   | `FiberState` surface + `update`/`restart` + fake-timer inertia                        |
-| `logger.spec.ts`          | 0    | 11   | Cordis `logger` / exporter                                                            |
-| `reflect.spec.ts`         | 3    | 3    | access / inactive leak green; `Context.is` / logger mixin / `internal/status` skipped |
-| `replace.spec.ts`         | 0    | 16   | `registry.replace` / fiber replace                                                    |
-| `service-dispose.spec.ts` | 0    | 11   | L-Unload edge cases + concurrent cleanup parity                                       |
-| `shadow.spec.ts`          | 8    | 1    | use/def shadow pairing green; same-name isolate symbol map skipped                    |
-| `update.spec.ts`          | 0    | 8    | `fiber.update` / config coalescing                                                    |
-| `utils.spec.ts`           | 0    | 6    | `DisposableList`                                                                      |
-
-**Totals (C0–C2b):** **54 pass · 103 skip · 0 fail** (`bun test test/compat/cordis`).
+**Totals (C0–C2b):** **79 pass · 83 skip · 0 fail** (`bun test test/compat/cordis`).
 
 ### Suggested unlock order
 
-1. ~~**reflect** access gates + inactive ctx~~ (partial — 3/6)
-2. ~~**associate** nested projection + tracker~~ (partial — 3/6)
-3. ~~**shadow**~~ (8/9; invoke callable shadow also green)
-4. **service-dispose** L-Unload edges
-5. **fiber** / **update** / **replace** (hot-reload cluster)
-6. **logger** / **decorator** / **utils** (optional / niche)
+1. ~~reflect / associate / shadow / service-dispose core / utils / once / Context.is~~
+2. **service-dispose** remainder (concurrent bar unload / cleanup logger / inject reload after in-place replace)
+3. ~~**associate** mixin dotted paths + accessor~~
+4. **fiber** / **update** / **replace** (hot-reload cluster)
+5. **logger** / **decorator** / dispose mid-abort semantics

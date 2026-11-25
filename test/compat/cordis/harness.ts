@@ -10,6 +10,7 @@ import type { ExtendMeta } from "../../../src/bridge/internal/core/types.ts"
 import { clearFiberClosing, markFiberClosing } from "../../../src/bridge/internal/fiberInject.ts"
 import type * as EngineContext from "../../../src/engine/EngineContext.ts"
 import * as Instance from "../../../src/engine/Instance.ts"
+import * as Registry from "../../../src/engine/Registry.ts"
 
 const rootScopes = new WeakMap<object, Scope.Closeable>()
 
@@ -35,7 +36,13 @@ const attachDispose = (fiber: Instance.Instance): CompatFiber => {
     configurable: true,
     value: () => {
       markFiberClosing(fiber)
-      return Effect.runPromise(Instance.dispose(fiber)).finally(() => clearFiberClosing(fiber))
+      const ctx = (fiber as Instance.Instance & { ctx?: Context.Context }).ctx
+      const disposeEffect = ctx?.registry !== undefined
+        ? Instance.dispose(fiber).pipe(
+          Effect.provideService(Registry.Registry, ctx.registry)
+        )
+        : Instance.dispose(fiber)
+      return Effect.runPromise(disposeEffect).finally(() => clearFiberClosing(fiber))
     }
   })
   return fiber as CompatFiber
@@ -102,6 +109,13 @@ export const createRoot = async (): Promise<CompatContext> => {
     Context.make.pipe(Effect.provideService(Scope.Scope, scope))
   )
   const compat = asCompat(root)
+  // Cordis `fiber.ctx` on root — dispose can reach Registry for L-Unload wait.
+  Object.defineProperty(root.fiber, "ctx", {
+    configurable: true,
+    enumerable: false,
+    writable: true,
+    value: compat
+  })
   rootScopes.set(compat, scope)
   rootScopes.set(root, scope)
   return compat

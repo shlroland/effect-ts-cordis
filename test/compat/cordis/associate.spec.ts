@@ -69,9 +69,120 @@ describe("Association", () => {
     }
   })
 
-  test.skip("associated type - service injection — needs mixin rename + session associate", () => undefined)
+  test("associated type - service injection", async () => {
+    class Session {
+      constructor(public ctx: CompatContext) {
+        Object.defineProperty(this, Service.tracker, {
+          value: { property: "ctx", associate: "session" },
+          configurable: true
+        })
+      }
+    }
 
-  test.skip("associated type - accessor injection — needs accessor + associate", () => undefined)
+    class Foo extends Service {
+      constructor(ctx: CompatContext) {
+        super(ctx, "foo")
+      }
+      createSession() {
+        return new Session(this.ctx as CompatContext)
+      }
+    }
+
+    class Bar extends Service {
+      static inject = ["foo"]
+      constructor(ctx: CompatContext) {
+        super(ctx, "bar")
+        ctx.mixin("bar", { answer: "session.answer" })
+      }
+      answer() {
+        return 42
+      }
+    }
+
+    const root = await createRoot()
+    try {
+      await root.use(Foo)
+      await root.inject(
+        ["foo"],
+        (async (ctx: CompatContext) => {
+          const session = (ctx as any).foo.createSession()
+          expect(session).toBeInstanceOf(Session)
+          expect(session.bar).toBeUndefined()
+
+          await ctx.use(Bar)
+          await ctx.inject(
+            ["bar"],
+            ((inner: CompatContext) => {
+              const s = (inner as any).foo.createSession()
+              expect(s).toBeInstanceOf(Session)
+              expect(s.answer()).toBe(42)
+            }) as any
+          )
+        }) as any
+      )
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("associated type - accessor injection", async () => {
+    class Session {
+      constructor(public ctx: CompatContext) {
+        Object.defineProperty(this, Service.tracker, {
+          value: { property: "ctx", associate: "session" },
+          configurable: true
+        })
+      }
+    }
+
+    class Foo extends Service {
+      constructor(ctx: CompatContext) {
+        super(ctx, "foo")
+      }
+      session() {
+        return new Session(this.ctx as CompatContext)
+      }
+    }
+
+    class Bar {
+      secret = 0
+      constructor(ctx: CompatContext) {
+        ctx.mixin(this, { bar: "session.bar" })
+      }
+      get bar() {
+        return this.secret
+      }
+      set bar(value: number) {
+        this.secret = value + 1
+      }
+    }
+
+    const root = await createRoot()
+    try {
+      await root.use(Foo)
+      await root.use(Bar as any)
+      await root.inject(
+        ["foo"],
+        (async (ctx: CompatContext) => {
+          const session = (ctx as any).foo.session()
+          expect(session).toBeInstanceOf(Session)
+          expect(() => session.bar).toThrow()
+
+          await ctx.inject(
+            ["bar"],
+            ((inner: CompatContext) => {
+              const s = (inner as any).foo.session()
+              expect(s.bar).toBeUndefined()
+              s.bar = 100
+              expect(s.bar).toBe(101)
+            }) as any
+          )
+        }) as any
+      )
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test("associated access follows the service fiber", async () => {
     class Foo extends Service {

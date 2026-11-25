@@ -3,6 +3,7 @@
  * Compat C1 — apply fn/{apply}/plugin; skip inspect/registry/Service.init.
  */
 import { describe, expect, mock, test } from "bun:test"
+import { Service } from "../../../src/bridge/Service.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 import { event } from "./utils.ts"
 
@@ -116,5 +117,27 @@ describe("Component", () => {
 
   test.skip("root dispose uid / _disposables — Cordis fiber internals", () => undefined)
 
-  test.skip("Service.init on plain class — needs init lifecycle", () => undefined)
+  test("Service.init on plain class", async () => {
+    const start = mock(() => undefined)
+    const stop = mock(() => undefined)
+
+    class Foo {
+      [Service.init]() {
+        start()
+        return stop
+      }
+    }
+
+    const root = await createRoot()
+    try {
+      const fiber = await root.use(Foo as any)
+      expect(start.mock.calls).toHaveLength(1)
+      expect(stop.mock.calls).toHaveLength(0)
+      await (fiber as CompatFiber).dispose()
+      expect(start.mock.calls).toHaveLength(1)
+      expect(stop.mock.calls).toHaveLength(1)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 })

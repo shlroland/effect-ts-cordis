@@ -13,6 +13,7 @@ export const symbols = {
   extend: Symbol.for("cordis.extend"),
   tracker: Symbol.for("cordis.tracker"),
   shadow: Symbol.for("cordis.shadow"),
+  receiver: Symbol.for("cordis.receiver"),
   caller: Symbol.for("cordis.caller"),
   original: Symbol.for("cordis.original"),
   effect: Symbol.for("cordis.effect"),
@@ -113,12 +114,17 @@ export abstract class Service {
       // Function#name is readonly — match Cordis defineProperty for callables.
       Object.defineProperty(self, "name", { value: resolved, configurable: true })
       const dispose = ctx.provide(resolved, self)
-      Effect.runSync(
-        Scope.addFinalizer(
-          ctx.fiber.scope,
-          Effect.sync(dispose)
+      // Under plugin activeScope, `provide` already hooked unregister there.
+      // Do not also finalizer fiber.scope — that runs before nested scopes close
+      // and deadlocks L-Unload waits on sibling consumers (sequential parent Scope).
+      if (ctx.getProvideScope() === undefined) {
+        Effect.runSync(
+          Scope.addFinalizer(
+            ctx.fiber.scope,
+            Effect.promise(() => Promise.resolve(dispose()))
+          )
         )
-      )
+      }
       return self
     }
 
@@ -126,12 +132,14 @@ export abstract class Service {
     this.name = resolved
     attachTracker(this, resolved)
     const dispose = ctx.provide(resolved, this)
-    Effect.runSync(
-      Scope.addFinalizer(
-        ctx.fiber.scope,
-        Effect.sync(dispose)
+    if (ctx.getProvideScope() === undefined) {
+      Effect.runSync(
+        Scope.addFinalizer(
+          ctx.fiber.scope,
+          Effect.promise(() => Promise.resolve(dispose()))
+        )
       )
-    )
+    }
   }
 
   /** Cordis `Symbol.hasInstance` so callable shells still match the class. */

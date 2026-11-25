@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Context, Deferred, Effect, Fiber, Option, Ref, Stream } from "effect"
+import * as InstanceId from "../../src/engine/Instance/internal/id.ts"
 import * as Plugin from "../../src/engine/Plugin.ts"
 import * as Registry from "../../src/engine/Registry.ts"
 import { run } from "../utils/run.ts"
@@ -42,6 +43,23 @@ describe("Registry", () => {
     }))
   })
 
+  test("same-owner second provide replaces in place with new generation", () => {
+    run(Effect.gen(function*() {
+      const registry = yield* Registry.make
+      const ownerId = InstanceId.makeInstanceId()
+      const owner = {
+        id: ownerId,
+        name: "provider-a",
+        status: Effect.succeed("Active" as const)
+      }
+      const gen1 = yield* registry.provide(Database, { query: () => "v1" }, undefined, owner)
+      const gen2 = yield* registry.provide(Database, { query: () => "v2" }, undefined, owner)
+      expect(gen1).toBe(1)
+      expect(gen2).toBe(2)
+      expect((yield* registry.get(Database)).query("")).toBe("v2")
+    }))
+  })
+
   test("second provide on the same realm fails with ServiceAlreadyRegistered", () => {
     run(Effect.gen(function*() {
       const registry = yield* Registry.make
@@ -68,8 +86,9 @@ describe("Registry", () => {
   test("provide records owner; strict get hides non-Active owners", () => {
     run(Effect.gen(function*() {
       const registry = yield* Registry.make
-      const status = yield* Ref.make<"Active" | "Unloading">("Active")
+      const status = yield* Ref.make<"Active" | "Unloading" | "Loading">("Active")
       const owner = {
+        id: InstanceId.makeInstanceId(),
         name: "db-fiber",
         status: Ref.get(status)
       }
@@ -78,9 +97,12 @@ describe("Registry", () => {
       expect((yield* registry.get(Database, undefined, { strict: true })).query("")).toBe("x")
 
       yield* Ref.set(status, "Unloading")
+      // Unloading/Disposed remain visible under strict (L-Unload drain).
+      expect((yield* registry.get(Database, undefined, { strict: true })).query("")).toBe("x")
+      yield* Ref.set(status, "Loading")
       const hidden = yield* Effect.flip(registry.get(Database, undefined, { strict: true }))
       expect(hidden).toBeInstanceOf(Registry.ServiceNotFound)
-      // Non-strict still sees the slot (committed / L-Unload paths).
+      // Non-strict still sees the slot while Loading.
       expect((yield* registry.get(Database)).query("")).toBe("x")
     }))
   })
@@ -92,7 +114,11 @@ describe("Registry", () => {
         Database,
         { query: () => "x" },
         undefined,
-        { name: "provider-a", status: Effect.succeed("Active" as const) }
+        {
+          id: InstanceId.makeInstanceId(),
+          name: "provider-a",
+          status: Effect.succeed("Active" as const)
+        }
       )
       const error = yield* Effect.flip(
         registry.provide(Database, { query: () => "y" })
