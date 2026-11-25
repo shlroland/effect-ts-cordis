@@ -81,6 +81,29 @@ export const admitsInject = (fiber: Instance.Instance, name: string): boolean =>
   return false
 }
 
+/**
+ * Nearest fiber.inject[name] config (Cordis locate → fiber.inject).
+ * `null` / missing → undefined (declared name-only).
+ */
+export const nearestInjectConfig = (
+  fiber: Instance.Instance,
+  name: string
+): unknown => {
+  let current: Instance.Instance | undefined = fiber
+  while (current !== undefined) {
+    const meta = metaByFiber.get(current)
+    if (meta === undefined || meta.isRoot) {
+      return undefined
+    }
+    if (Object.hasOwn(meta.inject, name)) {
+      const value = meta.inject[name]
+      return value == null ? undefined : value
+    }
+    current = meta.parent
+  }
+  return undefined
+}
+
 export const recordProvider = (
   realm: string | symbol,
   name: string,

@@ -103,6 +103,11 @@ export interface Registry {
     tag: Context.Key<any, any>,
     realm?: Realm.RealmLabel
   ) => Effect.Effect<Option.Option<ServiceOwner>>
+  /**
+   * Bump `changes` without mutating slots (Cordis: fiber → Active notifies inject waiters
+   * that strict gets may now succeed).
+   */
+  readonly notify: () => Effect.Effect<void>
 }
 
 /** Effect Context tag for the app-scoped Registry (one per runtime tree). */
@@ -319,6 +324,8 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
       )
     })
 
+  const notify = (): Effect.Effect<void> => revision.increment()
+
   return {
     provide,
     get,
@@ -327,7 +334,8 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
     isTearingDown,
     registerDependent,
     unregisterDependent,
-    ownerOf
+    ownerOf,
+    notify
   }
 }).pipe(Effect.provide(Revision.layer))
 

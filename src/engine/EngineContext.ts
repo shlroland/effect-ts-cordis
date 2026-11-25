@@ -2,6 +2,7 @@ export {
   type EngineContext,
   intercept,
   type InterceptFragment,
+  interceptFragments,
   isolate,
   make,
   realmFor,

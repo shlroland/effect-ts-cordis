@@ -23,7 +23,8 @@ export const missingKeys = (
     const missing: Array<string> = []
     for (const tag of requirements) {
       const realm = EngineContext.realmFor(ctx, tag.pluginKey)
-      const exit = yield* Effect.exit(registry.get(tag, realm))
+      // Cordis strict get: owner must be Active (Service.init gate).
+      const exit = yield* Effect.exit(registry.get(tag, realm, { strict: true }))
       const tearingDown = yield* registry.isTearingDown(tag, realm)
       if (Exit.isFailure(exit) || tearingDown) {
         missing.push(tag.pluginKey)

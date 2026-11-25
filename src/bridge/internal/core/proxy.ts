@@ -2,6 +2,7 @@ import { Effect, Exit, HashMap } from "effect"
 import * as EngineContext from "../../../engine/EngineContext.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
+import { locateFiberCtx } from "../contextShadow.ts"
 import { admitsInject, clearProvider, getFiberInjectMeta, isFiberAncestor, providerRecord } from "../fiberInject.ts"
 import { getTraceable } from "../traceable.ts"
 import { cordisArgs } from "../utils.ts"
@@ -39,7 +40,8 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
     if (services.has(prop)) {
       return true
     }
-    const fiber = getCtx().fiber
+    // Cordis locate uses def-site fiber when Context is a use/def shadow pair.
+    const fiber = locateFiberCtx(getCtx()).fiber
     const meta = getFiberInjectMeta(fiber)
     // Cordis root (`!fiber.runtime`) is unrestricted; realm still scopes Registry.
     if (meta === undefined || meta.isRoot) {

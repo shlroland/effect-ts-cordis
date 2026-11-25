@@ -60,15 +60,22 @@ export const realmFor = (
     Option.getOrElse(() => DefaultRealm)
   )
 
+/** Intercept fragments for `name` in append order (outer → inner). */
+export const interceptFragments = (
+  ctx: EngineContext,
+  name: string
+): ReadonlyArray<InterceptFragment> =>
+  Option.getOrElse(
+    HashMap.get(ctx.interceptMap, name),
+    (): ReadonlyArray<InterceptFragment> => []
+  )
+
 /** Shallow-merge intercept fragments for `name` (left → right; later keys win). */
 export const resolveConfig = (
   ctx: EngineContext,
   name: string
 ): InterceptFragment => {
-  const fragments = Option.getOrElse(
-    HashMap.get(ctx.interceptMap, name),
-    (): ReadonlyArray<InterceptFragment> => []
-  )
+  const fragments = interceptFragments(ctx, name)
   const acc: Record<string, unknown> = {}
   for (const frag of fragments) {
     Object.assign(acc, frag)

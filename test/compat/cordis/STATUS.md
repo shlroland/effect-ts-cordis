@@ -15,33 +15,28 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 | `async yield 2/3 (aborted)`, `async yield (aborted, finally)` | Mid-setup abort: we await full setup before LIFO dispose             |
 | `async return/yield with error`, `async yield invalid effect` | Cordis disposer is thenable for setup failure; ours is disposer-only |
 
-## C1 — isolate / intercept / events / component / invoke / service
+## C1 — events / component / invoke / service
 
-| File                | Pass | Skip | Notes                                                                   |
-| ------------------- | ---- | ---- | ----------------------------------------------------------------------- |
-| `isolate.spec.ts`   | —    | —    | Moved forward under C2a (all inject isolation cases green)              |
-| `intercept.spec.ts` | 1    | 6    | Context intercept merge; inject-config / resolveIntercept still skipped |
-| `events.spec.ts`    | 5    | 5    | on/emit/bail/serial/waterfall/symbol; once/dispatch/filter skipped      |
-| `component.spec.ts` | 6    | 5    | apply fn/object/plugin/nested; inspect/registry/init skipped            |
-| `invoke.spec.ts`    | 1    | 1    | callable + use-site intercept; shadow skipped                           |
-| `service.spec.ts`   | 1    | 4    | basic provide; init gate / accessor skipped                             |
+| File                | Pass | Skip | Notes                                                     |
+| ------------------- | ---- | ---- | --------------------------------------------------------- |
+| `events.spec.ts`    | 5    | 5    | on/emit/bail/serial/waterfall/symbol; once/filter skipped |
+| `component.spec.ts` | 6    | 5    | apply fn/object/plugin/nested; inspect/registry skipped   |
+| `invoke.spec.ts`    | 1    | 1    | callable + use-site intercept; shadow skipped             |
+| `service.spec.ts`   | 1    | 3    | basic provide; warn/set/accessor skipped                  |
 
-## C2a — inject facade
+## C2a — inject facade (+ C2a.1 init gate / inject-config)
 
-| File              | Pass | Skip | Notes                                                                           |
-| ----------------- | ---- | ---- | ------------------------------------------------------------------------------- |
-| `inject.spec.ts`  | 2    | 1    | `ctx.inject` + `{ inject, apply }` wait; Service.init Active-gate still skipped |
-| `isolate.spec.ts` | 7    | 0    | inject admission, realm wait, own-provision vs injected view                    |
+| File                | Pass | Skip | Notes                                                            |
+| ------------------- | ---- | ---- | ---------------------------------------------------------------- |
+| `inject.spec.ts`    | 3    | 0    | `ctx.inject` wait; `{ inject, apply }`; Service.init Active gate |
+| `isolate.spec.ts`   | 7    | 0    | inject admission, realm wait, own vs injected view               |
+| `intercept.spec.ts` | 7    | 0    | resolveIntercept + fiber.inject config + mergeIntercept          |
 
-### Bridge tweaks from C0/C1/C2a
+### Bridge tweaks
 
-- `ctx.on` → `ctx.effect` with label `ctx.on("…")` (getEffects tree)
-- Sync `dispose()` runs LIFO immediately when setup is sync
-- `ctx.use` alias of `ctx.plugin`
-- Events: symbol event names (Symbol id without stringifying Symbol)
-- `getTraceable` wraps Services (incl. callables); use-site `this.ctx` + `symbols.original`
-- `createCallable` receiver: typeof `"function"` Proxies count as tracker carriers
-- Harness: outer Proxy for `use` / re-wrap isolate·intercept·extend (inner Context Proxy rejects `set`)
-- `ctx.inject(deps, cb)` → `use({ inject, apply })`; mount settles on Active **or** Pending+waitReason
-- Fiber inject meta + Proxy admission (root unrestricted; isolate cuts inject walk)
+- `ctx.use` / `ctx.inject` / `ctx.get`
+- Mount settles on Active **or** Pending+waitReason
+- Fiber inject meta + Proxy admission; isolate cuts inject walk
+- Registry `strict` get + `notify()` on Active (Service.init gate)
+- `Service.resolveIntercept` / `mergeIntercept` + def-site `runWithDefSite`
 - `provide` disposer is thenable (L-Unload may await dependents)

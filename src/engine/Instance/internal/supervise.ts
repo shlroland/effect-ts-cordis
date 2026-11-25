@@ -126,6 +126,8 @@ export const supervise = (
         return
       }
       yield* child.transition("Active")
+      // Strict inject waiters re-check after owner leaves Loading (Service.init done).
+      yield* registry.notify()
 
       const tickets = yield* registerDependent(registry, child, node, ctx)
 

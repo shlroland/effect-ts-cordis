@@ -23,11 +23,9 @@ describe("Service", () => {
     }
   })
 
-  test.skip("pending inject / Service.init — needs inject + init gate", () => undefined)
+  test.skip("traceable effect (with inject) — needs warn + set surface", () => undefined)
 
-  test.skip("traceable effect (with inject) — needs inject", () => undefined)
-
-  test.skip("traceable effect (without inject) — needs inject + set", () => undefined)
+  test.skip("traceable effect (without inject) — needs warn + set surface", () => undefined)
 
   test.skip("provide / set / accessor variants — needs full accessor", () => undefined)
 })

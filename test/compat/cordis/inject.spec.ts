@@ -1,9 +1,10 @@
 /**
- * Compat C2a — `ctx.inject` wait + admission (upstream service/isolate inject cases).
+ * Compat C2a.1 — `ctx.inject` wait + Service.init Active gate.
  */
 import { describe, expect, mock, test } from "bun:test"
+import { Service } from "../../../src/bridge/Service.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
-import { sleep } from "./utils.ts"
+import { event, sleep } from "./utils.ts"
 
 describe("Inject", () => {
   test("ctx.inject waits until the service is provided", async () => {
@@ -33,7 +34,7 @@ describe("Inject", () => {
         apply: () => {
           callback()
         }
-      })
+      } as any)
       expect(callback.mock.calls).toHaveLength(0)
       root.provide("foo", {})
       await sleep(20)
@@ -43,5 +44,35 @@ describe("Inject", () => {
     }
   })
 
-  test.skip("pending inject / Service.init — needs Active gate until init completes", () => undefined)
+  test("pending inject blocked until Service.init completes", async () => {
+    class Foo extends Service {
+      constructor(ctx: CompatContext) {
+        super(ctx, "foo")
+      }
+
+      async [Service.init]() {
+        await new Promise<void>((resolve) => {
+          this.ctx.on(event, () => resolve())
+        })
+      }
+    }
+
+    const root = await createRoot()
+    try {
+      const callback = mock(() => undefined)
+      await root.inject(["foo"], callback as any)
+      expect(callback.mock.calls).toHaveLength(0)
+
+      // Do not await use — init blocks Active until `event` (Cordis pending inject).
+      void root.use(Foo as any)
+      await sleep(20)
+      expect(callback.mock.calls).toHaveLength(0)
+
+      root.emit(event)
+      await sleep(20)
+      expect(callback.mock.calls).toHaveLength(1)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 })

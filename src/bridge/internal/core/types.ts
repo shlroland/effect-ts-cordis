@@ -22,6 +22,7 @@ export const RESERVED = new Set([
   "plugin",
   "use",
   "inject",
+  "get",
   "on",
   "emit",
   "serial",
@@ -130,6 +131,11 @@ export interface Context {
     inject: CordisInject,
     callback: CordisPluginFunction
   ) => Promise<Instance.Instance>
+  /**
+   * Cordis `ctx.get(name)` — Registry lookup in this context's realm (bypasses
+   * inject admission; still realm-scoped).
+   */
+  readonly get: (name: string) => unknown
   /**
    * Cordis-shaped listener registration.
    * Second arg `next` is only supplied under {@link Context.waterfall}; omit it to veto.

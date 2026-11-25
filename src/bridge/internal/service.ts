@@ -1,5 +1,8 @@
-import { Effect, Predicate, Scope } from "effect"
+import { Effect, HashMap, Predicate, Scope } from "effect"
+import * as EngineContext from "../../engine/EngineContext.ts"
+import { locateFiberCtx } from "./contextShadow.ts"
 import type { Context } from "./core/types.ts"
+import { nearestInjectConfig, providerRecord } from "./fiberInject.ts"
 
 /** Cordis-aligned symbol keys. */
 export const symbols = {
@@ -10,9 +13,12 @@ export const symbols = {
   extend: Symbol.for("cordis.extend"),
   tracker: Symbol.for("cordis.tracker"),
   shadow: Symbol.for("cordis.shadow"),
+  caller: Symbol.for("cordis.caller"),
   original: Symbol.for("cordis.original"),
   effect: Symbol.for("cordis.effect"),
-  resolveConfig: Symbol.for("cordis.resolveConfig")
+  resolveConfig: Symbol.for("cordis.resolveConfig"),
+  mergeIntercept: Symbol.for("cordis.mergeIntercept"),
+  resolveIntercept: Symbol.for("cordis.resolveIntercept")
 } as const
 
 /** Cordis `fiber.getEffects()` entry. */
@@ -83,6 +89,8 @@ export abstract class Service {
   static readonly extend: typeof symbols.extend = symbols.extend
   static readonly tracker: typeof symbols.tracker = symbols.tracker
   static readonly resolveConfig: typeof symbols.resolveConfig = symbols.resolveConfig
+  static readonly mergeIntercept: typeof symbols.mergeIntercept = symbols.mergeIntercept
+  static readonly resolveIntercept: typeof symbols.resolveIntercept = symbols.resolveIntercept
 
   /** Set by subclasses as the default provide name when ctor omits `name`. */
   static readonly provide?: string
@@ -152,5 +160,51 @@ Object.defineProperty(Service.prototype, symbols.extend, {
       ? createCallable(this.name, this)
       : Object.create(this)
     return Object.assign(self, props)
+  }
+})
+
+Object.defineProperty(Service.prototype, symbols.mergeIntercept, {
+  configurable: true,
+  value(...values: Array<Record<string, unknown>>) {
+    return Object.assign({}, ...values)
+  }
+})
+
+/**
+ * Cordis `Service.resolveIntercept`: inject config (nearest admitting fiber) then
+ * context intercept fragments (outer → inner). Own provisions / isolate boundaries
+ * drop inject config.
+ */
+Object.defineProperty(Service.prototype, symbols.resolveIntercept, {
+  configurable: true,
+  value(this: Service) {
+    const name = this.name
+    const useCtx = this.ctx
+    // Prefer explicit caller (createTraceable def-site); do not let nested
+    // runWithDefSite (this method body) override it via locateFiberCtx.
+    const caller = (this as any)[symbols.caller] as Context | undefined
+    const locateCtx = caller ?? locateFiberCtx(useCtx)
+    const fragments: Array<Record<string, unknown>> = []
+
+    const realm = EngineContext.realmFor(useCtx.engineContext, name)
+    const record = providerRecord(realm, name)
+    const ownOnFiber = record !== undefined && record.fiber === locateCtx.fiber
+    const shadowed = HashMap.has(useCtx.engineContext.isolateMap, name)
+
+    // Cordis: inject config only when locate returns `{ fiber, … }`, not own `{ impl }`.
+    if (!ownOnFiber && !shadowed) {
+      const injected = nearestInjectConfig(locateCtx.fiber, name)
+      if (injected != null && Predicate.isObject(injected)) {
+        fragments.push(injected as Record<string, unknown>)
+      }
+    }
+
+    for (const frag of EngineContext.interceptFragments(useCtx.engineContext, name)) {
+      fragments.push({ ...frag })
+    }
+
+    const merge = (this as any)[symbols.mergeIntercept]
+      ?? (Service.prototype as any)[symbols.mergeIntercept]
+    return merge.apply(this, fragments)
   }
 })

@@ -1,4 +1,5 @@
 import { Predicate } from "effect"
+import { currentDefSite, runWithDefSite } from "./contextShadow.ts"
 import type { Context } from "./core/types.ts"
 import { symbols } from "./service.ts"
 
@@ -31,6 +32,8 @@ export const getTraceable = <T>(ctx: Context, value: T): T => {
 }
 
 const createTraceable = (ctx: Context, value: object, tracker: Tracker): object => {
+  const defSite = currentDefSite() ?? ctx
+  const useSite = ctx
   const proxy: object = new Proxy(value, {
     get(target, prop, receiver) {
       if (prop === symbols.original) {
@@ -39,8 +42,11 @@ const createTraceable = (ctx: Context, value: object, tracker: Tracker): object 
       if (prop === symbols.tracker) {
         return tracker
       }
+      if (prop === symbols.caller) {
+        return defSite
+      }
       if (tracker.property !== undefined && prop === tracker.property) {
-        return ctx
+        return useSite
       }
       if (typeof prop === "symbol" || prop === "constructor") {
         return Reflect.get(target, prop, receiver)
@@ -58,10 +64,15 @@ const createTraceable = (ctx: Context, value: object, tracker: Tracker): object 
         ? (inner as any)[symbols.tracker] as Tracker | undefined
         : undefined
       if (innerTracker !== undefined) {
-        return createTraceable(ctx, inner as object, innerTracker)
+        return createTraceable(useSite, inner as object, innerTracker)
       }
       if (!tracker.noShadow && Predicate.isFunction(inner)) {
-        return (...args: Array<any>) => Reflect.apply(inner, receiver, args)
+        // Cordis createShadowMethod: run body with definition-site inject locate.
+        const serviceDefCtx = (target as any)[tracker.property ?? "ctx"] as Context | undefined
+        return (...args: Array<any>) => {
+          const call = () => Reflect.apply(inner as (...a: Array<any>) => unknown, receiver, args)
+          return serviceDefCtx !== undefined ? runWithDefSite(serviceDefCtx, call) : call()
+        }
       }
       return inner
     },

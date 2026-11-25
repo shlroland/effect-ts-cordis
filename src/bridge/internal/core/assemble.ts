@@ -1,6 +1,7 @@
-import { Effect, Scope } from "effect"
+import { Effect, Exit, Scope } from "effect"
 import * as EngineContext from "../../../engine/EngineContext.ts"
-import type * as Plugin from "../../../engine/Plugin.ts"
+import * as Plugin from "../../../engine/Plugin.ts"
+import { getTraceable } from "../traceable.ts"
 import { createEffectApi } from "./effect.ts"
 import { createEventsBridge } from "./eventsBridge.ts"
 import { ensureFiberGetEffects } from "./fiberEffects.ts"
@@ -67,6 +68,16 @@ export const assemble = (options: AssembleOptions): Context => {
   })
   const inject = createInjectApi(plugin)
 
+  const get = (name: string): unknown => {
+    if (services.has(name)) {
+      return getTraceable(ctx, services.get(name))
+    }
+    const tag = Plugin.service(name)
+    const realm = EngineContext.realmFor(engineContext, name)
+    const exit = Effect.runSync(Effect.exit(registry.get(tag, realm, { strict: true })))
+    return Exit.isSuccess(exit) ? getTraceable(ctx, exit.value) : undefined
+  }
+
   const self = {
     fiber,
     registry,
@@ -92,6 +103,7 @@ export const assemble = (options: AssembleOptions): Context => {
     plugin,
     use: plugin,
     inject,
+    get,
     ...eventsApi
   } satisfies Context
 
