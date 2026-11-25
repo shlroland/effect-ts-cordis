@@ -16,6 +16,7 @@ import {
   isPluginGraph,
   resolvePluginMountName
 } from "./pluginEntry.ts"
+import { type EffectMeta, symbols } from "./service.ts"
 import { getTraceable } from "./traceable.ts"
 import {
   collectEffectResult,
@@ -37,6 +38,7 @@ const RESERVED = new Set([
   "extend",
   "isolate",
   "intercept",
+  "mixin",
   "effect",
   "plugin",
   "on",
@@ -46,6 +48,32 @@ const RESERVED = new Set([
   "parallel",
   "waterfall"
 ])
+
+type MixinEntry = {
+  readonly source: string | object
+  readonly serviceKey: string
+}
+
+/** Top-level effect wrappers living on one Instance (Cordis fiber._disposables). */
+const fiberEffectRoots = new WeakMap<Instance.Instance, Array<CordisDisposable>>()
+
+const ensureFiberGetEffects = (fiber: Instance.Instance): Array<CordisDisposable> => {
+  let roots = fiberEffectRoots.get(fiber)
+  if (roots === undefined) {
+    roots = []
+    fiberEffectRoots.set(fiber, roots)
+    Object.defineProperty(fiber, "getEffects", {
+      configurable: true,
+      value(): Array<EffectMeta> {
+        const list = fiberEffectRoots.get(fiber) ?? []
+        return list
+          .map((dispose) => (dispose as any)[symbols.effect] as EffectMeta | undefined)
+          .filter((meta): meta is EffectMeta => meta !== undefined)
+      }
+    })
+  }
+  return roots
+}
 
 export interface ExtendMeta {
   /** Cordis `extend({ fiber })` — child Instance for this derived Context. */
@@ -85,9 +113,18 @@ export interface Context {
    */
   readonly intercept: (name: string, config: EngineContext.InterceptFragment) => Context
   /**
+   * Cordis `mixin(source, keys)` — project `ctx[source][key]` onto `ctx[key]`
+   * (or renamed keys via a record). Registered as an effect; cleared on unload.
+   */
+  readonly mixin: (
+    source: string | object,
+    mixins: ReadonlyArray<string> | Readonly<Record<string, string>>
+  ) => () => void | PromiseLike<void>
+  /**
    * Cordis `fiber.effect`: run `execute` now; register disposer(s) on
    * `provideScope` (plugin activeScope) or `fiber.scope`.
-   * Accepts disposer / `Promise` / sync·async generator yields. `label` duck-typed.
+   * Accepts disposer / `Promise` / sync·async generator yields.
+   * Attaches `{ label, children }` for `fiber.getEffects()`.
    * Returns an idempotent disposer (manual clear or Scope close, whichever first).
    */
   readonly effect: (
@@ -162,6 +199,11 @@ export interface AssembleOptions {
   readonly engineContext: EngineContext.EngineContext
   /** Scope that owns `ctx.on` listener registrations. */
   readonly runtimeScope: Scope.Scope
+  /**
+   * Shared mixin table across `extend` / `isolate` / `intercept` derivatives
+   * (Cordis reflect.props lives on the root).
+   */
+  readonly mixinProps?: Map<string, MixinEntry>
 }
 
 /**
@@ -172,10 +214,29 @@ export const assemble = (options: AssembleOptions): Context => {
   const { fiber, registry, events, engineContext, runtimeScope } = options
   const services = new Map<string, unknown>()
   const tags = new Map<string, Plugin.PluginService<any>>()
+  const mixinProps = options.mixinProps ?? new Map<string, MixinEntry>()
+  const fiberEffects = ensureFiberGetEffects(fiber)
   /** When set (class plugin load), `provide` finalizers attach here instead of `fiber.scope`. */
   let provideScope: Scope.Scope | undefined
   // Assigned after Proxy creation; class plugins receive the Proxy as `ctx`.
   let ctx: Context
+
+  const reassemble = (
+    next: {
+      readonly fiber?: Instance.Instance
+      readonly engineContext?: EngineContext.EngineContext
+    } = {}
+  ): Context => {
+    const nextFiber = next.fiber ?? fiber
+    return assemble({
+      fiber: nextFiber,
+      registry,
+      events,
+      engineContext: next.engineContext ?? engineContext,
+      runtimeScope: Effect.runSync(Scope.fork(nextFiber.scope)),
+      mixinProps
+    })
+  }
 
   const mountGraph = (
     graph: Plugin.PluginGraph<any, any, any>,
@@ -256,47 +317,61 @@ export const assemble = (options: AssembleOptions): Context => {
       }
     },
     extend(meta: ExtendMeta = {}) {
-      const nextFiber = meta.fiber ?? fiber
-      const nextEngine = meta.engineContext ?? engineContext
-      const nextRuntimeScope = Effect.runSync(Scope.fork(nextFiber.scope))
-      return assemble({
-        fiber: nextFiber,
-        registry,
-        events,
-        engineContext: nextEngine,
-        runtimeScope: nextRuntimeScope
-      })
+      return reassemble(meta)
     },
     isolate(name: string, label?: symbol): Context {
-      return assemble({
-        fiber,
-        registry,
-        events,
-        engineContext: EngineContext.isolate(engineContext, name, label),
-        runtimeScope: Effect.runSync(Scope.fork(fiber.scope))
+      return reassemble({
+        engineContext: EngineContext.isolate(engineContext, name, label)
       })
     },
     intercept(name: string, config: EngineContext.InterceptFragment): Context {
-      return assemble({
-        fiber,
-        registry,
-        events,
-        engineContext: EngineContext.intercept(engineContext, name, config),
-        runtimeScope: Effect.runSync(Scope.fork(fiber.scope))
+      return reassemble({
+        engineContext: EngineContext.intercept(engineContext, name, config)
       })
     },
-    effect(execute: () => CordisEffectResult, _label?: string) {
+    mixin(
+      source: string | object,
+      mixins: ReadonlyArray<string> | Readonly<Record<string, string>>
+    ): CordisDisposable {
+      const entries: ReadonlyArray<readonly [string, string]> = Array.isArray(mixins)
+        ? mixins.map((key) => [key, key] as const)
+        : Object.entries(mixins)
+      const label = typeof source === "string"
+        ? `ctx.mixin(${JSON.stringify(source)})`
+        : "ctx.mixin([object])"
+      return self.effect(function*() {
+        for (const [serviceKey, ctxKey] of entries) {
+          if (mixinProps.has(ctxKey) || RESERVED.has(ctxKey)) {
+            throw new Error(`property "${ctxKey}" is already declared`)
+          }
+          mixinProps.set(ctxKey, { source, serviceKey })
+          yield () => {
+            mixinProps.delete(ctxKey)
+          }
+        }
+      }, label)
+    },
+    effect(execute: () => CordisEffectResult, label = "anonymous"): CordisDisposable {
       const status = Effect.runSync(fiber.status)
       if (status === "Disposed" || status === "Unloading") {
         throw new Error("cannot create effect on inactive context")
       }
 
+      const meta: EffectMeta = { label, children: [] }
       const disposers: Array<CordisDisposable> = []
       let setup: Promise<void> | undefined
       try {
         const raw = execute()
         const collected = collectEffectResult(raw, (dispose) => {
           disposers.push(dispose)
+          const childMeta = (dispose as any)[symbols.effect] as EffectMeta | undefined
+          if (childMeta !== undefined) {
+            meta.children.push(childMeta)
+            const index = fiberEffects.indexOf(dispose)
+            if (index >= 0) {
+              fiberEffects.splice(index, 1)
+            }
+          }
         })
         if (collected !== undefined) {
           setup = Promise.resolve(collected)
@@ -315,11 +390,16 @@ export const assemble = (options: AssembleOptions): Context => {
       }
 
       let disposed = false
+      let wrapper!: CordisDisposable
       const disposeEffect = Effect.suspend(() => {
         if (disposed) {
           return Effect.void
         }
         disposed = true
+        const index = fiberEffects.indexOf(wrapper)
+        if (index >= 0) {
+          fiberEffects.splice(index, 1)
+        }
         const wait = setup ?? Promise.resolve()
         return Effect.promise(async () => {
           await wait
@@ -333,7 +413,13 @@ export const assemble = (options: AssembleOptions): Context => {
       const ownerScope = provideScope ?? fiber.scope
       Effect.runSync(Scope.addFinalizer(ownerScope, disposeEffect))
 
-      return () => Effect.runPromise(disposeEffect)
+      wrapper = (() => Effect.runPromise(disposeEffect)) as CordisDisposable
+      Object.defineProperty(wrapper, symbols.effect, {
+        value: meta,
+        configurable: true
+      })
+      fiberEffects.push(wrapper)
+      return wrapper
     },
     plugin(
       entry: Plugin.PluginGraph<any, any, any> | CordisComponent,
@@ -421,6 +507,21 @@ export const assemble = (options: AssembleOptions): Context => {
     return Exit.isSuccess(exit) ? getTraceable(ctx, exit.value) : undefined
   }
 
+  const resolveMixin = (prop: string): unknown => {
+    const entry = mixinProps.get(prop)
+    if (entry === undefined) {
+      return undefined
+    }
+    const service = typeof entry.source === "string"
+      ? resolveService(entry.source)
+      : entry.source
+    if (service == null) {
+      return service
+    }
+    const value = Reflect.get(service as object, entry.serviceKey, service as object)
+    return typeof value === "function" ? value.bind(service) : value
+  }
+
   ctx = new Proxy(self, {
     get(target, prop, receiver) {
       if (typeof prop === "symbol") {
@@ -435,7 +536,7 @@ export const assemble = (options: AssembleOptions): Context => {
       return self.waterfall(
         "internal/get",
         cordisArgs(ctx, prop, error),
-        () => resolveService(prop)
+        () => mixinProps.has(prop) ? resolveMixin(prop) : resolveService(prop)
       )
     },
     set(_target, prop, value) {
@@ -451,6 +552,16 @@ export const assemble = (options: AssembleOptions): Context => {
         "internal/set",
         cordisArgs(ctx, prop, value, error),
         () => {
+          const entry = mixinProps.get(prop)
+          if (entry !== undefined) {
+            const service = typeof entry.source === "string"
+              ? resolveService(entry.source)
+              : entry.source
+            if (service == null) {
+              return false
+            }
+            return Reflect.set(service as object, entry.serviceKey, value, service as object)
+          }
           const tag = Plugin.service(prop)
           const realm = EngineContext.realmFor(engineContext, prop)
           const existing = Effect.runSync(Effect.exit(registry.get(tag, realm)))

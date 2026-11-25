@@ -11,8 +11,15 @@ export const symbols = {
   tracker: Symbol.for("cordis.tracker"),
   shadow: Symbol.for("cordis.shadow"),
   original: Symbol.for("cordis.original"),
+  effect: Symbol.for("cordis.effect"),
   resolveConfig: Symbol.for("cordis.resolveConfig")
 } as const
+
+/** Cordis `fiber.getEffects()` entry. */
+export type EffectMeta = {
+  readonly label: string
+  readonly children: Array<EffectMeta>
+}
 
 const defaultTracker = { property: "ctx" } as const
 
