@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Exit } from "effect"
 import * as Context from "../../src/bridge/Context.ts"
-import { Service } from "../../src/bridge/Service.ts"
+import { Service, symbols } from "../../src/bridge/Service.ts"
 import * as Instance from "../../src/engine/Instance.ts"
 import * as Plugin from "../../src/engine/Plugin.ts"
 import * as App from "../../src/runtime/App.ts"
@@ -85,7 +85,7 @@ describe("ctx.plugin(Class) (S6.R2)", () => {
       const mount = yield* Effect.promise(() => ctx.plugin(StandaloneCounter))
 
       expect((ctx as any).counter).toBeInstanceOf(StandaloneCounter)
-      expect((ctx as any).rootCounter).toBe(rootOnly)
+      expect((ctx as any).rootCounter[symbols.original]).toBe(rootOnly)
       expect(Exit.isSuccess(yield* Effect.exit(ctx.registry.get(Plugin.service("counter"))))).toBe(true)
 
       yield* Instance.dispose(mount)
@@ -93,7 +93,7 @@ describe("ctx.plugin(Class) (S6.R2)", () => {
       expect((ctx as any).counter).toBeUndefined()
       expect(Exit.isFailure(yield* Effect.exit(ctx.registry.get(Plugin.service("counter"))))).toBe(true)
       // Standalone Service on root stays until fiber dispose.
-      expect((ctx as any).rootCounter).toBe(rootOnly)
+      expect((ctx as any).rootCounter[symbols.original]).toBe(rootOnly)
     })))
   })
 

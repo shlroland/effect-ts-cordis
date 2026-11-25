@@ -25,7 +25,8 @@ describe("bridge Service", () => {
       const ctx = yield* Context.make
       const counter = new Counter(ctx)
 
-      expect((ctx as any).counter).toBe(counter)
+      // Proxy getTraceable wraps Services; unwrap via symbols.original.
+      expect((ctx as any).counter[symbols.original]).toBe(counter)
       expect(counter.n).toBe(0)
       counter.inc()
       expect(counter.n).toBe(1)
@@ -38,7 +39,7 @@ describe("bridge Service", () => {
       const ctx = yield* Context.make
       const bot = new Named(ctx, "bot")
 
-      expect((ctx as any).bot).toBe(bot)
+      expect((ctx as any).bot[symbols.original]).toBe(bot)
       expect(bot.name).toBe("bot")
     })))
   })
@@ -51,8 +52,8 @@ describe("bridge Service", () => {
 
       expect(child.n).toBe(0)
       expect((child as any).label).toBe("a")
-      expect((ctx as any).counter).toBe(counter)
-      expect((ctx as any).counter).not.toBe(child)
+      expect((ctx as any).counter[symbols.original]).toBe(counter)
+      expect((ctx as any).counter[symbols.original]).not.toBe(child)
     })))
   })
 
@@ -60,7 +61,7 @@ describe("bridge Service", () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
       const counter = new Counter(ctx)
-      expect((ctx as any).counter).toBe(counter)
+      expect((ctx as any).counter[symbols.original]).toBe(counter)
 
       yield* Instance.dispose(ctx.fiber)
       expect((ctx as any).counter).toBeUndefined()

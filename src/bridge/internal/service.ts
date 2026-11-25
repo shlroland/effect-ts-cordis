@@ -9,8 +9,12 @@ export const symbols = {
   invoke: Symbol.for("cordis.invoke"),
   extend: Symbol.for("cordis.extend"),
   tracker: Symbol.for("cordis.tracker"),
+  shadow: Symbol.for("cordis.shadow"),
+  original: Symbol.for("cordis.original"),
   resolveConfig: Symbol.for("cordis.resolveConfig")
 } as const
+
+const defaultTracker = { property: "ctx" } as const
 
 type ServiceConstructor = {
   readonly provide?: string
@@ -31,7 +35,6 @@ export const joinPrototype = (proto1: object, proto2: object): object => {
 /**
  * Cordis-shaped callable shell (P1).
  * Calling the function routes to `[Service.invoke]` on the prototype chain.
- * Full isolate/traceable shadowing is deferred past P1.
  */
 export const createCallable = (name: string, proto: object) => {
   const self = function(this: unknown, ...args: Array<any>) {
@@ -45,11 +48,18 @@ export const createCallable = (name: string, proto: object) => {
   return Object.setPrototypeOf(self, proto)
 }
 
+const attachTracker = (target: object) => {
+  Object.defineProperty(target, symbols.tracker, {
+    value: defaultTracker,
+    configurable: true
+  })
+}
+
 /**
  * Cordis-shaped Service base.
  * `super(ctx, name?)` → `ctx.provide(name, self)`.
  * When the instance implements `[Service.invoke]`, constructor returns a callable
- * so `ctx.logger(...)` works (P1). Traceable `this.ctx` shadowing is later polish.
+ * so `ctx.logger(...)` works (P1). `[Service.tracker]` enables getTraceable ctx rebind.
  */
 export abstract class Service {
   static readonly init: typeof symbols.init = symbols.init
@@ -78,6 +88,7 @@ export abstract class Service {
         joinPrototype(Object.getPrototypeOf(this), Function.prototype)
       )
       self.ctx = ctx
+      attachTracker(self)
       // Function#name is readonly — match Cordis defineProperty for callables.
       Object.defineProperty(self, "name", { value: resolved, configurable: true })
       const dispose = ctx.provide(resolved, self)
@@ -92,6 +103,7 @@ export abstract class Service {
 
     this.ctx = ctx
     this.name = resolved
+    attachTracker(this)
     const dispose = ctx.provide(resolved, this)
     Effect.runSync(
       Scope.addFinalizer(

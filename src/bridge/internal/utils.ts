@@ -31,13 +31,15 @@ export const toEffect = (result: unknown): Effect.Effect<unknown> => {
 export type CordisDisposable = () => void | PromiseLike<void>
 
 /**
- * Cordis `fiber.effect` body result (V1): disposer, promise of disposer, or empty.
- * Generators deferred.
+ * Cordis `fiber.effect` body result:
+ * disposer, promise, sync/async iterable of disposers, or empty.
  */
 export type CordisEffectResult =
   | void
   | CordisDisposable
-  | PromiseLike<void | CordisDisposable>
+  | PromiseLike<void | CordisDisposable | Iterable<void | CordisDisposable> | AsyncIterable<void | CordisDisposable>>
+  | Iterable<void | CordisDisposable | PromiseLike<void | CordisDisposable>>
+  | AsyncIterable<void | CordisDisposable | PromiseLike<void | CordisDisposable>>
 
 /** Run a Cordis disposer to completion (sync or Promise). */
 export const runDisposable = (dispose: CordisDisposable): Effect.Effect<void> =>
@@ -45,3 +47,50 @@ export const runDisposable = (dispose: CordisDisposable): Effect.Effect<void> =>
     const result = dispose()
     return isThenable(result) ? Effect.promise(() => Promise.resolve(result)) : Effect.void
   })
+
+/**
+ * Collect disposers from a Cordis effect body (including generators).
+ * Returns a setup Promise when async work is needed; otherwise void.
+ */
+export const collectEffectResult = (
+  raw: unknown,
+  collect: (dispose: CordisDisposable) => void
+): void | Promise<void> => {
+  if (raw == null) {
+    return
+  }
+  if (Predicate.isFunction(raw)) {
+    collect(raw as CordisDisposable)
+    return
+  }
+  if (isThenable(raw)) {
+    return Promise.resolve(raw).then((value) => {
+      const nested = collectEffectResult(value, collect)
+      return isThenable(nested) ? nested : undefined
+    }) as Promise<void>
+  }
+  if (Predicate.isObject(raw) && Symbol.asyncIterator in (raw as object)) {
+    return (async () => {
+      for await (const item of raw as unknown as AsyncIterable<unknown>) {
+        const nested = collectEffectResult(item, collect)
+        if (isThenable(nested)) {
+          await nested
+        }
+      }
+    })()
+  }
+  if (Predicate.isObject(raw) && Symbol.iterator in (raw as object)) {
+    const pending: Array<Promise<void>> = []
+    for (const item of raw as unknown as Iterable<unknown>) {
+      const nested = collectEffectResult(item, collect)
+      if (isThenable(nested)) {
+        pending.push(nested)
+      }
+    }
+    if (pending.length > 0) {
+      return Promise.all(pending).then(() => undefined)
+    }
+    return
+  }
+  throw new TypeError("Invalid effect")
+}

@@ -1,4 +1,4 @@
-import { Effect, Exit, Option, Predicate, Scope } from "effect"
+import { Effect, Exit, Option, Scope } from "effect"
 import * as EngineContext from "../../engine/EngineContext.ts"
 import type * as Events from "../../engine/Events.ts"
 import * as Instance from "../../engine/Instance.ts"
@@ -16,12 +16,13 @@ import {
   isPluginGraph,
   resolvePluginMountName
 } from "./pluginEntry.ts"
+import { getTraceable } from "./traceable.ts"
 import {
+  collectEffectResult,
   cordisArgs,
   type CordisDisposable,
   type CordisEffectResult,
   isCordisArgs,
-  isThenable,
   runDisposable,
   toEffect
 } from "./utils.ts"
@@ -34,6 +35,8 @@ const RESERVED = new Set([
   "provide",
   "runWithProvideScope",
   "extend",
+  "isolate",
+  "intercept",
   "effect",
   "plugin",
   "on",
@@ -47,6 +50,8 @@ const RESERVED = new Set([
 export interface ExtendMeta {
   /** Cordis `extend({ fiber })` — child Instance for this derived Context. */
   readonly fiber?: Instance.Instance
+  /** Override isolate/intercept snapshot (used by `isolate` / `intercept`). */
+  readonly engineContext?: EngineContext.EngineContext
 }
 
 export interface Context {
@@ -66,15 +71,23 @@ export interface Context {
    */
   readonly runWithProvideScope: <A>(scope: Scope.Scope, fn: () => A) => A
   /**
-   * Cordis `extend({ fiber })` — same Registry/Events/engineContext, overridden `fiber`.
+   * Cordis `extend({ fiber })` — same Registry/Events, optional fiber / engineContext.
    * `ctx.on` listeners attach to a Scope forked from the new fiber.
    */
   readonly extend: (meta?: ExtendMeta) => Context
   /**
-   * Cordis `fiber.effect` (V1): run `execute` now; register returned disposer on
+   * Cordis `isolate(name, label?)` — derive Context with a shadowed realm for `name`.
+   * Omit `label` → fresh Symbol; pass `label` → share that implementation space.
+   */
+  readonly isolate: (name: string, label?: symbol) => Context
+  /**
+   * Cordis `intercept(name, config)` — append a plain config fragment for `name`.
+   */
+  readonly intercept: (name: string, config: EngineContext.InterceptFragment) => Context
+  /**
+   * Cordis `fiber.effect`: run `execute` now; register disposer(s) on
    * `provideScope` (plugin activeScope) or `fiber.scope`.
-   * Accepts disposer / `Promise<disposer>` / empty. Generators deferred.
-   * `label` accepted for duck-typing; not exposed in diagnostics yet.
+   * Accepts disposer / `Promise` / sync·async generator yields. `label` duck-typed.
    * Returns an idempotent disposer (manual clear or Scope close, whichever first).
    */
   readonly effect: (
@@ -244,13 +257,32 @@ export const assemble = (options: AssembleOptions): Context => {
     },
     extend(meta: ExtendMeta = {}) {
       const nextFiber = meta.fiber ?? fiber
+      const nextEngine = meta.engineContext ?? engineContext
       const nextRuntimeScope = Effect.runSync(Scope.fork(nextFiber.scope))
       return assemble({
         fiber: nextFiber,
         registry,
         events,
-        engineContext,
+        engineContext: nextEngine,
         runtimeScope: nextRuntimeScope
+      })
+    },
+    isolate(name: string, label?: symbol): Context {
+      return assemble({
+        fiber,
+        registry,
+        events,
+        engineContext: EngineContext.isolate(engineContext, name, label),
+        runtimeScope: Effect.runSync(Scope.fork(fiber.scope))
+      })
+    },
+    intercept(name: string, config: EngineContext.InterceptFragment): Context {
+      return assemble({
+        fiber,
+        registry,
+        events,
+        engineContext: EngineContext.intercept(engineContext, name, config),
+        runtimeScope: Effect.runSync(Scope.fork(fiber.scope))
       })
     },
     effect(execute: () => CordisEffectResult, _label?: string) {
@@ -259,24 +291,27 @@ export const assemble = (options: AssembleOptions): Context => {
         throw new Error("cannot create effect on inactive context")
       }
 
-      let collected: CordisDisposable | undefined
+      const disposers: Array<CordisDisposable> = []
       let setup: Promise<void> | undefined
-      const raw = execute()
-      if (Predicate.isFunction(raw)) {
-        collected = raw as CordisDisposable
-      } else if (isThenable(raw)) {
-        setup = Promise.resolve(raw).then((value) => {
-          if (value == null) {
-            return
-          }
-          if (!Predicate.isFunction(value)) {
-            throw new TypeError("Invalid effect")
-          }
-          collected = value as CordisDisposable
+      try {
+        const raw = execute()
+        const collected = collectEffectResult(raw, (dispose) => {
+          disposers.push(dispose)
         })
-        setup.catch(() => undefined)
-      } else if (raw != null) {
-        throw new TypeError("Invalid effect")
+        if (collected !== undefined) {
+          setup = Promise.resolve(collected)
+          setup.catch(() => undefined)
+        }
+      } catch (error) {
+        // Match Cordis: failed setup still tears down anything already collected.
+        for (const dispose of disposers.splice(0).reverse()) {
+          try {
+            dispose()
+          } catch {
+            // ignore cleanup errors during failed setup
+          }
+        }
+        throw error
       }
 
       let disposed = false
@@ -288,8 +323,8 @@ export const assemble = (options: AssembleOptions): Context => {
         const wait = setup ?? Promise.resolve()
         return Effect.promise(async () => {
           await wait
-          if (collected !== undefined) {
-            await Effect.runPromise(runDisposable(collected))
+          for (const dispose of disposers.splice(0).reverse()) {
+            await Effect.runPromise(runDisposable(dispose))
           }
         })
       })
@@ -375,6 +410,17 @@ export const assemble = (options: AssembleOptions): Context => {
     }
   } satisfies Context
 
+  const resolveService = (prop: string): unknown => {
+    if (services.has(prop)) {
+      return getTraceable(ctx, services.get(prop))
+    }
+    // Native Plugin.effect provides land in Registry only — resolve same key (R1).
+    const tag = Plugin.service(prop)
+    const realm = EngineContext.realmFor(engineContext, prop)
+    const exit = Effect.runSync(Effect.exit(registry.get(tag, realm)))
+    return Exit.isSuccess(exit) ? getTraceable(ctx, exit.value) : undefined
+  }
+
   ctx = new Proxy(self, {
     get(target, prop, receiver) {
       if (typeof prop === "symbol") {
@@ -385,15 +431,37 @@ export const assemble = (options: AssembleOptions): Context => {
         return typeof value === "function" ? value.bind(target) : value
       }
 
-      if (services.has(prop)) {
-        return services.get(prop)
+      const error = new Error(`cannot get property "${prop}" without inject`)
+      return self.waterfall(
+        "internal/get",
+        cordisArgs(ctx, prop, error),
+        () => resolveService(prop)
+      )
+    },
+    set(_target, prop, value) {
+      if (typeof prop === "symbol") {
+        return false
+      }
+      if (RESERVED.has(prop)) {
+        return false
       }
 
-      // Native Plugin.effect provides land in Registry only — resolve same key (R1).
-      const tag = Plugin.service(prop)
-      const realm = EngineContext.realmFor(engineContext, prop)
-      const exit = Effect.runSync(Effect.exit(registry.get(tag, realm)))
-      return Exit.isSuccess(exit) ? exit.value : undefined
+      const error = new Error(`cannot set property "${prop}" without provide`)
+      return self.waterfall(
+        "internal/set",
+        cordisArgs(ctx, prop, value, error),
+        () => {
+          const tag = Plugin.service(prop)
+          const realm = EngineContext.realmFor(engineContext, prop)
+          const existing = Effect.runSync(Effect.exit(registry.get(tag, realm)))
+          if (Exit.isSuccess(existing) || services.has(prop)) {
+            services.delete(prop)
+            Effect.runSync(registry.unregister(tag, realm))
+          }
+          self.provide(prop, value)
+          return true
+        }
+      ) as boolean
     }
   }) as Context
   return ctx
