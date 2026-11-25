@@ -84,6 +84,7 @@ export const assemble = (options: AssembleOptions): Context => {
     events,
     engineContext,
     provide: provideApi.provide,
+    set: provideApi.set,
     runWithProvideScope: provideApi.runWithProvideScope,
     extend(meta: ExtendMeta = {}) {
       return reassemble(meta)

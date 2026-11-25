@@ -7,6 +7,7 @@
 import { Effect, Exit, Scope } from "effect"
 import * as Context from "../../../src/bridge/Context.ts"
 import type { ExtendMeta } from "../../../src/bridge/internal/core/types.ts"
+import { clearFiberClosing, markFiberClosing } from "../../../src/bridge/internal/fiberInject.ts"
 import type * as EngineContext from "../../../src/engine/EngineContext.ts"
 import * as Instance from "../../../src/engine/Instance.ts"
 
@@ -32,7 +33,10 @@ const attachDispose = (fiber: Instance.Instance): CompatFiber => {
   }
   Object.defineProperty(fiber, "dispose", {
     configurable: true,
-    value: () => Effect.runPromise(Instance.dispose(fiber))
+    value: () => {
+      markFiberClosing(fiber)
+      return Effect.runPromise(Instance.dispose(fiber)).finally(() => clearFiberClosing(fiber))
+    }
   })
   return fiber as CompatFiber
 }

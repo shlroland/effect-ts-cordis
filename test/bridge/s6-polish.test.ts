@@ -104,7 +104,7 @@ describe("S6 polish — internal/get|set", () => {
     })))
   })
 
-  test("Proxy set goes through internal/set then provide", async () => {
+  test("Proxy set goes through internal/set after provide", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
       let seen: unknown
@@ -114,6 +114,8 @@ describe("S6 polish — internal/get|set", () => {
         }
         return next()
       })
+      // Cordis: assignment only updates an already-provided slot.
+      ctx.provide("bar")
       ;(ctx as any).bar = { ok: true }
       expect(seen).toEqual({ ok: true })
       expect((ctx as any).bar.ok).toBe(true)

@@ -127,6 +127,13 @@ export const classToGraph = (
     const scope = yield* Scope.Scope
     const fiber = yield* Instance.Current
     const childCtx = parentCtx.extend({ fiber })
+    // Cordis `fiber.ctx` — keep a live Context on the Instance for post-mount access.
+    Object.defineProperty(fiber, "ctx", {
+      configurable: true,
+      enumerable: false,
+      writable: true,
+      value: childCtx
+    })
     const instance = childCtx.runWithProvideScope(scope, () => new Ctor(childCtx, config))
     const init = instance?.[symbols.init]
     if (Predicate.isFunction(init)) {
@@ -156,6 +163,13 @@ export const applyToGraph = (
     const scope = yield* Scope.Scope
     const fiber = yield* Instance.Current
     const childCtx = parentCtx.extend({ fiber })
+    // Cordis `fiber.ctx` — keep a live Context on the Instance for post-mount access.
+    Object.defineProperty(fiber, "ctx", {
+      configurable: true,
+      enumerable: false,
+      writable: true,
+      value: childCtx
+    })
     const result = childCtx.runWithProvideScope(scope, () => run(childCtx, config))
     if (isThenable(result)) {
       const resolved = yield* Effect.promise(() => Promise.resolve(result))

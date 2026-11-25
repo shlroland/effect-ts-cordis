@@ -16,6 +16,23 @@ export type FiberInjectMeta = {
 
 const metaByFiber = new WeakMap<Instance.Instance, FiberInjectMeta>()
 
+/**
+ * Fibers whose Scope is currently closing (effect disposers still running).
+ * Dispose announces `Disposed` before {@link Scope.close}; inject access must
+ * still succeed during that window (Cordis Unloading), then fail afterwards.
+ */
+const closingFibers = new WeakSet<Instance.Instance>()
+
+export const markFiberClosing = (fiber: Instance.Instance): void => {
+  closingFibers.add(fiber)
+}
+
+export const clearFiberClosing = (fiber: Instance.Instance): void => {
+  closingFibers.delete(fiber)
+}
+
+export const isFiberClosing = (fiber: Instance.Instance): boolean => closingFibers.has(fiber)
+
 /** Which Instance `provide`d a Registry slot (for own-provision access without inject). */
 const providerBySlot = new Map<string, {
   readonly fiber: Instance.Instance

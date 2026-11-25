@@ -13,6 +13,7 @@ export const RESERVED = new Set([
   "events",
   "engineContext",
   "provide",
+  "set",
   "runWithProvideScope",
   "extend",
   "isolate",
@@ -53,7 +54,12 @@ export interface Context {
    * Under {@link Context.runWithProvideScope}, also attaches an async Scope finalizer
    * so plugin unload clears bag + Registry. Returns a sync disposer for manual clear.
    */
-  readonly provide: (name: string, value: unknown) => () => void
+  readonly provide: (name: string, value?: unknown) => () => void
+  /**
+   * Cordis `ctx.set(name, value)` — update an already-provided service slot
+   * (Proxy assignment `ctx.foo = value` routes here). Throws without provide.
+   */
+  readonly set: (name: string, value: unknown) => void
   /**
    * Temporarily bind {@link Context.provide} finalizers to `scope` (L1 plugin activeScope).
    * Used by class plugin construction so unload closes services with the plugin.
