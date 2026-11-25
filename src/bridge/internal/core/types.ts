@@ -4,7 +4,7 @@ import type * as Events from "../../../engine/Events.ts"
 import type * as Instance from "../../../engine/Instance.ts"
 import type * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
-import type { CordisPluginClass, CordisPluginFunction, CordisPluginObject } from "../pluginEntry.ts"
+import type { CordisInject, CordisPluginClass, CordisPluginFunction, CordisPluginObject } from "../pluginEntry.ts"
 import type { CordisEffectResult } from "../utils.ts"
 
 export const RESERVED = new Set([
@@ -21,6 +21,7 @@ export const RESERVED = new Set([
   "effect",
   "plugin",
   "use",
+  "inject",
   "on",
   "emit",
   "serial",
@@ -66,7 +67,7 @@ export interface Context {
    * Cordis `isolate(name, label?)` — derive Context with a shadowed realm for `name`.
    * Omit `label` → fresh Symbol; pass `label` → share that implementation space.
    */
-  readonly isolate: (name: string, label?: symbol) => Context
+  readonly isolate: (name: string, label?: string | symbol) => Context
   /**
    * Cordis `intercept(name, config)` — append a plain config fragment for `name`.
    */
@@ -121,6 +122,14 @@ export interface Context {
   }
   /** Cordis `ctx.use` — alias of {@link Context.plugin}. */
   readonly use: Context["plugin"]
+  /**
+   * Cordis `ctx.inject(deps, callback)` — mount `{ inject, apply: callback }` and
+   * wait until deps are ready (or stay Pending when missing).
+   */
+  readonly inject: (
+    inject: CordisInject,
+    callback: CordisPluginFunction
+  ) => Promise<Instance.Instance>
   /**
    * Cordis-shaped listener registration.
    * Second arg `next` is only supplied under {@link Context.waterfall}; omit it to veto.

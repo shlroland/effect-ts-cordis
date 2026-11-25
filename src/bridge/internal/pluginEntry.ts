@@ -54,7 +54,7 @@ export const isCordisPluginFunction = (value: unknown): value is CordisPluginFun
 export const isCordisComponent = (value: unknown): value is CordisComponent =>
   isCordisPluginObject(value) || isCordisPluginClass(value) || isCordisPluginFunction(value)
 
-const injectNames = (inject: CordisInject | undefined): ReadonlyArray<string> => {
+export const injectNames = (inject: CordisInject | undefined): ReadonlyArray<string> => {
   if (inject === undefined) {
     return []
   }
@@ -64,8 +64,11 @@ const injectNames = (inject: CordisInject | undefined): ReadonlyArray<string> =>
   return Object.keys(inject)
 }
 
-const componentInject = (component: CordisComponent): ReadonlyArray<string> =>
+export const componentInject = (component: CordisComponent): ReadonlyArray<string> =>
   injectNames((component as CordisPluginBase).inject)
+
+export const componentInjectMap = (component: CordisComponent): CordisInject | undefined =>
+  (component as CordisPluginBase).inject
 
 const displayName = (component: CordisComponent): string | undefined => {
   const base = component as CordisPluginBase

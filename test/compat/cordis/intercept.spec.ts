@@ -18,13 +18,14 @@ describe("Intercept", () => {
     }
   })
 
-  test.skip("merge injected config under context intercepts — needs inject", () => undefined)
+  test.skip("merge injected config under context intercepts — needs fiber.inject config merge", () => undefined)
 
-  test.skip("take injected config from the declaring fiber — needs inject", () => undefined)
+  test.skip("take injected config from the declaring fiber — needs fiber.inject config merge", () => undefined)
 
-  test.skip("stop looking for injected config at an isolation boundary — needs inject", () => undefined)
+  test.skip("stop looking for injected config at an isolation boundary — needs fiber.inject config merge", () =>
+    undefined)
 
-  test.skip("take no injected config for own provisions — needs inject", () => undefined)
+  test.skip("take no injected config for own provisions — needs fiber.inject config merge", () => undefined)
 
   test.skip("take injected config from the def site — needs Service inject config", () => undefined)
 

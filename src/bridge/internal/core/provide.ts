@@ -1,7 +1,9 @@
-import { Effect, Scope } from "effect"
+import { Effect, HashMap, Scope } from "effect"
 import * as EngineContext from "../../../engine/EngineContext.ts"
+import type * as Instance from "../../../engine/Instance.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
+import { clearProvider, recordProvider } from "../fiberInject.ts"
 import type { Context } from "./types.ts"
 
 export type ProvideApiOptions = {
@@ -9,6 +11,7 @@ export type ProvideApiOptions = {
   readonly engineContext: EngineContext.EngineContext
   readonly services: Map<string, unknown>
   readonly tags: Map<string, Plugin.PluginService<any>>
+  readonly getFiber: () => Instance.Instance
 }
 
 export type ProvideApi = {
@@ -19,7 +22,7 @@ export type ProvideApi = {
 
 /** Cordis `provide` / `runWithProvideScope` — bag + Registry, optional activeScope. */
 export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
-  const { registry, engineContext, services, tags } = options
+  const { registry, engineContext, services, tags, getFiber } = options
   let provideScope: Scope.Scope | undefined
 
   return {
@@ -43,7 +46,19 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
         tags.set(name, tag)
       }
       const realm = EngineContext.realmFor(engineContext, name)
-      Effect.runSync(registry.provide(tag, value, realm))
+      const fiber = getFiber()
+      Effect.runSync(
+        registry.provide(tag, value, realm, {
+          name: fiber.name,
+          status: fiber.status
+        })
+      )
+      recordProvider(
+        realm,
+        name,
+        fiber,
+        HashMap.has(engineContext.isolateMap, name)
+      )
 
       let disposed = false
       // Async-capable: Registry.unregister may await dependents (cannot runSync in Scope close).
@@ -53,6 +68,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
         }
         disposed = true
         services.delete(name)
+        clearProvider(realm, name)
         return registry.unregister(tag!, realm)
       })
 
@@ -62,9 +78,8 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
         Effect.runSync(Scope.addFinalizer(provideScope, disposeEffect))
       }
 
-      return () => {
-        Effect.runSync(disposeEffect)
-      }
+      // May await L-Unload dependents — return thenable like Cordis dispose.
+      return () => Effect.runPromise(disposeEffect)
     }
   }
 }

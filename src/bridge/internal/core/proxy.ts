@@ -1,7 +1,8 @@
-import { Effect, Exit } from "effect"
+import { Effect, Exit, HashMap } from "effect"
 import * as EngineContext from "../../../engine/EngineContext.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
+import { admitsInject, clearProvider, getFiberInjectMeta, isFiberAncestor, providerRecord } from "../fiberInject.ts"
 import { getTraceable } from "../traceable.ts"
 import { cordisArgs } from "../utils.ts"
 import type { Context, MixinEntry } from "./types.ts"
@@ -20,15 +21,78 @@ export type ContextProxyOptions = {
 export const createContextProxy = (options: ContextProxyOptions): Context => {
   const { self, registry, engineContext, services, mixinProps, getCtx } = options
 
+  const readRegistry = (prop: string, strict: boolean): unknown => {
+    const tag = Plugin.service(prop)
+    const realm = EngineContext.realmFor(engineContext, prop)
+    const exit = Effect.runSync(Effect.exit(registry.get(tag, realm, { strict })))
+    return Exit.isSuccess(exit) ? getTraceable(getCtx(), exit.value) : undefined
+  }
+
+  /**
+   * Cordis locate admission:
+   * - local bag (own provide on this Context assemble)
+   * - root fiber unrestricted (when not under an isolate shadow for the name)
+   * - name in inject chain (non-isolated)
+   * - provider fiber is self/ancestor (own provision lineage)
+   */
+  const mayAccess = (prop: string): boolean => {
+    if (services.has(prop)) {
+      return true
+    }
+    const fiber = getCtx().fiber
+    const meta = getFiberInjectMeta(fiber)
+    // Cordis root (`!fiber.runtime`) is unrestricted; realm still scopes Registry.
+    if (meta === undefined || meta.isRoot) {
+      return true
+    }
+
+    const realm = EngineContext.realmFor(engineContext, prop)
+    const record = providerRecord(realm, prop)
+    const shadowed = HashMap.has(engineContext.isolateMap, prop)
+
+    if (shadowed) {
+      // Isolation cuts inject walk; only isolated own-provision lineage.
+      return record !== undefined
+        && record.isolated
+        && isFiberAncestor(fiber, record.fiber)
+    }
+
+    if (admitsInject(fiber, prop)) {
+      return true
+    }
+    if (record !== undefined && isFiberAncestor(fiber, record.fiber)) {
+      return true
+    }
+    return false
+  }
+
   const resolveService = (prop: string): unknown => {
     if (services.has(prop)) {
       return getTraceable(getCtx(), services.get(prop))
     }
-    // Native Plugin.effect provides land in Registry only — resolve same key (R1).
-    const tag = Plugin.service(prop)
+    if (!mayAccess(prop)) {
+      throw new Error(`cannot get property "${prop}" without inject`)
+    }
+    const fiber = getCtx().fiber
+    const meta = getFiberInjectMeta(fiber)
+    const isRoot = meta === undefined || meta.isRoot
     const realm = EngineContext.realmFor(engineContext, prop)
-    const exit = Effect.runSync(Effect.exit(registry.get(tag, realm)))
-    return Exit.isSuccess(exit) ? getTraceable(getCtx(), exit.value) : undefined
+    const record = providerRecord(realm, prop)
+    // Own-provision lineage is visible during Loading (Cordis `fiber.provisions`);
+    // inject-admitted foreign services stay strict (owner must be Active).
+    const ownLineage = record !== undefined && isFiberAncestor(fiber, record.fiber)
+    const value = readRegistry(prop, !ownLineage)
+    if (value !== undefined) {
+      return value
+    }
+    // Plugin fibers: isolation boundary with no local impl → without inject.
+    if (!isRoot && HashMap.has(engineContext.isolateMap, prop)) {
+      throw new Error(`cannot get property "${prop}" without inject`)
+    }
+    if (admitsInject(fiber, prop)) {
+      throw new Error(`cannot get required service "${prop}" in inactive context`)
+    }
+    return undefined
   }
 
   const resolveMixin = (prop: string): unknown => {
@@ -91,6 +155,7 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
           const existing = Effect.runSync(Effect.exit(registry.get(tag, realm)))
           if (Exit.isSuccess(existing) || services.has(prop)) {
             services.delete(prop)
+            clearProvider(realm, prop)
             Effect.runSync(registry.unregister(tag, realm))
           }
           self.provide(prop, value)

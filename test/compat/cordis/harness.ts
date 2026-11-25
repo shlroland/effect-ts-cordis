@@ -18,8 +18,9 @@ export type CompatFiber = Instance.Instance & {
 
 export type CompatContext = Context.Context & {
   use: (...args: Parameters<Context.Context["plugin"]>) => Promise<CompatFiber>
+  inject: (...args: Parameters<Context.Context["inject"]>) => Promise<CompatFiber>
   fiber: CompatFiber
-  isolate: (name: string, label?: symbol) => CompatContext
+  isolate: (name: string, label?: string | symbol) => CompatContext
   intercept: (name: string, config: EngineContext.InterceptFragment) => CompatContext
   extend: (meta?: ExtendMeta) => CompatContext
 }
@@ -40,15 +41,18 @@ const attachDispose = (fiber: Instance.Instance): CompatFiber => {
 export const asCompat = (ctx: Context.Context): CompatContext => {
   attachDispose(ctx.fiber)
 
-  const use = (...args: Parameters<Context.Context["plugin"]>) =>
-    ctx.plugin(...args).then(async (mount) => {
-      const children = await Effect.runPromise(mount.children)
+  const wrapMount = (mount: Instance.Instance) =>
+    Effect.runPromise(mount.children).then((children) => {
       // Cordis `use` returns the plugin fiber (effects live on the child node).
       const fiber = children.length > 0 ? children[0]! : mount
       return attachDispose(fiber)
     })
 
-  const isolate = (name: string, label?: symbol) => asCompat(ctx.isolate(name, label))
+  const use = (...args: Parameters<Context.Context["plugin"]>) => ctx.plugin(...args).then(wrapMount)
+
+  const inject = (...args: Parameters<Context.Context["inject"]>) => ctx.inject(...args).then(wrapMount)
+
+  const isolate = (name: string, label?: string | symbol) => asCompat(ctx.isolate(name, label))
   const intercept = (name: string, config: EngineContext.InterceptFragment) => asCompat(ctx.intercept(name, config))
   const extend = (meta?: ExtendMeta) => asCompat(ctx.extend(meta))
 
@@ -56,6 +60,9 @@ export const asCompat = (ctx: Context.Context): CompatContext => {
     get(target, prop, _receiver) {
       if (prop === "use") {
         return use
+      }
+      if (prop === "inject") {
+        return inject
       }
       if (prop === "isolate") {
         return isolate
@@ -75,6 +82,7 @@ export const asCompat = (ctx: Context.Context): CompatContext => {
     },
     has(target, prop) {
       return prop === "use"
+        || prop === "inject"
         || prop === "isolate"
         || prop === "intercept"
         || prop === "extend"

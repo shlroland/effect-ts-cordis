@@ -5,7 +5,7 @@ import { createEffectApi } from "./effect.ts"
 import { createEventsBridge } from "./eventsBridge.ts"
 import { ensureFiberGetEffects } from "./fiberEffects.ts"
 import { createMixinApi } from "./mixin.ts"
-import { createPluginApi } from "./plugin.ts"
+import { createInjectApi, createPluginApi } from "./plugin.ts"
 import { createProvideApi } from "./provide.ts"
 import { createContextProxy } from "./proxy.ts"
 import type { AssembleOptions, Context, ExtendMeta, MixinEntry } from "./types.ts"
@@ -44,7 +44,8 @@ export const assemble = (options: AssembleOptions): Context => {
     registry,
     engineContext,
     services,
-    tags
+    tags,
+    getFiber: () => fiber
   })
 
   const effect = createEffectApi({
@@ -64,6 +65,7 @@ export const assemble = (options: AssembleOptions): Context => {
     engineContext,
     getCtx: () => ctx
   })
+  const inject = createInjectApi(plugin)
 
   const self = {
     fiber,
@@ -75,7 +77,7 @@ export const assemble = (options: AssembleOptions): Context => {
     extend(meta: ExtendMeta = {}) {
       return reassemble(meta)
     },
-    isolate(name: string, label?: symbol): Context {
+    isolate(name: string, label?: string | symbol): Context {
       return reassemble({
         engineContext: EngineContext.isolate(engineContext, name, label)
       })
@@ -89,6 +91,7 @@ export const assemble = (options: AssembleOptions): Context => {
     effect,
     plugin,
     use: plugin,
+    inject,
     ...eventsApi
   } satisfies Context
 
