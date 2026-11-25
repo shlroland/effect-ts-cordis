@@ -1,11 +1,22 @@
-import { Effect, Predicate, Scope } from "effect"
+import { Effect, Predicate, Schema, Scope } from "effect"
 import * as Instance from "../../engine/Instance.ts"
 import * as Plugin from "../../engine/Plugin.ts"
 import type { Context } from "./core/types.ts"
 import { setStickyError } from "./fiberMeta.ts"
-import { getCordisMount, registerCordisMount, toCatchError } from "./fiberMount.ts"
+import { getCordisMount, registerCordisMount } from "./fiberMount.ts"
 import { symbols } from "./service.ts"
 import { type CordisEffectResult, isThenable } from "./utils.ts"
+
+export class PluginEntryFailed extends Schema.TaggedError<PluginEntryFailed>()("PluginEntryFailed", {
+  message: Schema.String,
+  cause: Schema.Defect()
+}) {}
+
+const pluginEntryFailed = (error: unknown): PluginEntryFailed =>
+  new PluginEntryFailed({
+    message: error instanceof Error ? error.message : String(error),
+    cause: error
+  })
 
 export type CordisInject = ReadonlyArray<string> | Record<string, unknown>
 
@@ -159,7 +170,7 @@ export const classToGraph = (
     const instance = yield* Effect.try({
       try: () => childCtx.runWithProvideScope(scope, () => new Ctor(childCtx, liveConfig)),
       catch: (error) => {
-        const err = toCatchError(error)
+        const err = pluginEntryFailed(error)
         setStickyError(fiber, err)
         return err
       }
@@ -171,7 +182,7 @@ export const classToGraph = (
       const result = yield* Effect.try({
         try: () => init.call(instance),
         catch: (error) => {
-          const err = toCatchError(error)
+          const err = pluginEntryFailed(error)
           setStickyError(fiber, err)
           return err
         }
@@ -181,7 +192,7 @@ export const classToGraph = (
           const resolved = yield* Effect.tryPromise({
             try: () => Promise.resolve(result),
             catch: (error) => {
-              const err = toCatchError(error)
+              const err = pluginEntryFailed(error)
               setStickyError(fiber, err)
               return err
             }
@@ -238,7 +249,7 @@ export const applyToGraph = (
     const result = yield* Effect.try({
       try: () => childCtx.runWithProvideScope(scope, () => run(childCtx, liveConfig)),
       catch: (error) => {
-        const err = toCatchError(error)
+        const err = pluginEntryFailed(error)
         setStickyError(fiber, err)
         return err
       }
@@ -247,7 +258,7 @@ export const applyToGraph = (
       const resolved = yield* Effect.tryPromise({
         try: () => Promise.resolve(result),
         catch: (error) => {
-          const err = toCatchError(error)
+          const err = pluginEntryFailed(error)
           setStickyError(fiber, err)
           return err
         }

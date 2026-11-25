@@ -6,7 +6,7 @@ import type { Scope } from "effect"
 import type * as Instance from "../../engine/Instance.ts"
 import { ensureFiberGetEffects } from "./core/fiberEffects.ts"
 import type { Context } from "./core/types.ts"
-import { clearStickyError, setFiberInertia, setStickyError } from "./fiberMeta.ts"
+import { clearStickyError, getFiberInertia, setFiberInertia, setStickyError } from "./fiberMeta.ts"
 import { isThenable, runDisposable } from "./utils.ts"
 
 export type CordisMountRecord = {
@@ -18,8 +18,6 @@ export type CordisMountRecord = {
 }
 
 const mounts = new WeakMap<Instance.Instance, CordisMountRecord>()
-
-const toCatchError = (error: unknown): Error => error instanceof Error ? error : new Error(String(error))
 
 export const getCordisMount = (
   fiber: Instance.Instance
@@ -52,7 +50,11 @@ export const reloadCordisMount = (
     return Promise.resolve(fiber)
   }
 
+  const previous = getFiberInertia(fiber)
   const task = (async () => {
+    if (previous !== undefined) {
+      await previous
+    }
     clearStickyError(fiber)
     const roots = ensureFiberGetEffects(fiber).slice()
     for (const dispose of roots.reverse()) {
@@ -80,17 +82,15 @@ export const reloadCordisMount = (
     }
   })()
 
-  setFiberInertia(
-    fiber,
-    task.then(
-      () => undefined,
-      () => undefined
-    )
+  const inertia = task.then(
+    () => undefined,
+    () => undefined
   )
+  setFiberInertia(fiber, inertia)
 
   return task.finally(() => {
-    setFiberInertia(fiber, undefined)
+    if (getFiberInertia(fiber) === inertia) {
+      setFiberInertia(fiber, undefined)
+    }
   })
 }
-
-export { toCatchError }

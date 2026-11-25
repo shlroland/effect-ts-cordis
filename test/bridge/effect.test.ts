@@ -2,7 +2,7 @@
  * Cordis ctx.effect V1 — disposer on fiber.scope / plugin activeScope.
  */
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Cause, Effect, Exit, Scope } from "effect"
 import * as Context from "../../src/bridge/Context.ts"
 import { Service } from "../../src/bridge/Service.ts"
 import * as Instance from "../../src/engine/Instance.ts"
@@ -153,6 +153,56 @@ describe("ctx.effect (V1)", () => {
         })
       ).toThrow("boom")
       expect(seq).toEqual([2, 1])
+    })))
+  })
+
+  test("scope close still runs earlier disposers when a later one throws", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const ran: Array<string> = []
+      const wrapper = ctx.effect(function*() {
+        yield () => {
+          ran.push("A")
+        }
+        yield () => {
+          ran.push("B")
+          throw new Error("B failed")
+        }
+      })
+
+      const exit = yield* Effect.exit(Scope.close(ctx.fiber.scope, Exit.void))
+      expect(ran).toEqual(["B", "A"])
+      expect(Exit.isFailure(exit)).toBe(true)
+      if (Exit.isFailure(exit)) {
+        expect(Cause.squash(exit.cause)).toMatchObject({ message: "B failed" })
+      }
+      yield* Effect.promise(() => Promise.resolve(wrapper()))
+      expect(ran).toEqual(["B", "A"])
+    })))
+  })
+
+  test("scope close still runs earlier disposers when a later one rejects", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const ran: Array<string> = []
+      const wrapper = ctx.effect(function*() {
+        yield () => {
+          ran.push("A")
+        }
+        yield () => {
+          ran.push("B")
+          return Promise.reject(new Error("B failed"))
+        }
+      })
+
+      const exit = yield* Effect.exit(Scope.close(ctx.fiber.scope, Exit.void))
+      expect(ran).toEqual(["B", "A"])
+      expect(Exit.isFailure(exit)).toBe(true)
+      if (Exit.isFailure(exit)) {
+        expect(Cause.squash(exit.cause)).toMatchObject({ message: "B failed" })
+      }
+      yield* Effect.promise(() => Promise.resolve(wrapper()))
+      expect(ran).toEqual(["B", "A"])
     })))
   })
 })

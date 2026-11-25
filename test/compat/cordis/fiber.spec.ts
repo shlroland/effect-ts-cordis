@@ -251,6 +251,126 @@ describe("Fiber", () => {
     }
   })
 
+  test("tags a failed plugin entry with its original cause", async () => {
+    const root = await createRoot()
+    try {
+      const boom = new Error("boom")
+      const fiber = await root.use(() => {
+        throw boom
+      }) as CompatFiber
+      const error = await fiber.await().then(() => {
+        throw new Error("expected plugin entry failure")
+      }, (reason: unknown) => reason)
+      expect(error).toMatchObject({
+        _tag: "PluginEntryFailed",
+        message: "boom",
+        cause: boom
+      })
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("tags a rejected plugin entry with its original cause", async () => {
+    const root = await createRoot()
+    try {
+      const boom = new Error("async boom")
+      const fiber = await root.use(async () => {
+        throw boom
+      }) as CompatFiber
+      const error = await fiber.await().then(() => {
+        throw new Error("expected plugin entry failure")
+      }, (reason: unknown) => reason)
+      expect(error).toMatchObject({
+        _tag: "PluginEntryFailed",
+        message: "async boom",
+        cause: boom
+      })
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("serializes overlapping updates on one instance", async () => {
+    const root = await createRoot()
+    let releaseA = () => {}
+    let releaseB = () => {}
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve
+    })
+    const gateB = new Promise<void>((resolve) => {
+      releaseB = resolve
+    })
+    const waitUntil = async (ready: () => boolean) => {
+      const started = Date.now()
+      while (!ready()) {
+        if (Date.now() - started > 2000) {
+          throw new Error("timed out waiting for overlapping update")
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+    }
+    try {
+      let inFlight = 0
+      let peak = 0
+      const seen: Array<string> = []
+      const fiber = await root.use(async (_ctx: unknown, config: { readonly id: string }) => {
+        inFlight += 1
+        peak = Math.max(peak, inFlight)
+        seen.push(config.id)
+        try {
+          if (config.id === "A") {
+            await gateA
+          }
+          if (config.id === "B") {
+            await gateB
+          }
+        } finally {
+          inFlight -= 1
+        }
+      }, { id: "init" }) as CompatFiber & { readonly config: { readonly id: string } }
+      await fiber.await()
+      peak = 0
+
+      const updateA = Promise.resolve(fiber.update({ id: "A" }))
+      await waitUntil(() => inFlight === 1 && seen.at(-1) === "A")
+      const updateB = Promise.resolve(fiber.update({ id: "B" }))
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(seen).toEqual(["init", "A"])
+      expect(inFlight).toBe(1)
+      expect(peak).toBe(1)
+      expect(fiber.inertia).toBeDefined()
+
+      let awaitSettled = false
+      const pendingAwait = fiber.await().then(() => {
+        awaitSettled = true
+      })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(awaitSettled).toBe(false)
+
+      releaseA()
+      await updateA
+      await waitUntil(() => seen.includes("B"))
+      expect(seen).toEqual(["init", "A", "B"])
+      expect(inFlight).toBe(1)
+      expect(peak).toBe(1)
+      expect(awaitSettled).toBe(false)
+      expect(fiber.inertia).toBeDefined()
+
+      releaseB()
+      await updateB
+      await pendingAwait
+      expect(awaitSettled).toBe(true)
+      expect(fiber.config).toEqual({ id: "B" })
+      expect(peak).toBe(1)
+      expect(fiber.inertia).toBeUndefined()
+    } finally {
+      releaseA()
+      releaseB()
+      await destroyRoot(root)
+    }
+  })
+
   test.skip("update config while injected service reloads — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
     undefined)
 

@@ -77,21 +77,32 @@ export const createEffectApi = (options: EffectApiOptions): Context["effect"] =>
       return true
     }
 
-    const runLIFO = async () => {
-      for (const dispose of disposers.splice(0).reverse()) {
-        await Effect.runPromise(runDisposable(dispose))
-      }
-    }
+    const runLIFO = (): Effect.Effect<void> =>
+      Effect.gen(function*() {
+        const pending = disposers.splice(0).reverse()
+        let failure: Cause.Cause<never> | undefined
+        for (const dispose of pending) {
+          const exit = yield* Effect.exit(runDisposable(dispose))
+          if (Exit.isFailure(exit) && failure === undefined) {
+            failure = exit.cause
+          }
+        }
+        if (failure !== undefined) {
+          return yield* Effect.failCause(failure)
+        }
+      })
 
     const disposeEffect = Effect.suspend(() => {
       if (!markDisposed()) {
         return Effect.void
       }
       const wait = setup ?? Promise.resolve()
-      return Effect.promise(async () => {
-        await wait.catch(() => undefined)
-        await runLIFO()
-      })
+      return Effect.andThen(
+        Effect.promise(async () => {
+          await wait.catch(() => undefined)
+        }),
+        runLIFO()
+      )
     })
 
     // Plugin load → activeScope (provideScope); otherwise fiber.scope until dispose.
@@ -121,10 +132,12 @@ export const createEffectApi = (options: EffectApiOptions): Context["effect"] =>
         return
       }
       return Effect.runPromise(
-        Effect.promise(async () => {
-          await setup!.catch(() => undefined)
-          await runLIFO()
-        })
+        Effect.andThen(
+          Effect.promise(async () => {
+            await setup!.catch(() => undefined)
+          }),
+          runLIFO()
+        )
       )
     }) as CordisDisposable
     Object.defineProperty(wrapper, symbols.effect, {
