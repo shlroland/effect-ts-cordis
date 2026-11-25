@@ -1,0 +1,139 @@
+/**
+ * Cordis ctx.effect V1 — disposer on fiber.scope / plugin activeScope.
+ */
+import { describe, expect, test } from "bun:test"
+import { Effect } from "effect"
+import * as Context from "../../src/bridge/Context.ts"
+import { Service } from "../../src/bridge/Service.ts"
+import * as Instance from "../../src/engine/Instance.ts"
+import * as Plugin from "../../src/engine/Plugin.ts"
+import * as App from "../../src/runtime/App.ts"
+
+const probeCleanup = { cleaned: false }
+
+class EffectProbe extends Service {
+  static override readonly provide = "probe"
+  static inject = ["database"]
+
+  constructor(ctx: Context.Context) {
+    super(ctx, "probe")
+    ctx.effect(() => () => {
+      probeCleanup.cleaned = true
+    })
+  }
+}
+
+const Database = Plugin.service<{ readonly ok: true }>("database")
+const DatabaseLive = Plugin.effect(Database, function*() {
+  return { ok: true as const }
+})
+
+describe("ctx.effect (V1)", () => {
+  test("fiber dispose runs disposer", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      let cleaned = 0
+      ctx.effect(() => () => {
+        cleaned += 1
+      })
+
+      expect(cleaned).toBe(0)
+      yield* Instance.dispose(ctx.fiber)
+      expect(cleaned).toBe(1)
+    })))
+  })
+
+  test("manual disposer is idempotent with Scope close", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      let cleaned = 0
+      const dispose = ctx.effect(() => () => {
+        cleaned += 1
+      })
+
+      yield* Effect.promise(() => Promise.resolve(dispose()))
+      expect(cleaned).toBe(1)
+
+      yield* Effect.promise(() => Promise.resolve(dispose()))
+      expect(cleaned).toBe(1)
+
+      yield* Instance.dispose(ctx.fiber)
+      expect(cleaned).toBe(1)
+    })))
+  })
+
+  test("async disposer is awaited", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      let cleaned = 0
+      const dispose = ctx.effect(() => async () => {
+        await Effect.runPromise(Effect.sleep("5 millis"))
+        cleaned += 1
+      })
+
+      yield* Effect.promise(() => Promise.resolve(dispose()))
+      expect(cleaned).toBe(1)
+    })))
+  })
+
+  test("Promise-returning execute collects disposer", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      let cleaned = 0
+      const dispose = ctx.effect(async () => {
+        await Effect.runPromise(Effect.sleep("5 millis"))
+        return () => {
+          cleaned += 1
+        }
+      })
+
+      yield* Effect.sleep("20 millis")
+      yield* Effect.promise(() => Promise.resolve(dispose()))
+      expect(cleaned).toBe(1)
+    })))
+  })
+
+  test("inactive fiber rejects effect", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      yield* Instance.dispose(ctx.fiber)
+      expect(() => ctx.effect(() => () => undefined)).toThrow(
+        "cannot create effect on inactive context"
+      )
+    })))
+  })
+
+  test("class plugin effect cleans up on deps-lost unload (activeScope)", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      probeCleanup.cleaned = false
+      const launched = yield* App.launch(DatabaseLive, { name: "app" })
+      const ctx = yield* Context.from(launched)
+
+      const mount = yield* Effect.promise(() => ctx.plugin(EffectProbe))
+      const node = (yield* mount.children)[0]!
+      expect((ctx as any).probe).toBeInstanceOf(EffectProbe)
+      expect(probeCleanup.cleaned).toBe(false)
+
+      yield* ctx.registry.unregister(Database)
+
+      yield* Effect.gen(function*() {
+        while ((yield* node.status) !== "Pending") {
+          if ((yield* node.status) === "Failed") {
+            return yield* Effect.die("probe Failed during unload")
+          }
+          yield* Effect.sleep("5 millis")
+        }
+      }).pipe(Effect.timeout("2 seconds"), Effect.orDie)
+
+      expect(probeCleanup.cleaned).toBe(true)
+      expect((ctx as any).probe).toBeUndefined()
+    })))
+  })
+
+  test("invalid effect body throws", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      expect(() => ctx.effect(() => 1 as any)).toThrow("Invalid effect")
+    })))
+  })
+})

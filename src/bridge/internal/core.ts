@@ -1,4 +1,4 @@
-import { Effect, Exit, Option, Scope } from "effect"
+import { Effect, Exit, Option, Predicate, Scope } from "effect"
 import * as EngineContext from "../../engine/EngineContext.ts"
 import type * as Events from "../../engine/Events.ts"
 import * as Instance from "../../engine/Instance.ts"
@@ -13,7 +13,15 @@ import {
   isPluginGraph,
   resolvePluginMountName
 } from "./pluginEntry.ts"
-import { cordisArgs, isCordisArgs, toEffect } from "./utils.ts"
+import {
+  cordisArgs,
+  type CordisDisposable,
+  type CordisEffectResult,
+  isCordisArgs,
+  isThenable,
+  runDisposable,
+  toEffect
+} from "./utils.ts"
 
 const RESERVED = new Set([
   "fiber",
@@ -23,6 +31,7 @@ const RESERVED = new Set([
   "provide",
   "runWithProvideScope",
   "extend",
+  "effect",
   "plugin",
   "on",
   "emit",
@@ -58,6 +67,17 @@ export interface Context {
    * `ctx.on` listeners attach to a Scope forked from the new fiber.
    */
   readonly extend: (meta?: ExtendMeta) => Context
+  /**
+   * Cordis `fiber.effect` (V1): run `execute` now; register returned disposer on
+   * `provideScope` (plugin activeScope) or `fiber.scope`.
+   * Accepts disposer / `Promise<disposer>` / empty. Generators deferred.
+   * `label` accepted for duck-typing; not exposed in diagnostics yet.
+   * Returns an idempotent disposer (manual clear or Scope close, whichever first).
+   */
+  readonly effect: (
+    execute: () => CordisEffectResult,
+    label?: string
+  ) => () => void | PromiseLike<void>
   /**
    * Mount a native {@link Plugin.PluginGraph} or a Cordis class plugin.
    * - `plugin(graph, name?)`
@@ -217,6 +237,53 @@ export const assemble = (options: AssembleOptions): Context => {
         engineContext,
         runtimeScope: nextRuntimeScope
       })
+    },
+    effect(execute: () => CordisEffectResult, _label?: string) {
+      const status = Effect.runSync(fiber.status)
+      if (status === "Disposed" || status === "Unloading") {
+        throw new Error("cannot create effect on inactive context")
+      }
+
+      let collected: CordisDisposable | undefined
+      let setup: Promise<void> | undefined
+      const raw = execute()
+      if (Predicate.isFunction(raw)) {
+        collected = raw as CordisDisposable
+      } else if (isThenable(raw)) {
+        setup = Promise.resolve(raw).then((value) => {
+          if (value == null) {
+            return
+          }
+          if (!Predicate.isFunction(value)) {
+            throw new TypeError("Invalid effect")
+          }
+          collected = value as CordisDisposable
+        })
+        setup.catch(() => undefined)
+      } else if (raw != null) {
+        throw new TypeError("Invalid effect")
+      }
+
+      let disposed = false
+      const disposeEffect = Effect.suspend(() => {
+        if (disposed) {
+          return Effect.void
+        }
+        disposed = true
+        const wait = setup ?? Promise.resolve()
+        return Effect.promise(async () => {
+          await wait
+          if (collected !== undefined) {
+            await Effect.runPromise(runDisposable(collected))
+          }
+        })
+      })
+
+      // Plugin load → activeScope (provideScope); otherwise fiber.scope until dispose.
+      const ownerScope = provideScope ?? fiber.scope
+      Effect.runSync(Scope.addFinalizer(ownerScope, disposeEffect))
+
+      return () => Effect.runPromise(disposeEffect)
     },
     plugin(
       entry: Plugin.PluginGraph<any, any, any> | CordisPluginClass,
