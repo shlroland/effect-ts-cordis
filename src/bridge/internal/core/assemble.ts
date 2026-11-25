@@ -55,7 +55,7 @@ export const assemble = (options: AssembleOptions): Context => {
 
   const mixin = createMixinApi({ mixinProps, effect })
 
-  const eventsApi = createEventsBridge({ fiber, events, runtimeScope })
+  const eventsApi = createEventsBridge({ fiber, events, runtimeScope, effect })
 
   const plugin = createPluginApi({
     fiber,

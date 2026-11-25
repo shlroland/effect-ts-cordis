@@ -8,13 +8,15 @@ export type EventsBridgeOptions = {
   readonly fiber: Instance.Instance
   readonly events: Events.Events
   readonly runtimeScope: Scope.Scope
+  /** Register listeners as effects so `fiber.getEffects()` / unload match Cordis. */
+  readonly effect: Context["effect"]
 }
 
 /** Cordis-shaped on / emit / serial / bail / parallel / waterfall over L1 Events. */
 export const createEventsBridge = (
   options: EventsBridgeOptions
 ): Pick<Context, "on" | "emit" | "serial" | "bail" | "parallel" | "waterfall"> => {
-  const { fiber, events, runtimeScope } = options
+  const { fiber, events, runtimeScope, effect } = options
 
   return {
     on(name, listener, _options?) {
@@ -23,28 +25,31 @@ export const createEventsBridge = (
         throw new Error("cannot create effect on inactive context")
       }
 
-      const listenerScope = Effect.runSync(Scope.fork(runtimeScope))
-      Effect.runSync(
-        events.on(name as any, (payload, next) => {
-          const syncNext = next ? () => Effect.runSync(next()) : undefined
-          if (isCordisArgs(payload)) {
+      const label = `ctx.on(${JSON.stringify(name)})`
+      return effect(() => {
+        const listenerScope = Effect.runSync(Scope.fork(runtimeScope))
+        Effect.runSync(
+          events.on(name as any, (payload, next) => {
+            const syncNext = next ? () => Effect.runSync(next()) : undefined
+            if (isCordisArgs(payload)) {
+              return toEffect(
+                syncNext !== undefined
+                  ? listener(...payload.args, syncNext)
+                  : listener(...payload.args)
+              )
+            }
             return toEffect(
-              syncNext !== undefined
-                ? listener(...payload.args, syncNext)
-                : listener(...payload.args)
+              syncNext !== undefined ? listener(payload, syncNext) : listener(payload)
             )
-          }
-          return toEffect(
-            syncNext !== undefined ? listener(payload, syncNext) : listener(payload)
+          }).pipe(
+            Effect.provideService(Scope.Scope, listenerScope)
           )
-        }).pipe(
-          Effect.provideService(Scope.Scope, listenerScope)
         )
-      )
 
-      return () => {
-        Effect.runSync(Scope.close(listenerScope, Exit.void))
-      }
+        return () => {
+          Effect.runSync(Scope.close(listenerScope, Exit.void))
+        }
+      }, label)
     },
     emit(name, ...args) {
       const payload = args.length === 1 ? args[0] : cordisArgs(...args)

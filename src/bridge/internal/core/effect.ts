@@ -1,7 +1,13 @@
 import { Cause, Effect, Exit, Scope } from "effect"
 import type * as Instance from "../../../engine/Instance.ts"
 import { type EffectMeta, symbols } from "../service.ts"
-import { collectEffectResult, type CordisDisposable, type CordisEffectResult, runDisposable } from "../utils.ts"
+import {
+  collectEffectResult,
+  type CordisDisposable,
+  type CordisEffectResult,
+  isThenable,
+  runDisposable
+} from "../utils.ts"
 import type { Context } from "./types.ts"
 
 export type EffectApiOptions = {
@@ -10,7 +16,7 @@ export type EffectApiOptions = {
   readonly getProvideScope: () => Scope.Scope | undefined
 }
 
-/** Cordis `fiber.effect` — setupScope owns LIFO disposers; ownerScope closes it. */
+/** Cordis `fiber.effect` — LIFO disposers; sync dispose() runs immediately when possible. */
 export const createEffectApi = (options: EffectApiOptions): Context["effect"] => {
   const { fiber, fiberEffects, getProvideScope } = options
 
@@ -21,13 +27,13 @@ export const createEffectApi = (options: EffectApiOptions): Context["effect"] =>
     }
 
     const meta: EffectMeta = { label, children: [] }
-    // Own Scope so sync setup failure and later unload share one LIFO dispose path.
-    const setupScope = Effect.runSync(Scope.make())
+    const disposers: Array<CordisDisposable> = []
     let setup: Promise<void> | undefined
 
     const exit = Effect.runSyncExit(Effect.sync(() => {
       const raw = execute()
       return collectEffectResult(raw, (dispose) => {
+        disposers.push(dispose)
         const childMeta = (dispose as any)[symbols.effect] as EffectMeta | undefined
         if (childMeta !== undefined) {
           meta.children.push(childMeta)
@@ -36,18 +42,18 @@ export const createEffectApi = (options: EffectApiOptions): Context["effect"] =>
             fiberEffects.splice(index, 1)
           }
         }
-        Effect.runSync(
-          Scope.addFinalizer(
-            setupScope,
-            runDisposable(dispose).pipe(Effect.ignore)
-          )
-        )
       })
     }))
 
     if (Exit.isFailure(exit)) {
       // Match Cordis: failed setup still tears down anything already collected.
-      Effect.runSync(Scope.close(setupScope, exit).pipe(Effect.ignore))
+      for (const dispose of disposers.splice(0).reverse()) {
+        try {
+          dispose()
+        } catch {
+          // ignore cleanup errors during failed setup
+        }
+      }
       throw Cause.squash(exit.cause)
     }
 
@@ -58,27 +64,69 @@ export const createEffectApi = (options: EffectApiOptions): Context["effect"] =>
 
     let disposed = false
     let wrapper!: CordisDisposable
-    const disposeEffect = Effect.suspend(() => {
+
+    const markDisposed = () => {
       if (disposed) {
-        return Effect.void
+        return false
       }
       disposed = true
       const index = fiberEffects.indexOf(wrapper)
       if (index >= 0) {
         fiberEffects.splice(index, 1)
       }
+      return true
+    }
+
+    const runLIFO = async () => {
+      for (const dispose of disposers.splice(0).reverse()) {
+        await Effect.runPromise(runDisposable(dispose))
+      }
+    }
+
+    const disposeEffect = Effect.suspend(() => {
+      if (!markDisposed()) {
+        return Effect.void
+      }
       const wait = setup ?? Promise.resolve()
-      return Effect.promise(() => wait.catch(() => undefined)).pipe(
-        Effect.andThen(Scope.close(setupScope, Exit.void)),
-        Effect.ignore
-      )
+      return Effect.promise(async () => {
+        await wait.catch(() => undefined)
+        await runLIFO()
+      })
     })
 
     // Plugin load → activeScope (provideScope); otherwise fiber.scope until dispose.
     const ownerScope = getProvideScope() ?? fiber.scope
     Effect.runSync(Scope.addFinalizer(ownerScope, disposeEffect))
 
-    wrapper = (() => Effect.runPromise(disposeEffect)) as CordisDisposable
+    wrapper = (() => {
+      if (!markDisposed()) {
+        return
+      }
+      // Cordis sync dispose(): run LIFO before return when setup is sync.
+      if (setup === undefined) {
+        const pending: Array<PromiseLike<void>> = []
+        for (const dispose of disposers.splice(0).reverse()) {
+          try {
+            const result = dispose()
+            if (isThenable(result)) {
+              pending.push(result)
+            }
+          } catch {
+            // ignore individual cleanup errors
+          }
+        }
+        if (pending.length > 0) {
+          return Promise.all(pending).then(() => undefined)
+        }
+        return
+      }
+      return Effect.runPromise(
+        Effect.promise(async () => {
+          await setup!.catch(() => undefined)
+          await runLIFO()
+        })
+      )
+    }) as CordisDisposable
     Object.defineProperty(wrapper, symbols.effect, {
       value: meta,
       configurable: true
