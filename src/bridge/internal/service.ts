@@ -27,8 +27,6 @@ export type EffectMeta = {
   readonly children: Array<EffectMeta>
 }
 
-const defaultTracker = { property: "ctx" } as const
-
 type ServiceConstructor = {
   readonly provide?: string
 }
@@ -68,9 +66,10 @@ export const createCallable = (name: string, proto: object) => {
   return Object.setPrototypeOf(self, proto)
 }
 
-const attachTracker = (target: object) => {
+/** Cordis Service tracker: `associate` enables `ctx.foo.bar` → `ctx['foo.bar']`. */
+const attachTracker = (target: object, name: string) => {
   Object.defineProperty(target, symbols.tracker, {
-    value: defaultTracker,
+    value: { property: "ctx", associate: name },
     configurable: true
   })
 }
@@ -110,7 +109,7 @@ export abstract class Service {
         joinPrototype(Object.getPrototypeOf(this), Function.prototype)
       )
       self.ctx = ctx
-      attachTracker(self)
+      attachTracker(self, resolved)
       // Function#name is readonly — match Cordis defineProperty for callables.
       Object.defineProperty(self, "name", { value: resolved, configurable: true })
       const dispose = ctx.provide(resolved, self)
@@ -125,7 +124,7 @@ export abstract class Service {
 
     this.ctx = ctx
     this.name = resolved
-    attachTracker(this)
+    attachTracker(this, resolved)
     const dispose = ctx.provide(resolved, this)
     Effect.runSync(
       Scope.addFinalizer(

@@ -1,4 +1,6 @@
-import { Predicate } from "effect"
+import { Effect, Exit, Predicate } from "effect"
+import * as EngineContext from "../../engine/EngineContext.ts"
+import * as Plugin from "../../engine/Plugin.ts"
 import { currentDefSite, runWithDefSite } from "./contextShadow.ts"
 import type { Context } from "./core/types.ts"
 import { symbols } from "./service.ts"
@@ -31,6 +33,16 @@ export const getTraceable = <T>(ctx: Context, value: T): T => {
   return createTraceable(ctx, value as object, tracker) as T
 }
 
+/**
+ * Cordis `reflect.props[name]` — slot exists after `provide` (value may be undefined).
+ */
+const isProvidedName = (ctx: Context, name: string): boolean => {
+  const tag = Plugin.service(name)
+  const realm = EngineContext.realmFor(ctx.engineContext, name)
+  const exit = Effect.runSync(Effect.exit(ctx.registry.get(tag, realm)))
+  return Exit.isSuccess(exit)
+}
+
 const createTraceable = (ctx: Context, value: object, tracker: Tracker): object => {
   const defSite = currentDefSite() ?? ctx
   const useSite = ctx
@@ -50,6 +62,11 @@ const createTraceable = (ctx: Context, value: object, tracker: Tracker): object 
       }
       if (typeof prop === "symbol" || prop === "constructor") {
         return Reflect.get(target, prop, receiver)
+      }
+
+      // Cordis associate: `foo.bar` → `ctx['foo.bar']` when that service is provided.
+      if (tracker.associate !== undefined && isProvidedName(useSite, `${tracker.associate}.${prop}`)) {
+        return Reflect.get(useSite, `${tracker.associate}.${prop}`, useSite)
       }
 
       const desc = getPropertyDescriptor(target, prop)
@@ -75,6 +92,21 @@ const createTraceable = (ctx: Context, value: object, tracker: Tracker): object 
         }
       }
       return inner
+    },
+    set(target, prop, value, receiver) {
+      if (prop === symbols.original || prop === symbols.caller) {
+        return false
+      }
+      if (tracker.property !== undefined && prop === tracker.property) {
+        return false
+      }
+      if (typeof prop === "symbol") {
+        return Reflect.set(target, prop, value, receiver)
+      }
+      if (tracker.associate !== undefined && isProvidedName(useSite, `${tracker.associate}.${prop}`)) {
+        return Reflect.set(useSite, `${tracker.associate}.${prop}`, value, useSite)
+      }
+      return Reflect.set(target, prop, value, receiver)
     },
     apply(target, _thisArg, args) {
       return Reflect.apply(target as (...args: Array<any>) => unknown, proxy, args)

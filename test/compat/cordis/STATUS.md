@@ -47,7 +47,7 @@ Imported for the full Cordis core matrix. Bodies not ported yet; unlock when the
 
 | File                      | Pass | Skip | Blocker                                                                               |
 | ------------------------- | ---- | ---- | ------------------------------------------------------------------------------------- |
-| `associate.spec.ts`       | 0    | 6    | `Service.tracker.associate` + nested `foo.bar` projection                             |
+| `associate.spec.ts`       | 3    | 3    | nested projection + fiber-governed access green; mixin/accessor/inspect skipped       |
 | `decorator.spec.ts`       | 0    | 1    | `@Inject` method decorator                                                            |
 | `fiber.spec.ts`           | 0    | 24   | `FiberState` surface + `update`/`restart` + fake-timer inertia                        |
 | `logger.spec.ts`          | 0    | 11   | Cordis `logger` / exporter                                                            |
@@ -58,12 +58,12 @@ Imported for the full Cordis core matrix. Bodies not ported yet; unlock when the
 | `update.spec.ts`          | 0    | 8    | `fiber.update` / config coalescing                                                    |
 | `utils.spec.ts`           | 0    | 6    | `DisposableList`                                                                      |
 
-**Totals (C0–C2b):** **42 pass · 115 skip · 0 fail** (`bun test test/compat/cordis`).
+**Totals (C0–C2b):** **45 pass · 112 skip · 0 fail** (`bun test test/compat/cordis`).
 
 ### Suggested unlock order
 
 1. ~~**reflect** access gates + inactive ctx~~ (partial — 3/6)
-2. **associate** nested projection + tracker
+2. ~~**associate** nested projection + tracker~~ (partial — 3/6)
 3. **shadow** (pairs with invoke shadow skip)
 4. **service-dispose** L-Unload edges
 5. **fiber** / **update** / **replace** (hot-reload cluster)
