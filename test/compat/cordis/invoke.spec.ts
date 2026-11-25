@@ -70,5 +70,60 @@ describe("Functional Service", () => {
     })))
   })
 
-  test.skip("uses the service shadow for callable extensions — needs inject + shadow", () => undefined)
+  test("uses the service shadow for callable extensions", async () => {
+    class Dependency extends Service {
+      constructor(ctx: Context.Context) {
+        super(ctx, "dependency")
+      }
+    }
+
+    class Callable extends Service {
+      static inject = ["dependency"]
+
+      constructor(ctx: Context.Context) {
+        super(ctx, "callable")
+      }
+
+      protected [Service.invoke]() {
+        return (this as any).ctx["dependency"] as Dependency
+      }
+
+      extend() {
+        return (this as any)[Service.extend]() as Callable
+      }
+    }
+
+    class Outer extends Service {
+      static inject = ["callable"]
+
+      constructor(ctx: Context.Context) {
+        super(ctx, "outer")
+      }
+
+      call() {
+        const callable = (this as any).ctx["callable"]
+        return [callable(), callable.extend()()]
+      }
+    }
+
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const root = yield* Context.make
+      yield* Effect.promise(() => root.use(Dependency))
+      yield* Effect.promise(() => root.use(Callable))
+      yield* Effect.promise(() => root.use(Outer))
+
+      let result!: ReturnType<Outer["call"]>
+      yield* Effect.promise(() =>
+        root.inject(
+          ["outer"],
+          ((ctx: Context.Context) => {
+            result = (ctx as any)["outer"].call()
+          }) as any
+        )
+      )
+
+      expect(result[0]).toBeInstanceOf(Dependency)
+      expect(result[1]).toBeInstanceOf(Dependency)
+    })))
+  })
 })

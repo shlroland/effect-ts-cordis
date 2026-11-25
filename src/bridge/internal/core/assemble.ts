@@ -1,6 +1,9 @@
 import { Effect, Exit, Scope } from "effect"
 import * as EngineContext from "../../../engine/EngineContext.ts"
+import type * as Instance from "../../../engine/Instance.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
+import { createShadowContext, shadowOf, unwrapShadow } from "../contextShadow.ts"
+import { symbols } from "../service.ts"
 import { getTraceable } from "../traceable.ts"
 import { createEffectApi } from "./effect.ts"
 import { createEventsBridge } from "./eventsBridge.ts"
@@ -86,8 +89,40 @@ export const assemble = (options: AssembleOptions): Context => {
     provide: provideApi.provide,
     set: provideApi.set,
     runWithProvideScope: provideApi.runWithProvideScope,
-    extend(meta: ExtendMeta = {}) {
-      return reassemble(meta)
+    // `this` may be a shadow Context (Object.create(useSite)); do not close over assemble `ctx`.
+    extend(this: Context, meta: ExtendMeta = {}) {
+      const nextFiber = meta.fiber as Instance.Instance | undefined
+      const nextEngine = meta.engineContext as EngineContext.EngineContext | undefined
+      const metaShadow = meta[symbols.shadow] as Context | undefined
+      const bagKeys = Reflect.ownKeys(meta).filter(
+        (key) => key !== "fiber" && key !== "engineContext" && key !== symbols.shadow
+      )
+
+      // Structural reassemble when fiber / engineContext change; else keep use-site.
+      let useBase: Context = nextFiber !== undefined || nextEngine !== undefined
+        ? reassemble({
+          ...(nextFiber !== undefined ? { fiber: nextFiber } : {}),
+          ...(nextEngine !== undefined ? { engineContext: nextEngine } : {})
+        })
+        : unwrapShadow(this)
+
+      if (bagKeys.length > 0) {
+        const withBag = Object.create(useBase) as Context
+        for (const key of bagKeys) {
+          const desc = Reflect.getOwnPropertyDescriptor(meta, key)
+          if (desc !== undefined) {
+            Object.defineProperty(withBag, key, desc)
+          }
+        }
+        useBase = withBag
+      }
+
+      // Cordis: preserve / install shadow def-site on the use-site wrapper.
+      const defSite = metaShadow ?? shadowOf(this)
+      if (defSite !== undefined) {
+        return createShadowContext(useBase, defSite)
+      }
+      return useBase
     },
     isolate(name: string, label?: string | symbol): Context {
       return reassemble({

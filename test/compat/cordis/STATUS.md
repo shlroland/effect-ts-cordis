@@ -21,7 +21,7 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 | ------------------- | ---- | ---- | --------------------------------------------------------- |
 | `events.spec.ts`    | 5    | 5    | on/emit/bail/serial/waterfall/symbol; once/filter skipped |
 | `component.spec.ts` | 6    | 5    | apply fn/object/plugin/nested; inspect/registry skipped   |
-| `invoke.spec.ts`    | 1    | 1    | callable + use-site intercept; shadow skipped             |
+| `invoke.spec.ts`    | 2    | 0    | callable + use-site intercept + callable shadow           |
 | `service.spec.ts`   | 1    | 3    | basic provide; warn/set/accessor skipped                  |
 
 ## C2a — inject facade (+ C2a.1 init gate / inject-config)
@@ -54,17 +54,17 @@ Imported for the full Cordis core matrix. Bodies not ported yet; unlock when the
 | `reflect.spec.ts`         | 3    | 3    | access / inactive leak green; `Context.is` / logger mixin / `internal/status` skipped |
 | `replace.spec.ts`         | 0    | 16   | `registry.replace` / fiber replace                                                    |
 | `service-dispose.spec.ts` | 0    | 11   | L-Unload edge cases + concurrent cleanup parity                                       |
-| `shadow.spec.ts`          | 0    | 9    | full service shadow / `noShadow` / caller metadata                                    |
+| `shadow.spec.ts`          | 8    | 1    | use/def shadow pairing green; same-name isolate symbol map skipped                    |
 | `update.spec.ts`          | 0    | 8    | `fiber.update` / config coalescing                                                    |
 | `utils.spec.ts`           | 0    | 6    | `DisposableList`                                                                      |
 
-**Totals (C0–C2b):** **45 pass · 112 skip · 0 fail** (`bun test test/compat/cordis`).
+**Totals (C0–C2b):** **54 pass · 103 skip · 0 fail** (`bun test test/compat/cordis`).
 
 ### Suggested unlock order
 
 1. ~~**reflect** access gates + inactive ctx~~ (partial — 3/6)
 2. ~~**associate** nested projection + tracker~~ (partial — 3/6)
-3. **shadow** (pairs with invoke shadow skip)
+3. ~~**shadow**~~ (8/9; invoke callable shadow also green)
 4. **service-dispose** L-Unload edges
 5. **fiber** / **update** / **replace** (hot-reload cluster)
 6. **logger** / **decorator** / **utils** (optional / niche)

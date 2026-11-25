@@ -1,7 +1,7 @@
 import { Effect, Exit, Predicate } from "effect"
 import * as EngineContext from "../../engine/EngineContext.ts"
 import * as Plugin from "../../engine/Plugin.ts"
-import { currentDefSite, runWithDefSite } from "./contextShadow.ts"
+import { createShadowContext, shadowOf, unwrapShadow } from "./contextShadow.ts"
 import type { Context } from "./core/types.ts"
 import { symbols } from "./service.ts"
 
@@ -22,6 +22,7 @@ export const getTraceable = <T>(ctx: Context, value: T): T => {
   if (value == null || (typeof value !== "object" && typeof value !== "function")) {
     return value
   }
+  // Cordis: a shadow Context unwraps to its use site.
   if (Object.hasOwn(value as object, symbols.shadow)) {
     return Object.getPrototypeOf(value) as T
   }
@@ -29,7 +30,6 @@ export const getTraceable = <T>(ctx: Context, value: T): T => {
   if (tracker === undefined) {
     return value
   }
-  // Always proxy (Cordis): use-site `ctx` + `symbols.original` unwrap.
   return createTraceable(ctx, value as object, tracker) as T
 }
 
@@ -43,9 +43,60 @@ const isProvidedName = (ctx: Context, name: string): boolean => {
   return Exit.isSuccess(exit)
 }
 
+/**
+ * Cordis `createShadow`: rebind `tracker.property` (`ctx`) on the service receiver
+ * to `useSite.extend({ [symbols.shadow]: defSite })`.
+ */
+const createShadow = (
+  useSite: Context,
+  target: object,
+  property: string | undefined,
+  receiver: object
+): object => {
+  if (property === undefined) {
+    return receiver
+  }
+  const value = getPropertyDescriptor(target, property)?.value as Context | undefined
+  if (value == null) {
+    return receiver
+  }
+  const defSite = shadowOf(value) ?? value
+  const shadowedCtx = createShadowContext(useSite, defSite)
+  return new Proxy(receiver, {
+    get(t, prop, r) {
+      if (prop === property) {
+        return shadowedCtx
+      }
+      return Reflect.get(t, prop, r)
+    },
+    set(t, prop, v, r) {
+      if (prop === property) {
+        return false
+      }
+      return Reflect.set(t, prop, v, r)
+    }
+  })
+}
+
+const createShadowMethod = (
+  useSite: Context,
+  value: (...args: Array<any>) => unknown,
+  outer: object,
+  shadow: object
+) =>
+  new Proxy(value, {
+    apply(target, thisArg, args) {
+      const receiver = thisArg === outer ? shadow : thisArg
+      const result = Reflect.apply(target, receiver, args)
+      return getTraceable(useSite, result)
+    }
+  })
+
 const createTraceable = (ctx: Context, value: object, tracker: Tracker): object => {
-  const defSite = currentDefSite() ?? ctx
-  const useSite = ctx
+  // Cordis: ctx may already be a use/def shadow pair.
+  const defSite = shadowOf(ctx) ?? ctx
+  const useSite = shadowOf(ctx) !== undefined ? unwrapShadow(ctx) : ctx
+
   const proxy: object = new Proxy(value, {
     get(target, prop, receiver) {
       if (prop === symbols.original) {
@@ -60,40 +111,42 @@ const createTraceable = (ctx: Context, value: object, tracker: Tracker): object 
       if (tracker.property !== undefined && prop === tracker.property) {
         return useSite
       }
-      if (typeof prop === "symbol" || prop === "constructor") {
+      if (typeof prop === "symbol") {
+        return Reflect.get(target, prop, receiver)
+      }
+      if (prop === "constructor") {
         return Reflect.get(target, prop, receiver)
       }
 
-      // Cordis associate: `foo.bar` → `ctx['foo.bar']` when that service is provided.
+      // Cordis associate: `foo.bar` → `ctx['foo.bar']` (same def site as dotted access).
       if (tracker.associate !== undefined && isProvidedName(useSite, `${tracker.associate}.${prop}`)) {
-        return Reflect.get(useSite, `${tracker.associate}.${prop}`, useSite)
+        return Reflect.get(ctx, `${tracker.associate}.${prop}`, ctx)
       }
 
-      const desc = getPropertyDescriptor(target, prop)
+      let shadow: object | undefined
       let inner: unknown
+      const desc = getPropertyDescriptor(target, prop)
       if (desc !== undefined && "value" in desc) {
         inner = desc.value
       } else {
-        inner = Reflect.get(target, prop, receiver)
+        shadow = createShadow(useSite, target, tracker.property, receiver)
+        inner = Reflect.get(target, prop, shadow)
       }
 
-      const innerTracker = Predicate.isObject(inner) && inner !== null
+      const innerTracker = (Predicate.isObject(inner) || Predicate.isFunction(inner))
+          && inner !== null
         ? (inner as any)[symbols.tracker] as Tracker | undefined
         : undefined
       if (innerTracker !== undefined) {
         return createTraceable(useSite, inner as object, innerTracker)
       }
       if (!tracker.noShadow && Predicate.isFunction(inner)) {
-        // Cordis createShadowMethod: run body with definition-site inject locate.
-        const serviceDefCtx = (target as any)[tracker.property ?? "ctx"] as Context | undefined
-        return (...args: Array<any>) => {
-          const call = () => Reflect.apply(inner as (...a: Array<any>) => unknown, receiver, args)
-          return serviceDefCtx !== undefined ? runWithDefSite(serviceDefCtx, call) : call()
-        }
+        shadow ??= createShadow(useSite, target, tracker.property, receiver)
+        return createShadowMethod(useSite, inner as (...a: Array<any>) => unknown, receiver, shadow)
       }
       return inner
     },
-    set(target, prop, value, receiver) {
+    set(target, prop, next, receiver) {
       if (prop === symbols.original || prop === symbols.caller) {
         return false
       }
@@ -101,15 +154,23 @@ const createTraceable = (ctx: Context, value: object, tracker: Tracker): object 
         return false
       }
       if (typeof prop === "symbol") {
-        return Reflect.set(target, prop, value, receiver)
+        return Reflect.set(target, prop, next, receiver)
       }
       if (tracker.associate !== undefined && isProvidedName(useSite, `${tracker.associate}.${prop}`)) {
-        return Reflect.set(useSite, `${tracker.associate}.${prop}`, value, useSite)
+        return Reflect.set(ctx, `${tracker.associate}.${prop}`, next, ctx)
       }
-      return Reflect.set(target, prop, value, receiver)
+      const shadow = createShadow(useSite, target, tracker.property, receiver)
+      return Reflect.set(target, prop, next, shadow)
     },
-    apply(target, _thisArg, args) {
-      return Reflect.apply(target as (...args: Array<any>) => unknown, proxy, args)
+    apply(target, thisArg, args) {
+      const receiver = tracker.noShadow
+        ? proxy
+        : createShadow(useSite, target, tracker.property, proxy)
+      const invoke = (target as any)[symbols.invoke]
+      if (Predicate.isFunction(invoke)) {
+        return invoke.apply(receiver, args)
+      }
+      return Reflect.apply(target as (...a: Array<any>) => unknown, thisArg, args)
     }
   })
   return proxy

@@ -42,6 +42,11 @@ export interface ExtendMeta {
   readonly fiber?: Instance.Instance
   /** Override isolate/intercept snapshot (used by `isolate` / `intercept`). */
   readonly engineContext?: EngineContext.EngineContext
+  /**
+   * Cordis bag / shadow props (`tag`, `[symbols.shadow]`, …).
+   * Own properties are copied onto an Object.create wrapper (prototype = use site).
+   */
+  readonly [key: string | symbol]: unknown
 }
 
 export interface Context {
