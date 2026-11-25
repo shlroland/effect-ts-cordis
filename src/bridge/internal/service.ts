@@ -1,5 +1,5 @@
 import { Effect, Predicate, Scope } from "effect"
-import type { Context } from "./core.ts"
+import type { Context } from "./core/types.ts"
 
 /** Cordis-aligned symbol keys. */
 export const symbols = {

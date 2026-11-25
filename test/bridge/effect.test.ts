@@ -136,4 +136,23 @@ describe("ctx.effect (V1)", () => {
       expect(() => ctx.effect(() => 1 as any)).toThrow("Invalid effect")
     })))
   })
+
+  test("failed setup tears down already collected disposers (LIFO)", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const seq: Array<number> = []
+      expect(() =>
+        ctx.effect(function*() {
+          yield () => {
+            seq.push(1)
+          }
+          yield () => {
+            seq.push(2)
+          }
+          throw new Error("boom")
+        })
+      ).toThrow("boom")
+      expect(seq).toEqual([2, 1])
+    })))
+  })
 })

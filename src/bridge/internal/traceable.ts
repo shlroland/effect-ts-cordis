@@ -1,5 +1,5 @@
 import { Predicate } from "effect"
-import type { Context } from "./core.ts"
+import type { Context } from "./core/types.ts"
 import { symbols } from "./service.ts"
 
 /** Cordis `symbols.tracker` shape (Service / reflect mixins). */

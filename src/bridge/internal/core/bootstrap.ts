@@ -1,0 +1,44 @@
+import { Effect, Scope } from "effect"
+import type * as Instance from "../../../engine/Instance.ts"
+import * as Plugin from "../../../engine/Plugin.ts"
+import { launch as appLaunch, type Launched } from "../../../runtime/App.ts"
+import { attachCordisLifecycle } from "../lifecycleEvents.ts"
+import { assemble } from "./assemble.ts"
+import type { Context } from "./types.ts"
+
+/** Cordis duck-type: ensure the launch root is Active when exposing as `ctx.fiber`. */
+const ensureRootActive = (fiber: Instance.Instance) =>
+  Effect.gen(function*() {
+    const status = yield* fiber.status
+    if (status === "Pending") {
+      yield* fiber.transition("Loading")
+      yield* fiber.transition("Active")
+    }
+  })
+
+/**
+ * Attach a Cordis facade to an existing {@link Launched} runtime (S6.R0).
+ * Shares registry / events / engineContext / root with `App.launch`.
+ */
+export const from = (launched: Launched): Effect.Effect<Context, never, Scope.Scope> =>
+  Effect.gen(function*() {
+    const runtimeScope = yield* Scope.Scope
+    yield* ensureRootActive(launched.root).pipe(Effect.orDie)
+    yield* Effect.forkChild(attachCordisLifecycle(launched.root, launched.events))
+    return assemble({
+      fiber: launched.root,
+      registry: launched.registry,
+      events: launched.events,
+      engineContext: launched.engineContext,
+      runtimeScope
+    })
+  })
+
+/**
+ * Bootstrap an empty L1 runtime via {@link appLaunch}, then {@link from}.
+ * Prefer `App.launch(graph)` + `Context.from` when mounting a real plugin graph.
+ */
+export const make = Effect.gen(function*() {
+  const launched = yield* appLaunch(Plugin.mergeAll(), { name: "root" })
+  return yield* from(launched)
+})

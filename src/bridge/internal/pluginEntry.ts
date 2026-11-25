@@ -1,7 +1,7 @@
 import { Effect, Predicate, Scope } from "effect"
 import * as Instance from "../../engine/Instance.ts"
 import * as Plugin from "../../engine/Plugin.ts"
-import type { Context } from "./core.ts"
+import type { Context } from "./core/types.ts"
 import { symbols } from "./service.ts"
 import { type CordisEffectResult, isThenable } from "./utils.ts"
 
