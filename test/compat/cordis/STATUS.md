@@ -40,3 +40,31 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 - Registry `strict` get + `notify()` on Active (Service.init gate)
 - `Service.resolveIntercept` / `mergeIntercept` + def-site `runWithDefSite`
 - `provide` disposer is thenable (L-Unload may await dependents)
+
+## C2b — remaining upstream specs (skip matrix)
+
+Imported for the full Cordis core matrix. Bodies not ported yet; unlock when the named surface lands.
+
+| File                      | Pass | Skip | Blocker                                                        |
+| ------------------------- | ---- | ---- | -------------------------------------------------------------- |
+| `associate.spec.ts`       | 0    | 6    | `Service.tracker.associate` + nested `foo.bar` projection      |
+| `decorator.spec.ts`       | 0    | 1    | `@Inject` method decorator                                     |
+| `fiber.spec.ts`           | 0    | 24   | `FiberState` surface + `update`/`restart` + fake-timer inertia |
+| `logger.spec.ts`          | 0    | 11   | Cordis `logger` / exporter                                     |
+| `reflect.spec.ts`         | 0    | 6    | `Context.is` / set gate / inactive-ctx / `internal/status`     |
+| `replace.spec.ts`         | 0    | 16   | `registry.replace` / fiber replace                             |
+| `service-dispose.spec.ts` | 0    | 11   | L-Unload edge cases + concurrent cleanup parity                |
+| `shadow.spec.ts`          | 0    | 9    | full service shadow / `noShadow` / caller metadata             |
+| `update.spec.ts`          | 0    | 8    | `fiber.update` / config coalescing                             |
+| `utils.spec.ts`           | 0    | 6    | `DisposableList`                                               |
+
+**Totals (C0–C2b):** **39 pass · 118 skip · 0 fail** (`bun test test/compat/cordis`).
+
+### Suggested unlock order
+
+1. **reflect** access gates + inactive ctx (unblocks shadow/associate edges)
+2. **associate** nested projection + tracker
+3. **shadow** (pairs with invoke shadow skip)
+4. **service-dispose** L-Unload edges
+5. **fiber** / **update** / **replace** (hot-reload cluster)
+6. **logger** / **decorator** / **utils** (optional / niche)
