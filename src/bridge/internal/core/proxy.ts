@@ -14,7 +14,6 @@ import { RESERVED } from "./types.ts"
 export type ContextProxyOptions = {
   readonly self: Context
   readonly registry: Registry.Registry
-  readonly engineContext: EngineContext.EngineContext
   readonly mixinProps: Map<string, MixinEntry>
   readonly getCtx: () => Context
 }

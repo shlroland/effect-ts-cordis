@@ -20,3 +20,5 @@ Update this table when a divergence is intentional or when a soft item becomes r
 At the pinned DSH revision, Cordis rejects a duplicate provision even from the same fiber. The Effect Registry permits the same owner to replace a binding. Existing consumers keep the previous binding during cleanup. Use `ctx.set` to update a value within the same binding. [DSH provision logic](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/vendor/cordis/src/reflect.ts#L282-L350)
 
 Explicit reload requests run in order. The DSH implementation can coalesce updates while an activation is unloading. The compatibility suite tracks that difference in `update.spec.ts`. [Update spec](../test/compat/cordis/update.spec.ts)
+
+The facade omits Cordis's `fiber.getEffects()` diagnostics. It accepts the optional label in `ctx.effect(execute, label)` for source compatibility. Effect Scope owns disposer execution. [Effect adapter](../src/bridge/internal/core/effect.ts)

@@ -2,8 +2,8 @@ import { Effect, Predicate, Schema, Scope } from "effect"
 import * as Instance from "../../engine/Instance.ts"
 import * as Plugin from "../../engine/Plugin.ts"
 import type { Context } from "./core/types.ts"
+import { resolveCordisConfig } from "./fiberControl.ts"
 import { setStickyError } from "./fiberMeta.ts"
-import { resolveCordisConfig } from "./fiberMount.ts"
 import { symbols } from "./service.ts"
 import { type CordisEffectResult, isThenable } from "./utils.ts"
 
@@ -73,9 +73,6 @@ export const injectNames = (inject: CordisInject | undefined): ReadonlyArray<str
 
 export const componentInject = (component: CordisComponent): ReadonlyArray<string> =>
   injectNames((component as CordisPluginBase).inject)
-
-export const componentInjectMap = (component: CordisComponent): CordisInject | undefined =>
-  (component as CordisPluginBase).inject
 
 const displayName = (component: CordisComponent): string | undefined => {
   const base = component as CordisPluginBase

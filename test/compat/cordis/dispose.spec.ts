@@ -1,6 +1,6 @@
 /**
  * Upstream: cordiverse/cordis@bea04de packages/core/tests/dispose.spec.ts
- * Compat C0 — Effects dispose / getEffects / async yield.
+ * Covers manual and scope disposal, including async disposers.
  */
 import { describe, expect, mock, test } from "bun:test"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
@@ -14,9 +14,6 @@ describe("Effects", () => {
       const fiber = await root.use((ctx: CompatContext) => {
         ctx.effect(() => dispose, "test")
       })
-      expect((fiber as any).getEffects()).toEqual([
-        { label: "test", children: [] }
-      ])
       expect(dispose.mock.calls).toHaveLength(0)
       await (fiber as CompatFiber).dispose()
       expect(dispose.mock.calls).toHaveLength(1)
@@ -32,9 +29,6 @@ describe("Effects", () => {
     try {
       const dispose1 = mock(() => undefined)
       const dispose2 = root.effect(() => dispose1)
-      expect((root.fiber as any).getEffects()).toEqual([
-        { label: "anonymous", children: [] }
-      ])
       expect(dispose1.mock.calls).toHaveLength(0)
       dispose2()
       expect(dispose1.mock.calls).toHaveLength(1)
@@ -58,34 +52,29 @@ describe("Effects", () => {
       const dispose3 = mock(() => {
         seq.push(3)
       })
+      const firstListener = mock(() => undefined)
+      const nestedListener = mock(() => undefined)
+      const rootListener = mock(() => undefined)
       const dispose = root.effect(function*() {
         yield dispose1
-        yield root.on("custom-event", () => undefined)
+        yield root.on("custom-event", firstListener)
         yield dispose2
         yield root.effect(function*() {
-          yield root.on("custom-event", () => undefined)
+          yield root.on("custom-event", nestedListener)
           yield dispose3
         })
       })
-      root.on("custom-event", () => undefined)
-      expect((root.fiber as any).getEffects()).toEqual([
-        {
-          label: "anonymous",
-          children: [
-            { label: "ctx.on(\"custom-event\")", children: [] },
-            {
-              label: "anonymous",
-              children: [
-                { label: "ctx.on(\"custom-event\")", children: [] }
-              ]
-            }
-          ]
-        },
-        { label: "ctx.on(\"custom-event\")", children: [] }
-      ])
+      root.on("custom-event", rootListener)
+      await root.parallel("custom-event")
+      expect(firstListener).toHaveBeenCalledTimes(1)
+      expect(nestedListener).toHaveBeenCalledTimes(1)
       expect(seq).toEqual([])
       dispose()
       expect(seq).toEqual([3, 2, 1])
+      await root.parallel("custom-event")
+      expect(firstListener).toHaveBeenCalledTimes(1)
+      expect(nestedListener).toHaveBeenCalledTimes(1)
+      expect(rootListener).toHaveBeenCalledTimes(2)
       dispose()
       expect(seq).toEqual([3, 2, 1])
     } finally {

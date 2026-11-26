@@ -18,9 +18,6 @@ export const createMixinApi = (options: MixinApiOptions): Context["mixin"] => {
     const entries: ReadonlyArray<readonly [string, string]> = Array.isArray(mixins)
       ? mixins.map((key) => [key, key] as const)
       : Object.entries(mixins)
-    const label = typeof source === "string"
-      ? `ctx.mixin(${JSON.stringify(source)})`
-      : "ctx.mixin([object])"
     return effect(function*() {
       for (const [serviceKey, ctxKey] of entries) {
         if (mixinProps.has(ctxKey) || RESERVED.has(ctxKey)) {
@@ -36,6 +33,6 @@ export const createMixinApi = (options: MixinApiOptions): Context["mixin"] => {
           mixinProps.delete(ctxKey)
         }
       }
-    }, label)
+    })
   }
 }

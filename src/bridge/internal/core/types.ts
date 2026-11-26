@@ -104,7 +104,7 @@ export interface Context {
    * Cordis `fiber.effect`: run `execute` now; register disposer(s) on
    * `provideScope` (plugin activeScope) or `fiber.scope`.
    * Accepts disposer / `Promise` / sync·async generator yields.
-   * Attaches `{ label, children }` for `fiber.getEffects()`.
+   * Accepts the optional Cordis diagnostic label for source compatibility.
    * Returns an idempotent disposer (manual clear or Scope close, whichever first).
    */
   readonly effect: (

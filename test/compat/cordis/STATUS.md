@@ -17,12 +17,12 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 
 ## C1 — events / component / invoke / service
 
-| File                | Pass | Skip | Notes                                                              |
-| ------------------- | ---- | ---- | ------------------------------------------------------------------ |
-| `events.spec.ts`    | 7    | 4    | on/once/emit/bail/serial/waterfall/symbol; dispatch/filter/logger  |
-| `component.spec.ts` | 7    | 4    | apply + plain-class `Service.init`; inspect/registry/hooks skipped |
-| `invoke.spec.ts`    | 2    | 0    | Callable + use-site intercept + callable shadow                    |
-| `service.spec.ts`   | 3    | 1    | provide + traceable Counter; accessor variants skipped             |
+| File                | Pass | Skip | Notes                                                    |
+| ------------------- | ---- | ---- | -------------------------------------------------------- |
+| `events.spec.ts`    | 9    | 3    | Includes receiver filtering and async waterfall          |
+| `component.spec.ts` | 8    | 4    | Includes plain-class `Service.init` and component lookup |
+| `invoke.spec.ts`    | 2    | 0    | Callable + use-site intercept + callable shadow          |
+| `service.spec.ts`   | 3    | 1    | provide + traceable Counter; accessor variants skipped   |
 
 ## C2a — inject facade (+ C2a.1 init gate / inject-config)
 
@@ -38,20 +38,19 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 | ------------------------- | ---- | ---- | ----------------------------------------------------------------------------------------------------------- |
 | `associate.spec.ts`       | 5    | 1    | session associate + mixin + accessor green; inspect skipped                                                 |
 | `decorator.spec.ts`       | 0    | 1    | `@Inject` method decorator                                                                                  |
-| `fiber.spec.ts`           | 10   | 14   | H1 dispose + update/restart + sticky-fail hold; inertia locks / config validation / leak still open         |
+| `fiber.spec.ts`           | 13   | 14   | Covers disposal, update, restart, and failure recovery                                                      |
 | `logger.spec.ts`          | 0    | 11   | Cordis `logger` / exporter                                                                                  |
 | `reflect.spec.ts`         | 4    | 2    | `Context.is` + access gates; logger mixin / mid-notify dispose skipped                                      |
 | `replace.spec.ts`         | 0    | 16   | `registry.replace` / fiber replace                                                                          |
 | `service-dispose.spec.ts` | 11   | 4    | + in-place same-owner provide-replace (partial); logger / concurrent bar / inject reload after replace skip |
 | `shadow.spec.ts`          | 8    | 1    | use/def shadow pairing green; same-name isolate symbol map skipped                                          |
-| `update.spec.ts`          | 0    | 8    | `fiber.update` / config coalescing                                                                          |
-| `utils.spec.ts`           | 6    | 0    | `DisposableList`                                                                                            |
+| `update.spec.ts`          | 3    | 7    | Covers dependency withdrawal, queued update disposal, and update hook isolation                             |
 
-**Totals (C0–C2b):** **89 pass · 73 skip · 0 fail** (`bun test test/compat/cordis`).
+**Totals (C0–C2b)** · **92 pass · 71 skip · 0 fail** (`bun test test/compat/cordis`).
 
 ### Suggested unlock order
 
-1. ~~reflect / associate / shadow / service-dispose core / utils / once / Context.is~~
+1. ~~reflect / associate / shadow / service-dispose core / once / Context.is~~
 2. **service-dispose** remainder (concurrent bar unload / cleanup logger / inject reload after in-place replace)
 3. ~~**associate** mixin dotted paths + accessor~~
 4. **fiber** H1 remainder (`update`/`restart`/inertia) → **update** → **replace**

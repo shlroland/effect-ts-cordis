@@ -19,7 +19,7 @@ export const attachCordisLifecycle = (
     Stream.runForEach((event) => {
       switch (event._tag) {
         case "Created": {
-          setCordisUid(fiber, fiber.id as unknown as number)
+          setCordisUid(fiber, fiber.id)
           return events.emit("internal/plugin" as any, fiber)
         }
         case "StatusChanged": {

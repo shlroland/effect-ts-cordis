@@ -14,7 +14,7 @@
 
 ## 0. 恢复检查基线
 
-- 核对工作区里的热重载改动。当前 `fiberControl.ts` 调用了未本地导入的 `setFiberInertia`，`fiberMount.ts` 则留下了未使用的同名导入。把导入放到实际调用处，保留已有的重载实现和工作区改动。[fiberControl.ts](../src/bridge/internal/fiberControl.ts) · [fiberMount.ts](../src/bridge/internal/fiberMount.ts)
+- 当时的热重载基线在 `fiberControl.ts` 缺少 `setFiberInertia` 导入，旧挂载模块则留下了未使用的同名导入。[当前更新入口](../src/bridge/internal/fiberControl.ts)
 - 先跑 `bun test test/compat/cordis/fiber.spec.ts`，再跑 `bun run check`。制定计划时全量测试是 256 通过、73 跳过、5 失败。五个失败都报告 `setFiberInertia is not defined`，`bun run check` 在 lint 报未使用导入时退出。记录修复后的基线，方便判断后续失败来自哪一步。
 
 ## 1. 让 Registry 独占服务绑定
@@ -28,7 +28,7 @@
 ## 2. 把 disposer 的执行交给 Scope
 
 1. **让上下文绑定本轮激活的 Scope。** 插件从入口收到的 `ctx` 在 `await` 后仍把 `ctx.effect`、`ctx.provide` 和监听器注册到同一轮激活。`extend`、`isolate` 和 `intercept` 继承这个归属。用它替换只在同步调用内有效的 `runWithProvideScope`，并把该轮资源注册路径与根上下文显式绑定。
-2. **每次 `ctx.effect()` 使用一个顺序 Scope。** 回调仍立即执行。将每个 disposer 注册为 finalizer，手动释放、setup 失败回滚和拥有者卸载共用同一次关闭。用 `Effect.cached` 共享完成结果，适配同步完成、异步等待和错误传播。拥有者的 finalizer 必须能等到手动启动的异步清理完成。先保留 `getEffects()` 的对外结构，步骤 3 再移除重载对它的调用。
+2. **每次 `ctx.effect()` 使用一个顺序 Scope。** 回调仍立即执行。将每个 disposer 注册为 finalizer，手动释放、setup 失败回滚和拥有者卸载共用同一次关闭。用 `Effect.cached` 共享完成结果，适配同步完成、异步等待和错误传播。拥有者的 finalizer 必须能等到手动启动的异步清理完成。
 3. **删掉重复的清理执行。** 移除门面 disposer 数组、`runLIFO` 和手动释放的重复遍历。对照 DSH 验证 Promise 和生成器结果、同步抛错和异步拒绝。继续验证异步 disposer 的 setup 等待与生成器停止行为，使用现有跳过项跟踪已知差异。[当前清理实现](../src/bridge/internal/core/effect.ts) · [DSH disposer 封装](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/vendor/cordis/src/fiber.ts#L430-L588)
 
 **验收。** 模拟手动释放与卸载重叠，卸载等待同一次异步清理，disposer 仅执行一次。同步 disposer 在调用返回前执行完。setup 中途失败仍清理已注册资源。第一个清理失败后剩余清理仍执行。`async apply` 在 `await` 后提供的服务和注册的资源随依赖撤回而释放。先跑 `bun test test/bridge/effect.test.ts test/bridge/mixin-effects.test.ts test/bridge/plugin-apply.test.ts test/compat/cordis/dispose.spec.ts test/compat/cordis/service-dispose.spec.ts`。
@@ -37,7 +37,7 @@
 
 1. **合并组件入口。** 将类构造、`Service.init`、函数和对象 `apply` 适配成统一的调用形式。子上下文、配置、Scope、返回值收集和异常处理只在一条 `Plugin.gen` 路径中完成。锁定类实例的 `this`、初始化等待和初始化失败的行为。
 2. **给 Instance 增加显式重载请求。** `supervise` 接受依赖变化和 `update`、`restart` 触发的重载。复用等待依赖者、结束本轮激活、关闭 Scope、创建新 Scope 和 `load` 的顺序。请求捕获本次配置，明确并发请求、依赖同时撤回、失败和 dispose 时各调用方如何结束等待。失败后的显式重试走同一个监督循环。
-3. **把 Cordis 行为留在入口。** `fiber.update(config, noSave)` 负责配置解析、提交事件和 `internal/update` 钩子。钩子可以接管本次更新。需要重载时，门面将 `inertia` 和 `await()` 映射到内核的完成信号。使用同一套状态通知替代热重载等待和失败重试中的轮询。删掉 `reloadCordisMount`、它保存的旧 Scope 和 `apply` 副本，以及 `getEffects()` 里供重载遍历的 disposer 引用。将 ADR 0002 中的桥接重载归属标记为已被采用的新实现替代。[当前重载](../src/bridge/internal/fiberMount.ts) · [内核监督](../src/engine/Instance/internal/supervise.ts) · [现有重载 ADR](adr/0002-cordis-hot-reload-h1.md)
+3. **把 Cordis 行为留在入口。** `fiber.update(config, noSave)` 负责配置解析、提交事件和 `internal/update` 钩子。钩子可以接管本次更新。需要重载时，门面将 `inertia` 和 `await()` 映射到内核的完成信号。使用同一套状态通知替代热重载等待和失败重试中的轮询。删掉 `reloadCordisMount`、它保存的旧 Scope 和 `apply` 副本。将 ADR 0002 中的桥接重载归属标记为已被采用的新实现替代。[门面更新入口](../src/bridge/internal/fiberControl.ts) · [内核监督](../src/engine/Instance/internal/supervise.ts) · [现有重载 ADR](adr/0002-cordis-hot-reload-h1.md)
 
 **验收。** 重载前先执行旧清理，再执行新 `apply`。闭合旧 Scope 后，新配置关闭的服务从 Registry 消失。并发请求按目标行为完成，`apply` 峰值并发为 1。更新失败可观察，后续显式更新能恢复。更新期间撤去依赖时，实例能回到 `Pending`，依赖恢复后用正确的配置加载。dispose 能结束尚未启动的请求。用 `bun test test/compat/cordis/fiber.spec.ts test/compat/cordis/update.spec.ts test/engine/instance-use.test.ts test/bridge/gold-path.test.ts`，补用门控 Promise 固定关键并发时序。
 

@@ -4,26 +4,21 @@
  */
 import * as Instance from "../../engine/Instance.ts"
 
-const uidByFiber = new WeakMap<Instance.Instance, number | null>()
 const inertiaByFiber = new WeakMap<Instance.Instance, Promise<void> | undefined>()
 const stickyErrorByFiber = new WeakMap<Instance.Instance, unknown>()
 
 export const getCordisUid = (fiber: Instance.Instance): number | null => {
-  if (uidByFiber.has(fiber)) {
-    return uidByFiber.get(fiber)!
-  }
-  return fiber.id as unknown as number
+  if (!Object.hasOwn(fiber, "uid")) return fiber.id
+  const uid: unknown = Reflect.get(fiber, "uid")
+  return typeof uid === "number" ? uid : null
 }
 
 export const setCordisUid = (fiber: Instance.Instance, uid: number | null): void => {
-  uidByFiber.set(fiber, uid)
   Object.defineProperty(fiber, "uid", {
     configurable: true,
     enumerable: true,
-    get: () => uidByFiber.get(fiber) ?? null,
-    set: (value: number | null) => {
-      uidByFiber.set(fiber, value)
-    }
+    writable: true,
+    value: uid
   })
 }
 

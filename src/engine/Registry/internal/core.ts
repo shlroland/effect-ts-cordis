@@ -1,8 +1,7 @@
-import { Context, Deferred, Effect, Layer, Option, Schema, type Stream } from "effect"
+import { Context, Deferred, Effect, Layer, Option, Schema, type Stream, SubscriptionRef } from "effect"
 import type * as InstanceId from "../../Instance/internal/id.ts"
 import type { InstanceStatus } from "../../Instance/internal/lifecycle.ts"
 import * as Realm from "./realm.ts"
-import * as Revision from "./revision.ts"
 
 export { DefaultRealm, type RealmLabel, resolveRealm } from "./realm.ts"
 
@@ -156,7 +155,8 @@ export const Registry: Context.Service<Registry, Registry> = Context.Service(
 )
 
 export const make: Effect.Effect<Registry> = Effect.gen(function*() {
-  const revision = yield* Revision.Revision
+  const revision = yield* SubscriptionRef.make(0)
+  const notify = () => SubscriptionRef.update(revision, (current) => current + 1)
   const realms = new Map<Realm.RealmLabel, Map<string, Slot>>()
   const retired = new Map<number, { readonly realm: Realm.RealmLabel; readonly key: string; readonly slot: Slot }>()
   let generation = 0
@@ -196,7 +196,7 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
         slots.set(tag.key, { value, generation: id, owner, retiring: false, dependents: new Map() })
         return Effect.succeed(id)
       })
-      yield* revision.increment()
+      yield* notify()
       return id
     }).pipe(Effect.uninterruptible)
 
@@ -249,7 +249,7 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
         return old?.realm === realm && old.key === key ? old.slot : undefined
       })
       if (slot === undefined) return
-      yield* revision.increment()
+      yield* notify()
       yield* awaitDependents([slot])
       yield* Effect.sync(() => {
         retired.delete(slot.generation)
@@ -259,7 +259,7 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
           if (slots.size === 0) realms.delete(realm)
         }
       })
-      yield* revision.increment()
+      yield* notify()
     }).pipe(Effect.uninterruptible)
   }
 
@@ -270,7 +270,7 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
     set,
     withdrawAtGeneration: (tag, label, id) => withdraw(Realm.resolveRealm(label), tag.key, id),
     unregister: (tag, label) => withdraw(Realm.resolveRealm(label), tag.key),
-    changes: revision.changes,
+    changes: SubscriptionRef.changes(revision),
     isTearingDown: (tag, label) => Effect.sync(() => current(Realm.resolveRealm(label), tag.key)?.retiring === true),
     registerDependent: (tag, dependent, label) =>
       Effect.sync(() => {
@@ -301,7 +301,7 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
         }
         return Option.none()
       }),
-    notify: revision.increment,
+    notify,
     awaitOwnerDependents: (ownerId) =>
       Effect.gen(function*() {
         const slots = yield* Effect.sync(() => {
@@ -320,12 +320,12 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
           return slots
         })
         if (slots.length > 0) {
-          yield* revision.increment()
+          yield* notify()
           yield* awaitDependents(slots)
         }
       })
   } satisfies Registry
-}).pipe(Effect.provide(Revision.layer))
+})
 
 /** Default Layer: construct a Registry and bind it to {@link Registry}. */
 export const layer: Layer.Layer<Registry> = Layer.effect(Registry, make)

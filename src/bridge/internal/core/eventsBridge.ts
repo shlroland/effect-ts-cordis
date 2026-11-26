@@ -48,7 +48,7 @@ export const createEventsBridge = (
           Effect.provideService(Scope.Scope, scope)
         )
       )
-    }, `ctx.on(${typeof name === "string" ? JSON.stringify(name) : String(name)})`)
+    })
   }
 
   return {

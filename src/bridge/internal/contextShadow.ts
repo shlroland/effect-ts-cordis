@@ -8,21 +8,6 @@
 import type { Context } from "./core/types.ts"
 import { symbols } from "./service.ts"
 
-/** Sync stack fallback for call sites that still use runWithDefSite. */
-let defSiteStack: Array<Context> = []
-
-export const runWithDefSite = <A>(defSite: Context, fn: () => A): A => {
-  defSiteStack.push(defSite)
-  try {
-    return fn()
-  } finally {
-    defSiteStack.pop()
-  }
-}
-
-export const currentDefSite = (): Context | undefined =>
-  defSiteStack.length > 0 ? defSiteStack[defSiteStack.length - 1] : undefined
-
 /** Read Cordis `[symbols.shadow]` def-site from a Context (own prop only). */
 export const shadowOf = (ctx: Context): Context | undefined => {
   const desc = Object.getOwnPropertyDescriptor(ctx, symbols.shadow)
@@ -52,18 +37,5 @@ export const unwrapShadow = (ctx: Context): Context => {
   return ctx
 }
 
-/**
- * Locate fiber for inject: shadow def-site → stack override → ctx.
- */
-export const locateFiberCtx = (ctx: Context): Context => {
-  const shadowed = shadowOf(ctx)
-  if (shadowed !== undefined) {
-    return shadowed
-  }
-  return currentDefSite() ?? ctx
-}
-
-/** @deprecated prefer createShadowContext */
-export const withShadow = (useSite: Context, defSite: Context): Context => createShadowContext(useSite, defSite)
-
-export const shadowDefSite = (ctx: Context): Context | undefined => shadowOf(ctx) ?? currentDefSite()
+/** Locate the definition-site Context for inject checks. */
+export const locateFiberCtx = (ctx: Context): Context => shadowOf(ctx) ?? ctx

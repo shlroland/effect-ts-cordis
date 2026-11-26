@@ -17,17 +17,10 @@ export const symbols = {
   receiver: Symbol.for("cordis.receiver"),
   caller: Symbol.for("cordis.caller"),
   original: Symbol.for("cordis.original"),
-  effect: Symbol.for("cordis.effect"),
   resolveConfig: Symbol.for("cordis.resolveConfig"),
   mergeIntercept: Symbol.for("cordis.mergeIntercept"),
   resolveIntercept: Symbol.for("cordis.resolveIntercept")
 } as const
-
-/** Cordis `fiber.getEffects()` entry. */
-export type EffectMeta = {
-  readonly label: string
-  readonly children: Array<EffectMeta>
-}
 
 type ServiceConstructor = {
   readonly provide?: string
@@ -169,8 +162,7 @@ Object.defineProperty(Service.prototype, symbols.resolveIntercept, {
   value(this: Service) {
     const name = this.name
     const useCtx = this.ctx
-    // Prefer explicit caller (createTraceable def-site); do not let nested
-    // runWithDefSite (this method body) override it via locateFiberCtx.
+    // Traceable methods carry the caller's definition site explicitly.
     const caller = (this as any)[symbols.caller] as Context | undefined
     const locateCtx = caller ?? locateFiberCtx(useCtx)
     const fragments: Array<Record<string, unknown>> = []

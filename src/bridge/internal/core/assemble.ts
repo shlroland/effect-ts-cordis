@@ -8,7 +8,6 @@ import { symbols } from "../service.ts"
 import { getTraceable } from "../traceable.ts"
 import { createEffectApi } from "./effect.ts"
 import { createEventsBridge } from "./eventsBridge.ts"
-import { ensureFiberGetEffects } from "./fiberEffects.ts"
 import { createMixinApi } from "./mixin.ts"
 import { createComponentRegistry } from "./plugin.ts"
 import { createProvideApi } from "./provide.ts"
@@ -23,7 +22,6 @@ export const assemble = (options: AssembleOptions): Context => {
   const { fiber, registry, events, engineContext, runtimeScope, activeScope } = options
   const runtimes = options.runtimes ?? new Map()
   const mixinProps = options.mixinProps ?? new Map<string, MixinEntry>()
-  const fiberEffects = ensureFiberGetEffects(fiber)
   // Assigned after Proxy creation; class plugins receive the Proxy as `ctx`.
   let ctx: Context
 
@@ -56,11 +54,10 @@ export const assemble = (options: AssembleOptions): Context => {
 
   const scopedEffect = createEffectApi({
     fiber,
-    fiberEffects,
     scope: activeScope ?? fiber.scope
   })
 
-  const effect: Context["effect"] = (execute, label) => scopedEffect(() => execute(), label)
+  const effect: Context["effect"] = (execute) => scopedEffect(() => execute())
   const mixin = createMixinApi({ mixinProps, effect })
 
   const eventsApi = createEventsBridge(events, scopedEffect, () => ctx)
@@ -160,7 +157,6 @@ export const assemble = (options: AssembleOptions): Context => {
   ctx = createContextProxy({
     self,
     registry,
-    engineContext,
     mixinProps,
     getCtx: () => ctx
   })

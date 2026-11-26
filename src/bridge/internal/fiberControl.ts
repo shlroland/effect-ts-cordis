@@ -16,8 +16,29 @@ import {
   hasStickyError,
   setFiberInertia
 } from "./fiberMeta.ts"
-import { getCordisMount, resolveCordisConfig } from "./fiberMount.ts"
 import { isThenable } from "./utils.ts"
+
+interface Mount {
+  readonly config: { value: unknown }
+  readonly context: Context
+  readonly schema: unknown
+}
+
+export const resolveCordisConfig = (schema: unknown, value: unknown): unknown => {
+  if (typeof schema === "function") return schema(value)
+  if (schema && typeof schema === "object" && "~standard" in schema) {
+    const standard = schema["~standard"]
+    if (standard && typeof standard === "object" && "validate" in standard && typeof standard.validate === "function") {
+      const result: unknown = standard.validate(value)
+      if (result && typeof result === "object" && "issues" in result && result.issues) {
+        throw Object.assign(new TypeError("invalid config"), { issues: result.issues })
+      }
+      if (result && typeof result === "object" && "value" in result) return result.value
+      throw new TypeError("expected synchronous config validation")
+    }
+  }
+  return value
+}
 
 export type CordisFiber = Instance.Instance & {
   readonly state: FiberState
@@ -94,8 +115,18 @@ const runReload = (fiber: Instance.Instance, prepare: () => void) => {
  * Attach Cordis control getters on the Instance (and return an Object.create
  * wrapper so specs can use `Object.getPrototypeOf(fiber)` as the event target).
  */
-export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Registry) => {
+export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Registry, mount?: Mount) => {
   const instance = fiber as CordisFiber
+  if (mount !== undefined) {
+    Object.defineProperty(fiber, "config", {
+      configurable: true,
+      enumerable: true,
+      get: () => mount.config.value,
+      set: (value: unknown) => {
+        mount.config.value = value
+      }
+    })
+  }
   if (!("assertActive" in fiber)) {
     Object.defineProperties(fiber, {
       inject: { get: () => getFiberInjectMeta(fiber)?.inject ?? {} },
@@ -134,7 +165,6 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
     })
   }
   const update = (config?: unknown, noSave?: boolean) => {
-    const mount = getCordisMount(fiber)
     const status = Effect.runSync(fiber.status)
     if (status === "Disposed") throw new Error("cannot update a disposed plugin")
     if (mount === undefined) return Promise.resolve(fiber)

@@ -6,7 +6,6 @@ import { mountNode } from "../../../engine/Instance/internal/use.ts"
 import * as Registry from "../../../engine/Registry.ts"
 import { asCordisFiber, type CordisFiber } from "../fiberControl.ts"
 import { setFiberInject } from "../fiberInject.ts"
-import { registerCordisMount } from "../fiberMount.ts"
 import { attachCordisLifecycle } from "../lifecycleEvents.ts"
 import { componentToGraph, type CordisComponent, isCordisComponent, resolvePluginMountName } from "../pluginEntry.ts"
 import type { Context } from "./types.ts"
@@ -64,8 +63,7 @@ export const createComponentRegistry = (
       }, (instance) =>
         Effect.gen(function*() {
           setFiberInject(instance, component.inject, fiber)
-          registerCordisMount(instance, config, parent, component.Config)
-          const handle = asCordisFiber(instance, registry)
+          const handle = asCordisFiber(instance, registry, { config, context: parent, schema: component.Config })
           Reflect.set(instance, "ctx", parent.extend({ fiber: instance }))
           let runtime = runtimes.get(callback)
           if (runtime === undefined) {
