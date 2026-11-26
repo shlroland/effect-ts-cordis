@@ -130,6 +130,7 @@ export const supervise = (
         if (missing.length === 0) break
         yield* child.reload.begin
         yield* child.updateWaitReason(`waiting for service ${missing.join(", ")}`)
+        if ((yield* child.status) === "Failed") yield* child.transition("Pending")
         yield* child.reload.complete(Exit.void)
       }
       yield* child.reload.begin
@@ -160,7 +161,7 @@ export const supervise = (
       )
       if (Exit.isFailure(exit)) {
         yield* Effect.exit(Scope.close(lifetime, exit))
-        yield* child.transition("Failed")
+        yield* child.transition("Failed", exit.cause)
         yield* child.reload.complete(exit)
         const retry = registry.changes.pipe(Stream.drop(1), Stream.take(1), Stream.runDrain)
         yield* isHoldRetry(child) ? child.reload.wait : Effect.raceFirst(child.reload.wait, retry)

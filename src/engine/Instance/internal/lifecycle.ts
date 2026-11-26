@@ -1,4 +1,16 @@
-import { Effect, Exit, Option, Predicate, PubSub, Ref, Schema, Scope, Stream, SubscriptionRef } from "effect"
+import {
+  type Cause,
+  Effect,
+  Exit,
+  Option,
+  Predicate,
+  PubSub,
+  Ref,
+  Schema,
+  Scope,
+  Stream,
+  SubscriptionRef
+} from "effect"
 import * as Registry from "../../Registry/internal/core.ts"
 import * as InstanceId from "./id.ts"
 import { makeReload } from "./reload.ts"
@@ -26,7 +38,7 @@ const AllowTransitionRecord: Record<InstanceStatus, Array<InstanceStatus>> = {
   Loading: ["Active", "Failed", "Pending"],
   Active: ["Unloading"],
   Unloading: ["Pending", "Loading"],
-  Failed: ["Loading"],
+  Failed: ["Loading", "Pending"],
   Disposed: []
 }
 
@@ -50,6 +62,7 @@ export interface CreateInstanceOptions {
 interface InstanceState {
   readonly status: InstanceStatus
   readonly waitReason: Option.Option<string>
+  readonly failure: Option.Option<Cause.Cause<unknown>>
 }
 
 export interface Instance {
@@ -66,7 +79,10 @@ export interface Instance {
    * PubSub replay lets late subscribers catch up (e.g. facade after `use`).
    */
   readonly lifecycle: Stream.Stream<InstanceLifecycleEvent>
-  readonly transition: (to: InstanceStatus) => Effect.Effect<void, IllegalInstanceTransition>
+  readonly transition: (
+    to: InstanceStatus,
+    failure?: Cause.Cause<unknown>
+  ) => Effect.Effect<void, IllegalInstanceTransition>
   readonly children: Effect.Effect<ReadonlyArray<Instance>>
   readonly registerChild: (child: Instance) => Effect.Effect<void>
   readonly removeChild: (child: Instance) => Effect.Effect<void>
@@ -84,8 +100,7 @@ const disposeAnnounce = new WeakMap<Instance, Effect.Effect<void>>()
 const disposingInstances = new WeakSet<Instance>()
 
 /**
- * Cordis sticky-failure hold: supervise must not auto-retry on Registry refresh
- * until the facade clears the hold (`fiber.update` / `restart`).
+ * Instances that recover from failure through an explicit reload request.
  */
 const holdRetryInstances = new WeakSet<Instance>()
 
@@ -108,7 +123,11 @@ export const make = Effect.fnUntraced(function*(
     onNone: () => Scope.make("sequential"),
     onSome: (parent) => Scope.fork(parent.scope)
   })
-  const state = yield* SubscriptionRef.make<InstanceState>({ status: "Pending", waitReason: Option.none() })
+  const state = yield* SubscriptionRef.make<InstanceState>({
+    status: "Pending",
+    waitReason: Option.none(),
+    failure: Option.none()
+  })
   const reload = makeReload(options.name)
   const childrenRef = yield* Ref.make<ReadonlyArray<Instance>>([])
   const disposeAnnounced = yield* Ref.make(false)
@@ -117,7 +136,7 @@ export const make = Effect.fnUntraced(function*(
 
   let self: Instance
 
-  const transition = Effect.fnUntraced(function*(to: InstanceStatus) {
+  const transition = Effect.fnUntraced(function*(to: InstanceStatus, failure?: Cause.Cause<unknown>) {
     const current = (yield* SubscriptionRef.get(state)).status
     if (!canTransition(current, to)) {
       return yield* new IllegalInstanceTransition({
@@ -126,7 +145,11 @@ export const make = Effect.fnUntraced(function*(
         to
       })
     }
-    yield* SubscriptionRef.update(state, (view) => ({ ...view, status: to }))
+    yield* SubscriptionRef.update(state, (view) => ({
+      ...view,
+      status: to,
+      failure: to === "Failed" ? Option.fromUndefinedOr(failure) : Option.none()
+    }))
     yield* PubSub.publish(hub, { _tag: "StatusChanged", from: current, to })
   })
 

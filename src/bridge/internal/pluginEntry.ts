@@ -3,7 +3,6 @@ import * as Instance from "../../engine/Instance.ts"
 import * as Plugin from "../../engine/Plugin.ts"
 import type { Context } from "./core/types.ts"
 import { resolveCordisConfig } from "./fiberControl.ts"
-import { setStickyError } from "./fiberMeta.ts"
 import { symbols } from "./service.ts"
 import { type CordisEffectResult, isThenable } from "./utils.ts"
 
@@ -140,8 +139,7 @@ export const componentToGraph = (
         isThenable(dispose)
           ? Effect.tryPromise({ try: () => Promise.resolve(dispose), catch: pluginEntryFailed })
           : Effect.void
-      ),
-      Effect.tapError((error) => Effect.sync(() => setStickyError(fiber, error)))
+      )
     )
   }) as Plugin.PluginGraph<never, never, never>
   return { graph, config }

@@ -2,10 +2,22 @@ import { Effect, Stream } from "effect"
 import type * as Events from "../../engine/Events.ts"
 import type * as Instance from "../../engine/Instance.ts"
 import { fromInstanceStatus } from "../FiberState.ts"
-import { getCordisUid, setCordisUid, setFiberInertia } from "./fiberMeta.ts"
 import { cordisArgs } from "./utils.ts"
 
-export { getCordisUid }
+export const getCordisUid = (fiber: Instance.Instance): number | null => {
+  if (!Object.hasOwn(fiber, "uid")) return fiber.id
+  const uid: unknown = Reflect.get(fiber, "uid")
+  return typeof uid === "number" ? uid : null
+}
+
+const setCordisUid = (fiber: Instance.Instance, uid: number | null): void => {
+  Object.defineProperty(fiber, "uid", {
+    configurable: true,
+    enumerable: true,
+    writable: true,
+    value: uid
+  })
+}
 
 /**
  * Subscribe to L1 `instance.lifecycle` and map to Cordis `internal/*` emits.
@@ -26,7 +38,6 @@ export const attachCordisLifecycle = (
           return Effect.gen(function*() {
             if (event.to === "Disposed") {
               setCordisUid(fiber, null)
-              setFiberInertia(fiber, undefined)
               yield* events.emit("internal/plugin" as any, fiber)
             }
             // Cordis `internal/status(fiber, oldState)` — oldState is FiberState.

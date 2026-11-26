@@ -70,6 +70,35 @@ describe("Update", () => {
     }
   })
 
+  test("a retry clears the previous failure while waiting for a missing dependency", async () => {
+    const root = await createRoot()
+    try {
+      const withdraw = root.provide("dep", true)
+      const loaded = Promise.withResolvers<void>()
+      const mount = root.plugin({
+        inject: ["dep"],
+        apply(_ctx: CompatContext, config: string) {
+          if (config === "initial") throw new Error("initial failure")
+          expect(config).toBe("retry")
+          loaded.resolve()
+        }
+      }, "initial")
+      await expect(mount.await()).rejects.toThrow("initial failure")
+      await withdraw()
+
+      await mount.update("retry")
+      await mount.await()
+      expect(mount.state).toBe(FiberState.PENDING)
+
+      root.provide("dep", true)
+      await loaded.promise
+      await mount.await()
+      expect(mount.state).toBe(FiberState.ACTIVE)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
   test("does not load a queued config after disposal", async () => {
     const root = await createRoot()
     const started = Promise.withResolvers<void>()
@@ -88,8 +117,12 @@ describe("Update", () => {
       await started.promise
       const queued = mount.update("queued")
       const results = Promise.allSettled([running, queued])
+      const inertia = mount.inertia
+      expect(inertia).toBeDefined()
       await mount.dispose()
       release.resolve()
+      await inertia
+      expect(mount.inertia).toBeUndefined()
       expect((await results).map((result) => result.status)).toEqual(["rejected", "rejected"])
       expect(seen).toEqual(["initial", "running"])
       expect(() => mount.assertActive()).toThrow("INACTIVE_EFFECT")

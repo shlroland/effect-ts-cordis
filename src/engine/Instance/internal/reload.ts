@@ -16,6 +16,9 @@ export const makeReload = (name: string) => {
   let running: Request | undefined
 
   return {
+    get pending() {
+      return (queued.at(-1) ?? running)?.completed
+    },
     request: (prepare: () => void): Effect.Effect<void, unknown> =>
       Effect.suspend(() => {
         if (disposed) return Effect.fail(new InstanceDisposed({ name }))
@@ -42,6 +45,7 @@ export const makeReload = (name: string) => {
       const error = Effect.fail(new InstanceDisposed({ name }))
       if (running !== undefined) Deferred.doneUnsafe(running.completed, error)
       for (const request of queued) Deferred.doneUnsafe(request.completed, error)
+      running = undefined
       queued.length = 0
     })
   }

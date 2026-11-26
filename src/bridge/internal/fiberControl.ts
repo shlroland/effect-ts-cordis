@@ -2,20 +2,13 @@
  * Cordis Fiber control-plane surface on Instance (S6.H1).
  * `state` / `inertia` / `await` / `update` / `restart` — config reload grows here.
  */
-import { Effect, Option, Stream } from "effect"
+import { Deferred, Effect, Option, Stream } from "effect"
 import * as Instance from "../../engine/Instance.ts"
 import * as Registry from "../../engine/Registry.ts"
 import { FiberState, fromInstanceStatus } from "../FiberState.ts"
 import type { Context } from "./core/types.ts"
 import { getFiberInjectMeta } from "./fiberInject.ts"
-import {
-  clearStickyError,
-  getCordisUid,
-  getFiberInertia,
-  getStickyError,
-  hasStickyError,
-  setFiberInertia
-} from "./fiberMeta.ts"
+import { getCordisUid } from "./lifecycleEvents.ts"
 import { isThenable } from "./utils.ts"
 
 interface Mount {
@@ -41,6 +34,7 @@ export const resolveCordisConfig = (schema: unknown, value: unknown): unknown =>
 }
 
 export type CordisFiber = Instance.Instance & {
+  readonly uid: number | null
   readonly state: FiberState
   readonly inertia: Promise<void> | undefined
   readonly ctx: Context
@@ -55,61 +49,32 @@ export type CordisFiber = Instance.Instance & {
 
 export type CordisFiberHandle = CordisFiber & PromiseLike<CordisFiber>
 
-export {
-  clearStickyError,
-  getCordisUid,
-  getFiberInertia,
-  getStickyError,
-  setFiberInertia,
-  setStickyError
-} from "./fiberMeta.ts"
-
-/** Sync Cordis `fiber.state` from L1 + sticky error + uid. */
-export const readFiberState = (fiber: Instance.Instance): FiberState => {
-  if (getCordisUid(fiber) === null) {
-    return FiberState.DISPOSED
-  }
-  if (hasStickyError(fiber)) {
-    return FiberState.FAILED
-  }
-  const status = Effect.runSync(fiber.status)
-  return fromInstanceStatus(status)
-}
-
 const awaitSettled = Effect.fn("Cordis.await")(
-  function*(fiber: Instance.Instance) {
+  function*(fiber: CordisFiber) {
     for (;;) {
-      const inertia = getFiberInertia(fiber)
+      const inertia = fiber.inertia
       if (inertia !== undefined) {
         yield* Effect.promise(() => inertia)
         continue
       }
-      yield* fiber.states.pipe(
+      const settled = yield* fiber.states.pipe(
         Stream.filter(({ status, waitReason }) =>
           status === "Active" || status === "Disposed" || status === "Failed"
           || (status === "Pending" && Option.isSome(waitReason))
         ),
-        Stream.take(1),
-        Stream.runDrain
+        Stream.runHead
       )
-      if (getFiberInertia(fiber) !== undefined) continue
-      if (hasStickyError(fiber)) return yield* Effect.fail(getStickyError(fiber))
+      if (fiber.inertia !== undefined) continue
+      if (Option.isSome(settled) && Option.isSome(settled.value.failure)) {
+        return yield* Effect.failCause(settled.value.failure.value)
+      }
       return fiber
     }
   }
 )
 
-const runReload = (fiber: Instance.Instance, prepare: () => void) => {
-  const task = Effect.runPromise(fiber.reload.request(() => {
-    clearStickyError(fiber)
-    prepare()
-  })).then(() => fiber)
-  const inertia = task.then(() => undefined, () => undefined)
-  setFiberInertia(fiber, inertia)
-  return task.finally(() => {
-    if (getFiberInertia(fiber) === inertia) setFiberInertia(fiber, undefined)
-  })
-}
+const runReload = (fiber: Instance.Instance, prepare: () => void) =>
+  Effect.runPromise(fiber.reload.request(prepare)).then(() => fiber)
 
 /**
  * Attach Cordis control getters on the Instance (and return an Object.create
@@ -147,17 +112,28 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
     Object.defineProperty(fiber, "state", {
       configurable: true,
       enumerable: true,
-      get: () => readFiberState(fiber)
+      get: () => getCordisUid(fiber) === null ? FiberState.DISPOSED : fromInstanceStatus(Effect.runSync(fiber.status))
     })
   }
   if (!Object.prototype.hasOwnProperty.call(fiber, "inertia")) {
+    let pending: typeof fiber.reload.pending
+    let inertia: Promise<void> | undefined
     Object.defineProperty(fiber, "inertia", {
       configurable: true,
       enumerable: true,
-      get: () => getFiberInertia(fiber)
+      get: () => {
+        const request = getCordisUid(fiber) === null ? undefined : fiber.reload.pending
+        if (request !== pending) {
+          pending = request
+          inertia = request === undefined
+            ? undefined
+            : Effect.runPromise(Deferred.await(request).pipe(Effect.exit, Effect.asVoid))
+        }
+        return inertia
+      }
     })
   }
-  const awaitFiber = () => Effect.runPromise(awaitSettled(fiber))
+  const awaitFiber = () => Effect.runPromise(awaitSettled(instance))
   if (!("await" in fiber && typeof fiber.await === "function")) {
     Object.defineProperty(fiber, "await", {
       configurable: true,

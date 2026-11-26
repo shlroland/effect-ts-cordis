@@ -50,6 +50,7 @@ describe("Fiber", () => {
 
       apply.mockImplementationOnce((() => {}) as typeof apply)
       await fiber.update(undefined)
+      await expect(fiber.await()).resolves.toBeDefined()
       expect(apply.mock.calls).toHaveLength(2)
       expect(fiber.state).toBe(FiberState.ACTIVE)
     } finally {
@@ -69,6 +70,7 @@ describe("Fiber", () => {
       await expect(fiber.await()).rejects.toThrow("initial failure")
 
       await expect(fiber.update({ message: "retry failure" })).rejects.toThrow("retry failure")
+      await expect(fiber.await()).rejects.toThrow("retry failure")
       expect(fiber.state).toBe(FiberState.FAILED)
     } finally {
       await destroyRoot(root)
@@ -340,11 +342,17 @@ describe("Fiber", () => {
       expect(seen).toEqual(["init", "A"])
       expect(inFlight).toBe(1)
       expect(peak).toBe(1)
-      expect(fiber.inertia).toBeDefined()
+      const inertia = fiber.inertia
+      expect(inertia).toBeDefined()
+      expect(fiber.inertia).toBe(inertia)
 
       let awaitSettled = false
       const pendingAwait = fiber.await().then(() => {
         awaitSettled = true
+      })
+      let inertiaSettled = false
+      const pendingInertia = inertia?.then(() => {
+        inertiaSettled = true
       })
       await new Promise((resolve) => setTimeout(resolve, 20))
       expect(awaitSettled).toBe(false)
@@ -356,12 +364,15 @@ describe("Fiber", () => {
       expect(inFlight).toBe(1)
       expect(peak).toBe(1)
       expect(awaitSettled).toBe(false)
+      expect(inertiaSettled).toBe(false)
       expect(fiber.inertia).toBeDefined()
 
       releaseB()
       await updateB
       await pendingAwait
+      await pendingInertia
       expect(awaitSettled).toBe(true)
+      expect(inertiaSettled).toBe(true)
       expect(fiber.config).toEqual({ id: "B" })
       expect(peak).toBe(1)
       expect(fiber.inertia).toBeUndefined()

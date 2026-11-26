@@ -2,6 +2,7 @@ import { Effect, Scope } from "effect"
 import type * as EngineContext from "../../../engine/EngineContext.ts"
 import type * as Events from "../../../engine/Events.ts"
 import type * as Instance from "../../../engine/Instance.ts"
+import { setHoldRetry } from "../../../engine/Instance/internal/lifecycle.ts"
 import { mountNode } from "../../../engine/Instance/internal/use.ts"
 import * as Registry from "../../../engine/Registry.ts"
 import { asCordisFiber, type CordisFiber } from "../fiberControl.ts"
@@ -63,6 +64,7 @@ export const createComponentRegistry = (
       }, (instance) =>
         Effect.gen(function*() {
           setFiberInject(instance, component.inject, fiber)
+          setHoldRetry(instance, true)
           const handle = asCordisFiber(instance, registry, { config, context: parent, schema: component.Config })
           Reflect.set(instance, "ctx", parent.extend({ fiber: instance }))
           let runtime = runtimes.get(callback)
