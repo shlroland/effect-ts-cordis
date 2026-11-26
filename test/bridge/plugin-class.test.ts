@@ -1,3 +1,4 @@
+import { mountNative } from "../utils/run.ts"
 /**
  * S6.R2 / R3 — ctx.plugin(Class) mounts under Instance.use; Service disposers follow activeScope.
  */
@@ -53,7 +54,7 @@ describe("ctx.plugin(Class) (S6.R2)", () => {
       const greeter = (ctx as any).greeter as GreeterService
       expect(greeter).toBeInstanceOf(GreeterService)
       expect(greeter.greet("world")).toBe("hello world via ok:ping")
-      expect((yield* ctx.registry.get(GreeterTag)).greet("x")).toBe("hello x via ok:ping")
+      expect((yield* ctx.serviceRegistry.get(GreeterTag)).greet("x")).toBe("hello x via ok:ping")
     })))
   })
 
@@ -72,9 +73,9 @@ describe("ctx.plugin(Class) (S6.R2)", () => {
   test("PluginGraph overload still works", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
-      const mount = yield* Effect.promise(() => ctx.plugin(DatabaseLive, "db"))
+      const mount = yield* mountNative(ctx, DatabaseLive, "db")
       expect(mount.name).toBe("db")
-      expect((yield* ctx.registry.get(Database)).query("z")).toBe("ok:z")
+      expect((yield* ctx.serviceRegistry.get(Database)).query("z")).toBe("ok:z")
     })))
   })
 
@@ -86,12 +87,12 @@ describe("ctx.plugin(Class) (S6.R2)", () => {
 
       expect((ctx as any).counter).toBeInstanceOf(StandaloneCounter)
       expect((ctx as any).rootCounter[symbols.original]).toBe(rootOnly)
-      expect(Exit.isSuccess(yield* Effect.exit(ctx.registry.get(Plugin.service("counter"))))).toBe(true)
+      expect(Exit.isSuccess(yield* Effect.exit(ctx.serviceRegistry.get(Plugin.service("counter"))))).toBe(true)
 
       yield* Instance.dispose(mount)
 
       expect((ctx as any).counter).toBeUndefined()
-      expect(Exit.isFailure(yield* Effect.exit(ctx.registry.get(Plugin.service("counter"))))).toBe(true)
+      expect(Exit.isFailure(yield* Effect.exit(ctx.serviceRegistry.get(Plugin.service("counter"))))).toBe(true)
       // Standalone Service on root stays until fiber dispose.
       expect((ctx as any).rootCounter[symbols.original]).toBe(rootOnly)
     })))
@@ -103,11 +104,11 @@ describe("ctx.plugin(Class) (S6.R2)", () => {
       const ctx = yield* Context.from(launched)
 
       const mount = yield* Effect.promise(() => ctx.plugin(GreeterService))
-      const child = (yield* mount.children)[0]!
+      const child = mount
       expect((ctx as any).greeter).toBeInstanceOf(GreeterService)
 
       // Unregister upstream → supervise Unloading → close activeScope → provide finalizer.
-      yield* ctx.registry.unregister(Database)
+      yield* ctx.serviceRegistry.unregister(Database)
 
       yield* Effect.gen(function*() {
         while ((yield* child.status) !== "Pending") {
@@ -119,7 +120,7 @@ describe("ctx.plugin(Class) (S6.R2)", () => {
       }).pipe(Effect.timeout("2 seconds"), Effect.orDie)
 
       expect((ctx as any).greeter).toBeUndefined()
-      expect(Exit.isFailure(yield* Effect.exit(ctx.registry.get(GreeterTag)))).toBe(true)
+      expect(Exit.isFailure(yield* Effect.exit(ctx.serviceRegistry.get(GreeterTag)))).toBe(true)
     })))
   })
 })

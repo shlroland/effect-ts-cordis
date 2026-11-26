@@ -1,23 +1,34 @@
-import { Effect, Predicate } from "effect"
+import { Cause, Effect, Exit, Fiber, Predicate } from "effect"
 
 const CordisArgsBrand = Symbol.for("effect-ts-cordis/CordisArgs")
 
 /** Multi-arg Cordis emit payload (e.g. `internal/status(fiber, oldState)`). */
 export type CordisArgs = {
   readonly [CordisArgsBrand]: true
-  readonly args: ReadonlyArray<any>
+  readonly args: ReadonlyArray<unknown>
+  readonly receiver: object | null
 }
 
-export const cordisArgs = (...args: Array<any>): CordisArgs => ({
+export const cordisArgs = (args: ReadonlyArray<unknown>, receiver: object | null = null): CordisArgs => ({
   [CordisArgsBrand]: true,
-  args
+  args,
+  receiver
 })
 
 export const isCordisArgs = (value: unknown): value is CordisArgs =>
   typeof value === "object" && value !== null && CordisArgsBrand in value
 
-export const isThenable = (value: unknown): value is PromiseLike<unknown> =>
-  Predicate.isObject(value) && Predicate.isNotNullish(value) && "then" in value
+export const eventFilter = Symbol.for("cordis.filter")
+
+export const isThenable = Predicate.isPromiseLike
+
+export const runImmediate = <A, E>(effect: Effect.Effect<A, E>): A | Promise<A> => {
+  const fiber = Effect.runFork(effect)
+  const exit = fiber.pollUnsafe()
+  if (exit === undefined) return Effect.runPromise(Fiber.join(fiber))
+  if (Exit.isFailure(exit)) throw Cause.squash(exit.cause)
+  return exit.value
+}
 
 /** Cordis `withProps` — overlay `props` on `target` for mixin accessor `this`. */
 export const withProps = (target: object, props?: object): object => {

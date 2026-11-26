@@ -40,6 +40,42 @@ const BotLive = Plugin.effect(BotTag, function*() {
 }).pipe(Plugin.requires([Database, Logger]))
 
 describe("provide identity (S6.R1)", () => {
+  test("set retains the binding and closing the root withdraws it from Registry", async () => {
+    const ctx = await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const tag = Plugin.service<number>("counter")
+      const withdraw = ctx.provide("counter")
+      ctx.set("counter", 1)
+      expect(ctx.get("counter")).toBe(1)
+      expect(yield* ctx.serviceRegistry.get(tag)).toBe(1)
+      yield* Effect.promise(withdraw)
+      expect(ctx.get("counter")).toBeUndefined()
+      expect(ctx.hasProvided("counter")).toBe(false)
+
+      ctx.provide("counter", 2)
+      yield* Effect.promise(withdraw)
+      expect(ctx.get("counter")).toBe(2)
+      return ctx
+    })))
+    expect(ctx.get("counter")).toBeUndefined()
+    expect(ctx.hasProvided("counter")).toBe(false)
+  })
+
+  test("realms with identical symbol descriptions have independent bindings", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const root = yield* Context.make
+      const first = root.isolate("counter", Symbol("local"))
+      const second = root.isolate("counter", Symbol("local"))
+      const withdraw = first.provide("counter", 1)
+      second.provide("counter", 2)
+      expect(first.get("counter")).toBe(1)
+      expect(second.get("counter")).toBe(2)
+      yield* Effect.promise(withdraw)
+      expect(first.get("counter")).toBeUndefined()
+      expect(second.get("counter")).toBe(2)
+    })))
+  })
+
   test("facade provide wakes a native requires(Plugin.service) plugin", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const events = yield* Events.make()

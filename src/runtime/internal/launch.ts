@@ -1,4 +1,4 @@
-import { Cause, type Duration, Effect, Schema } from "effect"
+import { Cause, type Duration, Effect, Schema, Stream } from "effect"
 import * as EngineContext from "../../engine/EngineContext.ts"
 import * as Events from "../../engine/Events.ts"
 import * as Instance from "../../engine/Instance.ts"
@@ -27,17 +27,11 @@ const awaitStatus = (
   within: Duration.Input
 ) =>
   Effect.gen(function*() {
-    while (true) {
-      const status = yield* instance.status
-      if (status === "Active") {
-        break
-      }
-
-      if (status === "Failed") {
-        return yield* new ChildFailed({ name: instance.name, status })
-      }
-
-      yield* Effect.sleep("5 millis")
+    const settled = yield* Stream.runHead(instance.states.pipe(
+      Stream.filter(({ status }) => status === "Active" || status === "Failed" || status === "Disposed")
+    ))
+    if (settled._tag === "Some" && settled.value.status !== "Active") {
+      return yield* new ChildFailed({ name: instance.name, status: settled.value.status })
     }
   }).pipe(
     Effect.timeout(within),
@@ -99,7 +93,7 @@ export const launch = (
       events
     })
 
-    yield* Effect.addFinalizer(() => Instance.dispose(root))
+    yield* Effect.addFinalizer(() => Instance.dispose(root).pipe(Effect.provideService(Registry.Registry, registry)))
 
     yield* awaitChildrenActive(root, within)
     return { root, registry, events, engineContext } satisfies Launched

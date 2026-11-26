@@ -3,6 +3,7 @@
  * Compat C1 — on/emit/bail/serial/waterfall; skip once/dispatch/filter/logger.
  */
 import { describe, expect, mock, test } from "bun:test"
+import { filter } from "../../../src/bridge/Context.ts"
 import { createRoot, destroyRoot } from "./harness.ts"
 import { event } from "./utils.ts"
 
@@ -116,7 +117,61 @@ describe("Events", () => {
 
   test.skip("prototype property names / _hooks buckets — Cordis internals", () => undefined)
 
-  test.skip("filter / Session — Cordis Context.filter", () => undefined)
+  test("filters listeners before consuming once and binds the dispatch receiver", async () => {
+    const root = await createRoot()
+    try {
+      const name = Symbol("scoped")
+      const receiver = { [filter]: () => false }
+      const local = mock(() => {})
+      const global = mock(function(this: unknown, first: number, second: number) {
+        expect(this).toBe(receiver)
+        expect([first, second]).toEqual([1, 2])
+      })
+      root.once(name, local)
+      root.on(name, global, { global: true })
+      root.emit(receiver, name, 1, 2)
+      expect(local).not.toHaveBeenCalled()
+      expect(global).toHaveBeenCalledTimes(1)
+      receiver[filter] = () => true
+      root.emit(receiver, name, 1, 2)
+      root.emit(receiver, name, 1, 2)
+      expect(local).toHaveBeenCalledTimes(1)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("awaits an async pre-step listener and runs the continuation once in order", async () => {
+    const root = await createRoot()
+    try {
+      const event = "agent/pre-step"
+      const order: Array<string> = []
+      root.on(event, (_step, _turn, next: () => string) => {
+        order.push("inner")
+        return next()
+      })
+      const mount = root.plugin((ctx) => {
+        ctx.on(event, async (step: number, turn: number, next: () => Promise<string>) => {
+          order.push(`outer ${turn}.${step}`)
+          await Promise.resolve()
+          return (await next()).toUpperCase()
+        }, { prepend: true })
+      })
+      await mount.await()
+      const run = () =>
+        root.waterfall(event, 2, 1, async () => {
+          order.push("fallback")
+          return "enter"
+        })
+      expect(await run()).toBe("ENTER")
+      expect(order).toEqual(["outer 1.2", "inner", "fallback"])
+      await mount.dispose()
+      expect(await run()).toBe("enter")
+      expect(order.slice(3)).toEqual(["inner", "fallback"])
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test.skip("logger warn paths — no Cordis logger", () => undefined)
 })

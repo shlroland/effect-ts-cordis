@@ -1,15 +1,16 @@
-import { Effect, Exit, Scope } from "effect"
+import { Effect, Exit, Option, type Scope } from "effect"
 import * as EngineContext from "../../../engine/EngineContext.ts"
 import type * as Instance from "../../../engine/Instance.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import { createShadowContext, shadowOf, unwrapShadow } from "../contextShadow.ts"
+import { asCordisFiber } from "../fiberControl.ts"
 import { symbols } from "../service.ts"
 import { getTraceable } from "../traceable.ts"
 import { createEffectApi } from "./effect.ts"
 import { createEventsBridge } from "./eventsBridge.ts"
 import { ensureFiberGetEffects } from "./fiberEffects.ts"
 import { createMixinApi } from "./mixin.ts"
-import { createInjectApi, createPluginApi } from "./plugin.ts"
+import { createComponentRegistry } from "./plugin.ts"
 import { createProvideApi } from "./provide.ts"
 import { createContextProxy } from "./proxy.ts"
 import type { AssembleOptions, Context, ExtendMeta, MixinEntry } from "./types.ts"
@@ -19,9 +20,8 @@ import type { AssembleOptions, Context, ExtendMeta, MixinEntry } from "./types.t
  * Does not create Registry / Events / root — use {@link from} or {@link make}.
  */
 export const assemble = (options: AssembleOptions): Context => {
-  const { fiber, registry, events, engineContext, runtimeScope } = options
-  const services = new Map<string, unknown>()
-  const tags = new Map<string, Plugin.PluginService<any>>()
+  const { fiber, registry, events, engineContext, runtimeScope, activeScope } = options
+  const runtimes = options.runtimes ?? new Map()
   const mixinProps = options.mixinProps ?? new Map<string, MixinEntry>()
   const fiberEffects = ensureFiberGetEffects(fiber)
   // Assigned after Proxy creation; class plugins receive the Proxy as `ctx`.
@@ -30,6 +30,7 @@ export const assemble = (options: AssembleOptions): Context => {
   const reassemble = (
     next: {
       readonly fiber?: typeof fiber
+      readonly activeScope?: Scope.Scope | undefined
       readonly engineContext?: typeof engineContext
     } = {}
   ): Context => {
@@ -39,50 +40,51 @@ export const assemble = (options: AssembleOptions): Context => {
       registry,
       events,
       engineContext: next.engineContext ?? engineContext,
-      runtimeScope: Effect.runSync(Scope.fork(nextFiber.scope)),
-      mixinProps
+      runtimeScope: next.fiber === undefined ? runtimeScope : nextFiber.scope,
+      activeScope: next.activeScope ?? (next.fiber === undefined ? activeScope : undefined),
+      mixinProps,
+      runtimes
     })
   }
 
   const provideApi = createProvideApi({
     registry,
     engineContext,
-    services,
-    tags,
-    getFiber: () => fiber
+    fiber,
+    activeScope
   })
 
-  const effect = createEffectApi({
+  const scopedEffect = createEffectApi({
     fiber,
     fiberEffects,
-    getProvideScope: provideApi.getProvideScope
+    scope: activeScope ?? fiber.scope
   })
 
+  const effect: Context["effect"] = (execute, label) => scopedEffect(() => execute(), label)
   const mixin = createMixinApi({ mixinProps, effect })
 
-  const eventsApi = createEventsBridge({ fiber, events, runtimeScope, effect })
+  const eventsApi = createEventsBridge(events, scopedEffect, () => ctx)
 
-  const plugin = createPluginApi({
+  const components = createComponentRegistry({
     fiber,
     registry,
     events,
     engineContext,
-    getCtx: () => ctx
+    getCtx: () => ctx,
+    runtimes
   })
-  const inject = createInjectApi(plugin)
 
   const get = (name: string): unknown => {
-    if (services.has(name)) {
-      return getTraceable(ctx, services.get(name))
-    }
     const tag = Plugin.service(name)
     const realm = EngineContext.realmFor(engineContext, name)
-    const exit = Effect.runSync(Effect.exit(registry.get(tag, realm, { strict: true })))
+    const owner = Effect.runSync(registry.ownerOf(tag, realm))
+    const strict = Option.isNone(owner) || owner.value.id !== fiber.id
+    const exit = Effect.runSync(Effect.exit(registry.get(tag, realm, { strict })))
     return Exit.isSuccess(exit) ? getTraceable(ctx, exit.value) : undefined
   }
 
   const hasProvided = (name: string): boolean => {
-    if (services.has(name) || mixinProps.has(name)) {
+    if (mixinProps.has(name)) {
       return true
     }
     const tag = Plugin.service(name)
@@ -91,14 +93,14 @@ export const assemble = (options: AssembleOptions): Context => {
   }
 
   const self = {
-    fiber,
-    registry,
+    fiber: asCordisFiber(fiber, registry).instance,
+    registry: components,
+    serviceRegistry: registry,
     events,
     engineContext,
     provide: provideApi.provide,
     set: provideApi.set,
-    runWithProvideScope: provideApi.runWithProvideScope,
-    getProvideScope: provideApi.getProvideScope,
+    activeScope,
     hasProvided,
     // `this` may be a shadow Context (Object.create(useSite)); do not close over assemble `ctx`.
     extend(this: Context, meta: ExtendMeta = {}) {
@@ -106,13 +108,14 @@ export const assemble = (options: AssembleOptions): Context => {
       const nextEngine = meta.engineContext as EngineContext.EngineContext | undefined
       const metaShadow = meta[symbols.shadow] as Context | undefined
       const bagKeys = Reflect.ownKeys(meta).filter(
-        (key) => key !== "fiber" && key !== "engineContext" && key !== symbols.shadow
+        (key) => key !== "fiber" && key !== "engineContext" && key !== "activeScope" && key !== symbols.shadow
       )
 
       // Structural reassemble when fiber / engineContext change; else keep use-site.
-      let useBase: Context = nextFiber !== undefined || nextEngine !== undefined
+      let useBase: Context = nextFiber !== undefined || nextEngine !== undefined || meta.activeScope !== undefined
         ? reassemble({
           ...(nextFiber !== undefined ? { fiber: nextFiber } : {}),
+          activeScope: meta.activeScope,
           ...(nextEngine !== undefined ? { engineContext: nextEngine } : {})
         })
         : unwrapShadow(this)
@@ -147,9 +150,9 @@ export const assemble = (options: AssembleOptions): Context => {
     },
     mixin,
     effect,
-    plugin,
-    use: plugin,
-    inject,
+    plugin: components.plugin,
+    use: components.plugin,
+    inject: (inject, apply) => components.plugin({ inject, apply, name: apply.name || "inject" }),
     get,
     ...eventsApi
   } satisfies Context
@@ -158,7 +161,6 @@ export const assemble = (options: AssembleOptions): Context => {
     self,
     registry,
     engineContext,
-    services,
     mixinProps,
     getCtx: () => ctx
   })

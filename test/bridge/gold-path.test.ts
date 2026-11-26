@@ -1,3 +1,4 @@
+import { mountNative } from "../utils/run.ts"
 /**
  * S6.R4 — gold path: one runtime, Cordis facade + native Plugin graph mixed.
  *
@@ -75,9 +76,9 @@ describe("S6.R4 gold path (Cordis ↔ native)", () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const launched = yield* App.launch(Plugin.mergeAll(), { name: "app" })
       const ctx = yield* Context.from(launched)
-      expect(ctx.registry).toBe(launched.registry)
+      expect(ctx.serviceRegistry).toBe(launched.registry)
       expect(ctx.events).toBe(launched.events)
-      expect(ctx.fiber).toBe(launched.root)
+      expect(launched.root).toBe(ctx.fiber)
 
       // Cordis side fills Registry first (same keys as Plugin.service).
       const dbMount = yield* Effect.promise(() => ctx.plugin(DatabaseService))
@@ -86,24 +87,24 @@ describe("S6.R4 gold path (Cordis ↔ native)", () => {
       expect((ctx as any).logger).toBeInstanceOf(LoggerService)
 
       // Native consumer mounts on the same tree and becomes Active.
-      const botMount = yield* Effect.promise(() => ctx.plugin(BotLive, "bot"))
+      const botMount = yield* mountNative(ctx, BotLive, "bot")
       const bot = (yield* botMount.children)[0]!
       expect(yield* bot.status).toBe("Active")
-      expect((yield* ctx.registry.get(BotTag)).ping()).toBe("ok:ping")
+      expect((yield* ctx.serviceRegistry.get(BotTag)).ping()).toBe("ok:ping")
       expect(((ctx as any).logger as LoggerService).lines).toContain("bot boot")
 
       // Unload Cordis database → native Bot L-Unloads to Pending.
       yield* Instance.dispose(dbMount)
       yield* awaitStatus(bot, "Pending")
       expect((ctx as any).database).toBeUndefined()
-      expect(Exit.isFailure(yield* Effect.exit(ctx.registry.get(Database)))).toBe(true)
-      expect(Exit.isFailure(yield* Effect.exit(ctx.registry.get(BotTag)))).toBe(true)
+      expect(Exit.isFailure(yield* Effect.exit(ctx.serviceRegistry.get(Database)))).toBe(true)
+      expect(Exit.isFailure(yield* Effect.exit(ctx.serviceRegistry.get(BotTag)))).toBe(true)
 
       // Re-provide database recovers Bot; logger Cordis service still present.
       expect((ctx as any).logger).toBeInstanceOf(LoggerService)
       yield* Effect.promise(() => ctx.plugin(DatabaseService))
       yield* awaitStatus(bot, "Active")
-      expect((yield* ctx.registry.get(BotTag)).ping()).toBe("ok:ping")
+      expect((yield* ctx.serviceRegistry.get(BotTag)).ping()).toBe("ok:ping")
 
       yield* Instance.dispose(logMount)
     })))
@@ -142,7 +143,7 @@ describe("S6.R4 gold path (Cordis ↔ native)", () => {
       const ctx = yield* Context.from(launched)
 
       expect((ctx as any).database.query("x")).toBe("native:x")
-      expect((yield* ctx.registry.get(Database)).query("y")).toBe("native:y")
+      expect((yield* ctx.serviceRegistry.get(Database)).query("y")).toBe("native:y")
     })))
   })
 })

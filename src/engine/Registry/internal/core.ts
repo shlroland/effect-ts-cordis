@@ -1,4 +1,4 @@
-import { Context, Deferred, Effect, HashMap, HashSet, Layer, Option, Ref, Schema, type Stream } from "effect"
+import { Context, Deferred, Effect, Layer, Option, Schema, type Stream } from "effect"
 import type * as InstanceId from "../../Instance/internal/id.ts"
 import type { InstanceStatus } from "../../Instance/internal/lifecycle.ts"
 import * as Realm from "./realm.ts"
@@ -33,29 +33,25 @@ export interface ServiceOwner {
   /** Providing Instance id — used for Cordis L-Unload wait before effect dispose. */
   readonly id: InstanceId.InstanceId
   readonly name: string
+  readonly isolated?: boolean
   readonly status: Effect.Effect<InstanceStatus>
 }
 
-interface SlotMeta {
-  readonly owner: ServiceOwner | undefined
-  /** Increments on same-owner in-place replace (Cordis provide×2). */
+export interface Binding<S> {
+  readonly value: S
   readonly generation: number
+  readonly owner: ServiceOwner | undefined
 }
 
-/** Dependents snapshotted when a binding generation is replaced in place. */
-type WithdrawSnapshots = HashMap.HashMap<
-  Realm.RealmLabel,
-  HashMap.HashMap<string, HashMap.HashMap<number, ReadonlyArray<Dependent>>>
->
+interface Slot extends Binding<unknown> {
+  value: unknown
+  retiring: boolean
+  readonly dependents: Map<InstanceId.InstanceId, Deferred.Deferred<void>>
+}
 
-type RealmStore = HashMap.HashMap<Realm.RealmLabel, Context.Context<any>>
-type RealmTearingDown = HashMap.HashMap<Realm.RealmLabel, HashSet.HashSet<string>>
-type RealmDependents = HashMap.HashMap<
-  Realm.RealmLabel,
-  HashMap.HashMap<string, ReadonlyArray<Dependent>>
->
-type RealmMeta = HashMap.HashMap<Realm.RealmLabel, HashMap.HashMap<string, SlotMeta>>
-type DrainingValues = HashMap.HashMap<Realm.RealmLabel, HashMap.HashMap<string, unknown>>
+export class ServiceOwnerMismatch extends Schema.TaggedError<ServiceOwnerMismatch>()("ServiceOwnerMismatch", {
+  key: Schema.String
+}) {}
 
 /**
  * Realm-keyed service table.
@@ -124,11 +120,21 @@ export interface Registry {
     tag: Context.Key<any, any>,
     realm?: Realm.RealmLabel
   ) => Effect.Effect<Option.Option<ServiceOwner>>
-  /** Prior binding value while same-owner replace generations drain (Cordis in-place provide). */
-  readonly drainingValueOf: <I, S>(
+  readonly lookupBinding: <I, S>(
     tag: Context.Key<I, S>,
     realm?: Realm.RealmLabel
-  ) => Effect.Effect<Option.Option<S>>
+  ) => Effect.Effect<Option.Option<Binding<S>>>
+  readonly set: <I, S>(
+    tag: Context.Key<I, S>,
+    realm: Realm.RealmLabel,
+    ownerId: InstanceId.InstanceId,
+    value: S
+  ) => Effect.Effect<void, ServiceNotFound | ServiceOwnerMismatch>
+  readonly bindingForDependent: <I, S>(
+    tag: Context.Key<I, S>,
+    realm: Realm.RealmLabel,
+    id: InstanceId.InstanceId
+  ) => Effect.Effect<Option.Option<Binding<S>>>
   /**
    * Bump `changes` without mutating slots (Cordis: fiber → Active notifies inject waiters
    * that strict gets may now succeed).
@@ -149,442 +155,176 @@ export const Registry: Context.Service<Registry, Registry> = Context.Service(
   "effect-ts-cordis/Registry"
 )
 
-const emptyContext = (): Context.Context<any> => Context.empty() as Context.Context<any>
-
 export const make: Effect.Effect<Registry> = Effect.gen(function*() {
   const revision = yield* Revision.Revision
+  const realms = new Map<Realm.RealmLabel, Map<string, Slot>>()
+  const retired = new Map<number, { readonly realm: Realm.RealmLabel; readonly key: string; readonly slot: Slot }>()
+  let generation = 0
 
-  const store = yield* Ref.make(HashMap.empty<Realm.RealmLabel, Context.Context<any>>())
-  const metaRef = yield* Ref.make(
-    HashMap.empty<Realm.RealmLabel, HashMap.HashMap<string, SlotMeta>>()
-  )
-  const tearingDownRef = yield* Ref.make(
-    HashMap.empty<Realm.RealmLabel, HashSet.HashSet<string>>()
-  )
-  const dependentsRef = yield* Ref.make(
-    HashMap.empty<Realm.RealmLabel, HashMap.HashMap<string, ReadonlyArray<Dependent>>>()
-  )
-  const withdrawSnapshotsRef = yield* Ref.make(
-    HashMap.empty<
-      Realm.RealmLabel,
-      HashMap.HashMap<string, HashMap.HashMap<number, ReadonlyArray<Dependent>>>
-    >()
-  )
-  const drainingValuesRef = yield* Ref.make(HashMap.empty<Realm.RealmLabel, HashMap.HashMap<string, unknown>>())
-
-  const clearDrainingValueIfIdle = (
-    r: Realm.RealmLabel,
-    key: string
-  ): Effect.Effect<void> =>
-    Effect.gen(function*() {
-      const snapMap = yield* Ref.get(withdrawSnapshotsRef)
-      const hasSnapshots = Option.match(
-        Option.flatMap(HashMap.get(snapMap, r), (inner) => HashMap.get(inner, key)),
-        {
-          onNone: () => false,
-          onSome: (gens) => HashMap.size(gens) > 0
-        }
-      )
-      if (hasSnapshots) {
-        return
-      }
-      yield* Ref.update(drainingValuesRef, (drainMap: DrainingValues) =>
-        HashMap.modifyAt(drainMap, r, (realmOpt) =>
-          Option.map(realmOpt, (byKey) => HashMap.remove(byKey, key))))
+  const current = (realm: Realm.RealmLabel, key: string) => realms.get(realm)?.get(key)
+  const binding = <S>(slot: Slot | undefined): Option.Option<Binding<S>> =>
+    slot === undefined ? Option.none() : Option.some({
+      value: slot.value as S,
+      generation: slot.generation,
+      owner: slot.owner
     })
 
-  const setDrainingValue = (
-    r: Realm.RealmLabel,
-    key: string,
-    value: unknown
-  ) =>
-    Ref.update(drainingValuesRef, (drainMap: DrainingValues) =>
-      HashMap.modifyAt(drainMap, r, (realmOpt) => {
-        const byKey = Option.getOrElse(realmOpt, () => HashMap.empty<string, unknown>())
-        return Option.some(HashMap.set(byKey, key, value))
-      }))
-
-  const getSlotDependents = (
-    r: Realm.RealmLabel,
-    key: string,
-    dependentsMap: RealmDependents
-  ): ReadonlyArray<Dependent> =>
-    Option.getOrElse(
-      Option.flatMap(HashMap.get(dependentsMap, r), (byRealm) => HashMap.get(byRealm, key)),
-      (): ReadonlyArray<Dependent> => []
-    )
-
-  const provide = <I, S>(
-    tag: Context.Key<I, S>,
-    value: S,
-    realm?: Realm.RealmLabel,
-    owner?: ServiceOwner
-  ): Effect.Effect<number, ServiceAlreadyRegistered> =>
+  const provide: Registry["provide"] = (tag, value, label, owner) =>
     Effect.gen(function*() {
-      const r = Realm.resolveRealm(realm)
-      const map = yield* Ref.get(store)
-      const ctx = Option.getOrElse(HashMap.get(map, r), emptyContext)
-      if (Option.isSome(Context.getOption(ctx, tag))) {
-        const metaByRealm = yield* Ref.get(metaRef)
-        const slot = Option.flatMap(
-          HashMap.get(metaByRealm, r),
-          (inner) => HashMap.get(inner, tag.key)
-        )
-        const existingOwner = Option.flatMap(slot, (m) => Option.fromNullishOr(m.owner))
-        const sameOwner = Option.isSome(existingOwner)
-          && owner !== undefined
-          && existingOwner.value.id === owner.id
-        // Bare `provide(key)` duplicates still throw; explicit values in-place replace (Cordis).
-        const allowReplace = sameOwner && (value as unknown) !== undefined
-        if (!allowReplace) {
-          const ownerName = Option.flatMap(
-            slot,
-            (m) => Option.fromNullishOr(m.owner?.name)
-          )
-          return yield* new ServiceAlreadyRegistered({
-            key: tag.key,
-            ...(Option.isSome(ownerName) ? { ownerName: ownerName.value } : {})
-          })
-        }
-
-        const oldGeneration = Option.match(slot, {
-          onNone: () => 1,
-          onSome: (meta) => meta.generation
-        })
-        const dependentsMap = yield* Ref.get(dependentsRef)
-        const snapshotted = getSlotDependents(r, tag.key, dependentsMap)
-        const oldValue = Option.getOrThrow(Context.getOption(ctx, tag)) as S
-
-        yield* setDrainingValue(r, tag.key, oldValue)
-        yield* Ref.update(withdrawSnapshotsRef, (snapMap: WithdrawSnapshots) =>
-          HashMap.modifyAt(snapMap, r, (realmOpt) => {
-            const byKey = Option.getOrElse(
-              realmOpt,
-              () =>
-                HashMap.empty<string, HashMap.HashMap<number, ReadonlyArray<Dependent>>>()
-            )
-            return Option.some(
-              HashMap.modifyAt(byKey, tag.key, (genOpt) => {
-                const generations = Option.getOrElse(
-                  genOpt,
-                  () => HashMap.empty<number, ReadonlyArray<Dependent>>()
-                )
-                return Option.some(HashMap.set(generations, oldGeneration, snapshotted))
+      const realm = Realm.resolveRealm(label)
+      const id = yield* Effect.suspend(() => {
+        let slots = realms.get(realm)
+        const previous = slots?.get(tag.key)
+        if (previous !== undefined) {
+          if (owner === undefined || previous.owner?.id !== owner.id || value === undefined) {
+            return Effect.fail(
+              new ServiceAlreadyRegistered({
+                key: tag.key,
+                ...(previous.owner === undefined ? {} : { ownerName: previous.owner.name })
               })
             )
-          }))
-
-        const nextGeneration = oldGeneration + 1
-        yield* Ref.set(store, HashMap.set(map, r, Context.add(ctx, tag, value)))
-        yield* Ref.update(metaRef, (metaMap: RealmMeta) =>
-          HashMap.modifyAt(metaMap, r, (realmOpt) => {
-            const inner = Option.getOrElse(
-              realmOpt,
-              () =>
-                HashMap.empty<string, SlotMeta>()
-            )
-            return Option.some(HashMap.set(inner, tag.key, { owner, generation: nextGeneration }))
-          }))
-        yield* Ref.update(dependentsRef, (depsMap: RealmDependents) =>
-          HashMap.modifyAt(depsMap, r, (realmOpt) => {
-            const inner = Option.getOrElse(
-              realmOpt,
-              () => HashMap.empty<string, ReadonlyArray<Dependent>>()
-            )
-            return Option.some(HashMap.set(inner, tag.key, []))
-          }))
-        yield* revision.increment()
-        return nextGeneration
-      }
-
-      yield* Ref.set(store, HashMap.set(map, r, Context.add(ctx, tag, value)))
-      yield* Ref.update(metaRef, (metaMap: RealmMeta) =>
-        HashMap.modifyAt(metaMap, r, (realmOpt) => {
-          const inner = Option.getOrElse(
-            realmOpt,
-            () => HashMap.empty<string, SlotMeta>()
-          )
-          return Option.some(HashMap.set(inner, tag.key, { owner, generation: 1 }))
-        }))
-      yield* revision.increment()
-      return 1
-    })
-
-  const awaitDependents = (
-    dependents: ReadonlyArray<Dependent>
-  ): Effect.Effect<void> =>
-    Effect.forEach(
-      dependents,
-      (dependent) => Deferred.await(dependent.unloaded),
-      { concurrency: "unbounded" }
-    )
-
-  const withdrawAtGeneration = <I, S>(
-    tag: Context.Key<I, S>,
-    realm: Realm.RealmLabel | undefined,
-    generation: number
-  ): Effect.Effect<void> =>
-    Effect.gen(function*() {
-      const r = Realm.resolveRealm(realm)
-      const metaByRealm = yield* Ref.get(metaRef)
-      const slot = Option.flatMap(
-        HashMap.get(metaByRealm, r),
-        (inner) => HashMap.get(inner, tag.key)
-      )
-      const currentGeneration = Option.getOrElse(
-        slot,
-        (): SlotMeta => ({ owner: undefined, generation: 0 })
-      ).generation
-
-      if (generation < currentGeneration) {
-        const snapMap = yield* Ref.get(withdrawSnapshotsRef)
-        const deps = Option.flatMap(
-          HashMap.get(snapMap, r),
-          (byKey) => Option.flatMap(HashMap.get(byKey, tag.key), (gens) => HashMap.get(gens, generation))
-        )
-        yield* awaitDependents(Option.getOrElse(deps, () => []))
-        yield* Ref.update(withdrawSnapshotsRef, (snapMap2: WithdrawSnapshots) =>
-          HashMap.modifyAt(snapMap2, r, (realmOpt) =>
-            Option.map(realmOpt, (byKey) =>
-              HashMap.modifyAt(byKey, tag.key, (gensOpt) =>
-                Option.map(gensOpt, (gens) =>
-                  HashMap.remove(gens, generation))))))
-        yield* clearDrainingValueIfIdle(r, tag.key)
-        return
-      }
-
-      if (generation === currentGeneration) {
-        yield* unregister(tag, r)
-      }
-    })
-
-  const get = <I, S>(
-    tag: Context.Key<I, S>,
-    realm?: Realm.RealmLabel,
-    options?: { readonly strict?: boolean }
-  ): Effect.Effect<S, ServiceNotFound> =>
-    Effect.gen(function*() {
-      const r = Realm.resolveRealm(realm)
-      const map = yield* Ref.get(store)
-      const ctx = Option.getOrElse(HashMap.get(map, r), emptyContext)
-      const value = yield* Option.match(Context.getOption(ctx, tag), {
-        onNone: () => new ServiceNotFound({ key: tag.key }),
-        onSome: (v) => Effect.succeed(v)
-      })
-
-      if (options?.strict === true) {
-        const metaByRealm = yield* Ref.get(metaRef)
-        const slot = Option.flatMap(
-          HashMap.get(metaByRealm, r),
-          (inner) => HashMap.get(inner, tag.key)
-        )
-        const owner = Option.flatMap(slot, (m) => Option.fromNullishOr(m.owner))
-        if (Option.isSome(owner)) {
-          const status = yield* owner.value.status
-          // Cordis init gate: hide until Active. Unloading/Disposed still
-          // expose the slot so L-Unload consumers can drain (value until unregister).
-          if (status === "Loading" || status === "Pending" || status === "Failed") {
-            return yield* new ServiceNotFound({ key: tag.key })
+          }
+          if (previous.dependents.size > 0) {
+            retired.set(previous.generation, { realm, key: tag.key, slot: previous })
           }
         }
-      }
+        if (slots === undefined) {
+          slots = new Map()
+          realms.set(realm, slots)
+        }
+        const id = ++generation
+        slots.set(tag.key, { value, generation: id, owner, retiring: false, dependents: new Map() })
+        return Effect.succeed(id)
+      })
+      yield* revision.increment()
+      return id
+    }).pipe(Effect.uninterruptible)
 
+  const lookupBinding: Registry["lookupBinding"] = <I, S>(tag: Context.Key<I, S>, label?: Realm.RealmLabel) =>
+    Effect.sync(() => binding<S>(current(Realm.resolveRealm(label), tag.key)))
+
+  const get: Registry["get"] = (tag, label, options) =>
+    Effect.gen(function*() {
+      const found = yield* lookupBinding(tag, label)
+      if (Option.isNone(found)) {
+        return yield* new ServiceNotFound({ key: tag.key })
+      }
+      const { owner, value } = found.value
+      if (options?.strict === true && owner !== undefined) {
+        const status = yield* owner.status
+        if (status === "Loading" || status === "Pending" || status === "Failed") {
+          return yield* new ServiceNotFound({ key: tag.key })
+        }
+      }
       return value
     })
 
-  const unregister = <I, S>(
-    tag: Context.Key<I, S>,
-    realm?: Realm.RealmLabel
-  ): Effect.Effect<void> =>
-    Effect.gen(function*() {
-      const r = Realm.resolveRealm(realm)
-
-      yield* Ref.update(tearingDownRef, (map: RealmTearingDown) =>
-        HashMap.modifyAt(map, r, (opt) =>
-          Option.some(
-            HashSet.add(Option.getOrElse(opt, () => HashSet.empty<string>()), tag.key)
-          )))
-      yield* revision.increment()
-
-      const dependentsMap = yield* Ref.get(dependentsRef)
-      const dependents = getSlotDependents(r, tag.key, dependentsMap)
-
-      yield* awaitDependents(dependents)
-
-      yield* Ref.update(
-        store,
-        (map: RealmStore) => HashMap.modifyAt(map, r, (opt) => Option.map(opt, Context.omit(tag)))
-      )
-      yield* Ref.update(
-        metaRef,
-        (map: RealmMeta) =>
-          HashMap.modifyAt(map, r, (opt) => Option.map(opt, (inner) => HashMap.remove(inner, tag.key)))
-      )
-      yield* Ref.update(
-        tearingDownRef,
-        (map: RealmTearingDown) =>
-          HashMap.modifyAt(map, r, (opt) => Option.map(opt, (set) => HashSet.remove(set, tag.key)))
-      )
-      yield* Ref.update(
-        dependentsRef,
-        (map: RealmDependents) =>
-          HashMap.modifyAt(map, r, (opt) => Option.map(opt, (inner) => HashMap.remove(inner, tag.key)))
-      )
-      yield* Ref.update(withdrawSnapshotsRef, (snapMap: WithdrawSnapshots) =>
-        HashMap.modifyAt(snapMap, r, (realmOpt) => Option.map(realmOpt, (byKey) => HashMap.remove(byKey, tag.key))))
-      yield* Ref.update(drainingValuesRef, (drainMap: DrainingValues) =>
-        HashMap.modifyAt(drainMap, r, (realmOpt) =>
-          Option.map(realmOpt, (byKey) =>
-            HashMap.remove(byKey, tag.key))))
-      yield* revision.increment()
+  const set: Registry["set"] = (tag, realm, ownerId, value) =>
+    Effect.suspend((): Effect.Effect<void, ServiceNotFound | ServiceOwnerMismatch> => {
+      const slot = current(realm, tag.key)
+      if (slot === undefined) {
+        return Effect.fail(new ServiceNotFound({ key: tag.key }))
+      }
+      if (slot.owner?.id !== ownerId) {
+        return Effect.fail(new ServiceOwnerMismatch({ key: tag.key }))
+      }
+      slot.value = value
+      return Effect.void
     })
 
-  const changes = revision.changes
+  function awaitDependents(slots: ReadonlyArray<Slot>) {
+    const waiting = slots.flatMap((slot) => [...slot.dependents.values()])
+    return Effect.forEach(waiting, Deferred.await, { concurrency: "unbounded", discard: true })
+  }
 
-  const isTearingDown = <I2, S2>(
-    tag: Context.Key<I2, S2>,
-    realm?: Realm.RealmLabel
-  ) =>
-    Effect.gen(function*() {
-      const r = Realm.resolveRealm(realm)
-      const map = yield* Ref.get(tearingDownRef)
-      const set = Option.getOrElse(HashMap.get(map, r), () => HashSet.empty<string>())
-      return HashSet.has(set, tag.key)
-    })
-
-  const awaitOwnerDependents = (
-    ownerId: InstanceId.InstanceId
-  ): Effect.Effect<void> =>
-    Effect.gen(function*() {
-      const metaMap = yield* Ref.get(metaRef)
-      const dependentsMap = yield* Ref.get(dependentsRef)
-      const waits: Array<Effect.Effect<void>> = []
-      let marked = false
-
-      for (const [realm, inner] of metaMap) {
-        for (const [key, slot] of inner) {
-          if (slot.owner?.id !== ownerId) {
-            continue
-          }
-          marked = true
-          yield* Ref.update(tearingDownRef, (map: RealmTearingDown) =>
-            HashMap.modifyAt(map, realm, (opt) =>
-              Option.some(
-                HashSet.add(Option.getOrElse(opt, () => HashSet.empty<string>()), key)
-              )))
-          const byRealm = Option.getOrElse(
-            HashMap.get(dependentsMap, realm),
-            () => HashMap.empty<string, ReadonlyArray<Dependent>>()
-          )
-          const dependents = Option.getOrElse(
-            HashMap.get(byRealm, key),
-            (): ReadonlyArray<Dependent> => []
-          )
-          for (const dependent of dependents) {
-            waits.push(Deferred.await(dependent.unloaded))
-          }
+  function withdraw(realm: Realm.RealmLabel, key: string, id?: number): Effect.Effect<void> {
+    return Effect.gen(function*() {
+      const slot = yield* Effect.sync(() => {
+        const live = current(realm, key)
+        if (live !== undefined && (id === undefined || live.generation === id)) {
+          live.retiring = true
+          return live
         }
-      }
-
-      if (marked) {
-        yield* revision.increment()
-      }
-      if (waits.length > 0) {
-        yield* Effect.all(waits, { concurrency: "unbounded" })
-      }
-    })
-
-  const registerDependent = (
-    tag: Context.Key<any, any>,
-    dependent: Dependent,
-    realm?: Realm.RealmLabel
-  ) => {
-    const r = Realm.resolveRealm(realm)
-    return Ref.update(dependentsRef, (map: RealmDependents) =>
-      HashMap.modifyAt(map, r, (realmOpt) => {
-        const inner = Option.getOrElse(
-          realmOpt,
-          () => HashMap.empty<string, ReadonlyArray<Dependent>>()
-        )
-        return Option.some(
-          HashMap.modifyAt(inner, tag.key, (depsOpt) =>
-            Option.some([
-              ...Option.getOrElse(depsOpt, (): ReadonlyArray<Dependent> => []),
-              dependent
-            ]))
-        )
-      }))
+        const old = id === undefined ? undefined : retired.get(id)
+        return old?.realm === realm && old.key === key ? old.slot : undefined
+      })
+      if (slot === undefined) return
+      yield* revision.increment()
+      yield* awaitDependents([slot])
+      yield* Effect.sync(() => {
+        retired.delete(slot.generation)
+        const slots = realms.get(realm)
+        if (slots?.get(key) === slot) {
+          slots.delete(key)
+          if (slots.size === 0) realms.delete(realm)
+        }
+      })
+      yield* revision.increment()
+    }).pipe(Effect.uninterruptible)
   }
-
-  const unregisterDependent = (
-    tag: Context.Key<any, any>,
-    id: InstanceId.InstanceId,
-    realm?: Realm.RealmLabel
-  ) => {
-    const r = Realm.resolveRealm(realm)
-    return Ref.update(
-      dependentsRef,
-      (map: RealmDependents) =>
-        HashMap.modifyAt(
-          map,
-          r,
-          (realmOpt) =>
-            Option.map(realmOpt, (inner) =>
-              HashMap.modifyAt(inner, tag.key, (depsOpt) =>
-                Option.map(depsOpt, (deps) =>
-                  deps.filter((dep) =>
-                    dep.id !== id
-                  ))))
-        )
-    )
-  }
-
-  const ownerOf = (
-    tag: Context.Key<any, any>,
-    realm?: Realm.RealmLabel
-  ): Effect.Effect<Option.Option<ServiceOwner>> =>
-    Effect.gen(function*() {
-      const r = Realm.resolveRealm(realm)
-      const metaByRealm = yield* Ref.get(metaRef)
-      return Option.flatMap(
-        HashMap.get(metaByRealm, r),
-        (inner) => Option.flatMap(HashMap.get(inner, tag.key), (slot) => Option.fromNullishOr(slot.owner))
-      )
-    })
-
-  const notify = (): Effect.Effect<void> => revision.increment()
-
-  const drainingValueOf = <I, S>(
-    tag: Context.Key<I, S>,
-    realm?: Realm.RealmLabel
-  ): Effect.Effect<Option.Option<S>> =>
-    Effect.gen(function*() {
-      const r = Realm.resolveRealm(realm)
-      const drainMap = yield* Ref.get(drainingValuesRef)
-      return Option.flatMap(
-        HashMap.get(drainMap, r),
-        (byKey) =>
-          Option.map(
-            HashMap.get(byKey, tag.key),
-            (value) => value as S
-          )
-      )
-    })
 
   return {
     provide,
-    withdrawAtGeneration,
+    lookupBinding,
     get,
-    unregister,
-    changes,
-    isTearingDown,
-    registerDependent,
-    unregisterDependent,
-    ownerOf,
-    drainingValueOf,
-    notify,
-    awaitOwnerDependents
-  }
+    set,
+    withdrawAtGeneration: (tag, label, id) => withdraw(Realm.resolveRealm(label), tag.key, id),
+    unregister: (tag, label) => withdraw(Realm.resolveRealm(label), tag.key),
+    changes: revision.changes,
+    isTearingDown: (tag, label) => Effect.sync(() => current(Realm.resolveRealm(label), tag.key)?.retiring === true),
+    registerDependent: (tag, dependent, label) =>
+      Effect.sync(() => {
+        const slot = current(Realm.resolveRealm(label), tag.key)
+        if (slot !== undefined && !slot.retiring) slot.dependents.set(dependent.id, dependent.unloaded)
+      }),
+    unregisterDependent: (tag, id, label) =>
+      Effect.sync(() => {
+        const realm = Realm.resolveRealm(label)
+        current(realm, tag.key)?.dependents.delete(id)
+        for (const [generation, entry] of retired) {
+          if (entry.realm === realm && entry.key === tag.key) {
+            entry.slot.dependents.delete(id)
+            if (entry.slot.dependents.size === 0) retired.delete(generation)
+          }
+        }
+      }),
+    ownerOf: (tag, label) =>
+      Effect.sync(() => Option.fromUndefinedOr(current(Realm.resolveRealm(label), tag.key)?.owner)),
+    bindingForDependent: <I, S>(tag: Context.Key<I, S>, realm: Realm.RealmLabel, id: InstanceId.InstanceId) =>
+      Effect.sync(() => {
+        const slot = current(realm, tag.key)
+        if (slot?.dependents.has(id)) return binding<S>(slot)
+        for (const entry of retired.values()) {
+          if (entry.realm === realm && entry.key === tag.key && entry.slot.dependents.has(id)) {
+            return binding<S>(entry.slot)
+          }
+        }
+        return Option.none()
+      }),
+    notify: revision.increment,
+    awaitOwnerDependents: (ownerId) =>
+      Effect.gen(function*() {
+        const slots = yield* Effect.sync(() => {
+          const slots: Array<Slot> = []
+          for (const byKey of realms.values()) {
+            for (const slot of byKey.values()) {
+              if (slot.owner?.id === ownerId) {
+                slot.retiring = true
+                slots.push(slot)
+              }
+            }
+          }
+          for (const { slot } of retired.values()) {
+            if (slot.owner?.id === ownerId) slots.push(slot)
+          }
+          return slots
+        })
+        if (slots.length > 0) {
+          yield* revision.increment()
+          yield* awaitDependents(slots)
+        }
+      })
+  } satisfies Registry
 }).pipe(Effect.provide(Revision.layer))
 
 /** Default Layer: construct a Registry and bind it to {@link Registry}. */

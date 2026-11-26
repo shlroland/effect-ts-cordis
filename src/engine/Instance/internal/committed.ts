@@ -1,11 +1,13 @@
-import { Effect, Exit } from "effect"
+import { Effect, Exit, Option } from "effect"
 import * as EngineContext from "../../EngineContext.ts"
 import type { PluginService } from "../../Plugin/internal/service.ts"
-import type { RealmLabel, Registry, ServiceNotFound } from "../../Registry/internal/core.ts"
+import { type RealmLabel, type Registry, ServiceNotFound } from "../../Registry/internal/core.ts"
+import type { InstanceId } from "./id.ts"
 
 export interface CommittedEntry {
   readonly tag: PluginService<any>
   readonly value: unknown
+  readonly generation: number
   readonly realm: RealmLabel
 }
 
@@ -36,14 +38,16 @@ export const missingKeys = (
 export const snapshot = (
   registry: Registry,
   requirements: Requirements,
-  ctx: EngineContext.EngineContext
+  ctx: EngineContext.EngineContext,
+  consumer: InstanceId
 ): Effect.Effect<CommittedView, ServiceNotFound> =>
   Effect.gen(function*() {
     const entries: Array<CommittedEntry> = []
     for (const tag of requirements) {
       const realm = EngineContext.realmFor(ctx, tag.pluginKey)
-      const value = yield* registry.get(tag, realm)
-      entries.push({ tag, value, realm })
+      const found = yield* registry.bindingForDependent(tag, realm, consumer)
+      if (Option.isNone(found)) return yield* new ServiceNotFound({ key: tag.key })
+      entries.push({ tag, realm, value: found.value.value, generation: found.value.generation })
     }
     return entries
   })
@@ -54,15 +58,15 @@ export const isStale = (
 ): Effect.Effect<boolean> =>
   Effect.gen(function*() {
     for (const entry of committed) {
-      const exit = yield* Effect.exit(registry.get(entry.tag, entry.realm))
-      if (Exit.isFailure(exit)) {
+      const binding = yield* registry.lookupBinding(entry.tag, entry.realm)
+      if (Option.isNone(binding)) {
         return true
       }
       const tearingDown = yield* registry.isTearingDown(entry.tag, entry.realm)
       if (tearingDown) {
         return true
       }
-      if (!Object.is(entry.value, exit.value)) {
+      if (entry.generation !== binding.value.generation) {
         return true
       }
     }

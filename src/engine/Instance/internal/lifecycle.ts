@@ -1,6 +1,7 @@
-import { Effect, Exit, Option, Predicate, PubSub, Ref, Schema, Scope, Stream } from "effect"
+import { Effect, Exit, Option, Predicate, PubSub, Ref, Schema, Scope, Stream, SubscriptionRef } from "effect"
 import * as Registry from "../../Registry/internal/core.ts"
 import * as InstanceId from "./id.ts"
+import { makeReload } from "./reload.ts"
 
 export const InstanceStatus = Schema.Literals([
   "Pending",
@@ -22,7 +23,7 @@ export class IllegalInstanceTransition
 
 const AllowTransitionRecord: Record<InstanceStatus, Array<InstanceStatus>> = {
   Pending: ["Loading"],
-  Loading: ["Active", "Failed"],
+  Loading: ["Active", "Failed", "Pending"],
   Active: ["Unloading"],
   Unloading: ["Pending", "Loading"],
   Failed: ["Loading"],
@@ -46,11 +47,18 @@ export interface CreateInstanceOptions {
   readonly parent?: Instance | undefined
 }
 
+interface InstanceState {
+  readonly status: InstanceStatus
+  readonly waitReason: Option.Option<string>
+}
+
 export interface Instance {
   readonly id: InstanceId.InstanceId
   readonly name: string
   readonly scope: Scope.Closeable
   readonly status: Effect.Effect<InstanceStatus>
+  readonly states: Stream.Stream<InstanceState>
+  readonly reload: ReturnType<typeof makeReload>
   /** Why this Instance is Pending (e.g. missing service). `None` when not waiting. */
   readonly waitReason: Effect.Effect<Option.Option<string>>
   /**
@@ -61,6 +69,7 @@ export interface Instance {
   readonly transition: (to: InstanceStatus) => Effect.Effect<void, IllegalInstanceTransition>
   readonly children: Effect.Effect<ReadonlyArray<Instance>>
   readonly registerChild: (child: Instance) => Effect.Effect<void>
+  readonly removeChild: (child: Instance) => Effect.Effect<void>
   readonly updateWaitReason: (reason: string | Option.Option<string>) => Effect.Effect<void>
 }
 
@@ -99,8 +108,8 @@ export const make = Effect.fnUntraced(function*(
     onNone: () => Scope.make("sequential"),
     onSome: (parent) => Scope.fork(parent.scope)
   })
-  const statusRef = yield* Ref.make<InstanceStatus>("Pending")
-  const waitReasonRef = yield* Ref.make<Option.Option<string>>(Option.none())
+  const state = yield* SubscriptionRef.make<InstanceState>({ status: "Pending", waitReason: Option.none() })
+  const reload = makeReload(options.name)
   const childrenRef = yield* Ref.make<ReadonlyArray<Instance>>([])
   const disposeAnnounced = yield* Ref.make(false)
   const id = InstanceId.makeInstanceId()
@@ -109,7 +118,7 @@ export const make = Effect.fnUntraced(function*(
   let self: Instance
 
   const transition = Effect.fnUntraced(function*(to: InstanceStatus) {
-    const current = yield* Ref.get(statusRef)
+    const current = (yield* SubscriptionRef.get(state)).status
     if (!canTransition(current, to)) {
       return yield* new IllegalInstanceTransition({
         name: options.name,
@@ -117,7 +126,7 @@ export const make = Effect.fnUntraced(function*(
         to
       })
     }
-    yield* Ref.set(statusRef, to)
+    yield* SubscriptionRef.update(state, (view) => ({ ...view, status: to }))
     yield* PubSub.publish(hub, { _tag: "StatusChanged", from: current, to })
   })
 
@@ -126,8 +135,8 @@ export const make = Effect.fnUntraced(function*(
       return
     }
     yield* Ref.set(disposeAnnounced, true)
-    const from = yield* Ref.get(statusRef)
-    yield* Ref.set(statusRef, "Disposed")
+    const from = (yield* SubscriptionRef.get(state)).status
+    yield* SubscriptionRef.update(state, (view) => ({ ...view, status: "Disposed" as const }))
     yield* PubSub.publish(hub, { _tag: "StatusChanged", from, to: "Disposed" })
   })
 
@@ -135,17 +144,20 @@ export const make = Effect.fnUntraced(function*(
     id,
     name: options.name,
     scope,
-    status: Ref.get(statusRef),
-    waitReason: Ref.get(waitReasonRef),
+    status: SubscriptionRef.get(state).pipe(Effect.map((view) => view.status)),
+    waitReason: SubscriptionRef.get(state).pipe(Effect.map((view) => view.waitReason)),
+    states: SubscriptionRef.changes(state),
+    reload,
     lifecycle: Stream.fromPubSub(hub),
     transition,
     children: Ref.get(childrenRef),
     registerChild: (child) => Ref.update(childrenRef, (children) => [...children, child]),
+    removeChild: (child) => Ref.update(childrenRef, (children) => children.filter((entry) => entry !== child)),
     updateWaitReason: (reason) =>
-      Ref.set(
-        waitReasonRef,
-        Predicate.isString(reason) ? Option.some(reason) : reason
-      )
+      SubscriptionRef.update(state, (view) => ({
+        ...view,
+        waitReason: Predicate.isString(reason) ? Option.some(reason) : reason
+      }))
   }
 
   disposeAnnounce.set(self, announceDispose)
@@ -153,11 +165,13 @@ export const make = Effect.fnUntraced(function*(
   // lifecycle subscribers can still drain the terminal StatusChanged.
   yield* Scope.addFinalizer(
     scope,
-    announceDispose.pipe(Effect.andThen(PubSub.shutdown(hub)))
+    announceDispose.pipe(Effect.andThen(reload.close), Effect.andThen(PubSub.shutdown(hub)))
   )
 
   if (options.parent !== undefined) {
-    yield* options.parent.registerChild(self)
+    const parent = options.parent
+    yield* parent.registerChild(self)
+    yield* Scope.addFinalizer(scope, parent.removeChild(self))
   }
 
   yield* PubSub.publish(hub, { _tag: "Created" })

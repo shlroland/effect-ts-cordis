@@ -31,7 +31,7 @@ describe("ctx.plugin(fn | { apply })", () => {
         )
       )
 
-      const node = (yield* mount.children)[0]!
+      const node = mount
       expect(mount.name).toBe("fn-plugin")
       expect(seenConfig).toEqual({ foo: "bar" })
       expect(seenFiber).toBe(node)
@@ -95,7 +95,7 @@ describe("ctx.plugin(fn | { apply })", () => {
       expect(mount.name).toBe("db-consumer")
       expect(ran).toBe(true)
       expect((ctx as any).marker.ok).toBe(true)
-      expect(Exit.isSuccess(yield* Effect.exit(ctx.registry.get(Plugin.service("marker"))))).toBe(
+      expect(Exit.isSuccess(yield* Effect.exit(ctx.serviceRegistry.get(Plugin.service("marker"))))).toBe(
         true
       )
     })))
@@ -118,10 +118,10 @@ describe("ctx.plugin(fn | { apply })", () => {
           }
         })
       )
-      const node = (yield* mount.children)[0]!
+      const node = mount
       expect((ctx as any).temp.n).toBe(1)
 
-      yield* ctx.registry.unregister(Database)
+      yield* ctx.serviceRegistry.unregister(Database)
 
       yield* Effect.gen(function*() {
         while ((yield* node.status) !== "Pending") {
@@ -162,22 +162,22 @@ describe("ctx.plugin(fn | { apply })", () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
       const empty = yield* Effect.promise(() =>
-        ctx.plugin({} as any).then(
+        Promise.resolve().then(() => ctx.plugin({} as any)).then(
           () => "ok" as const,
           (e: unknown) => e
         )
       )
       expect(empty).toBeInstanceOf(Error)
-      expect(String(empty)).toMatch(/expects a PluginGraph/)
+      expect(String(empty)).toMatch(/expects a class, function, or/)
 
       const badApply = yield* Effect.promise(() =>
-        ctx.plugin({ apply: {} } as any).then(
+        Promise.resolve().then(() => ctx.plugin({ apply: {} } as any)).then(
           () => "ok" as const,
           (e: unknown) => e
         )
       )
       expect(badApply).toBeInstanceOf(Error)
-      expect(String(badApply)).toMatch(/expects a PluginGraph/)
+      expect(String(badApply)).toMatch(/expects a class, function, or/)
     })))
   })
 })

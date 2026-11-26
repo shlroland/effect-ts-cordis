@@ -17,8 +17,15 @@ An Effect resource boundary (`Effect.Scope`) held by an Instance; finalizers run
 _Avoid_: calling Scope the plugin state machine
 
 **Registry**:
-The realm-keyed table of provided services that Instances wait on and publish into.
-_Avoid_: service map, context store, global container
+The authoritative table of service bindings for a runtime. Native and Cordis plugins in that runtime share it.
+_Avoid_: service map, context store, global container, Cordis component registry
+
+**Service binding**:
+One registration of a named service in a Realm, with its own identity, a value, and a provider when one is known. A value can change within the same registration, and consecutive registrations of the same service have separate identities.
+
+**Cordis component registry**:
+The Cordis `ctx.registry` API for looking up, mounting, and removing plugin components. A component can have multiple mounted Instances.
+_Avoid_: service Registry
 
 **Plugin**:
 A graph node with `requirements` (inbound deps) and `provides` (outbound services), composed like Layer then mounted once via the Instance host.

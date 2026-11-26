@@ -1,6 +1,7 @@
 /**
  * Cordis facade Context assembly — split by concern under `core/`.
  */
+export { eventFilter as filter } from "../utils.ts"
 export { assemble } from "./assemble.ts"
 export { from, make } from "./bootstrap.ts"
 export type { AssembleOptions, Context, ExtendMeta, MixinEntry } from "./types.ts"

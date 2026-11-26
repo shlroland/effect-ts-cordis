@@ -29,13 +29,15 @@ export const from = (launched: Launched): Effect.Effect<Context, never, Scope.Sc
     yield* attachCordisLifecycle(launched.root, launched.events).pipe(
       Effect.forkIn(launched.root.scope)
     )
-    return assemble({
+    const ctx = assemble({
       fiber: launched.root,
       registry: launched.registry,
       events: launched.events,
       engineContext: launched.engineContext,
       runtimeScope
     })
+    Reflect.set(launched.root, "ctx", ctx)
+    return ctx
   })
 
 /**

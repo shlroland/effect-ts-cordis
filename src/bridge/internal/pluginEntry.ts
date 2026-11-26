@@ -3,7 +3,7 @@ import * as Instance from "../../engine/Instance.ts"
 import * as Plugin from "../../engine/Plugin.ts"
 import type { Context } from "./core/types.ts"
 import { setStickyError } from "./fiberMeta.ts"
-import { getCordisMount, registerCordisMount } from "./fiberMount.ts"
+import { resolveCordisConfig } from "./fiberMount.ts"
 import { symbols } from "./service.ts"
 import { type CordisEffectResult, isThenable } from "./utils.ts"
 
@@ -22,6 +22,7 @@ export type CordisInject = ReadonlyArray<string> | Record<string, unknown>
 
 export interface CordisPluginBase {
   readonly inject?: CordisInject
+  readonly Config?: unknown
   readonly provide?: string | ReadonlyArray<string>
   readonly name?: string
 }
@@ -41,13 +42,6 @@ export type CordisPluginObject = CordisPluginBase & {
 }
 
 export type CordisComponent = CordisPluginClass | CordisPluginFunction | CordisPluginObject
-
-export const isPluginGraph = (
-  value: unknown
-): value is Plugin.PluginGraph<any, any, any> =>
-  Predicate.isObject(value)
-  && Predicate.isNotNullish(value)
-  && Array.isArray((value as unknown as Plugin.PluginGraph<any, any, any>).nodes)
 
 export const isCordisPluginClass = (value: unknown): value is CordisPluginClass =>
   Predicate.isFunction(value)
@@ -104,193 +98,59 @@ const displayName = (component: CordisComponent): string | undefined => {
   return undefined
 }
 
-/**
- * Register a Cordis apply/fn return value as an effect while `provideScope` is active.
- * Empty / invalid-nullish returns are ignored; non-disposer values throw via `effect`.
- */
-const collectReturnEffect = (
-  childCtx: Context,
-  scope: Scope.Scope,
-  result: unknown
-): Effect.Effect<void> => {
-  if (result == null) {
-    return Effect.void
+const componentBody = (component: CordisComponent) => {
+  if (isCordisPluginClass(component)) {
+    return (ctx: Context, config: unknown): unknown => {
+      const plugin = new component(ctx, config)
+      const init = plugin?.[symbols.init]
+      return Predicate.isFunction(init) ? init.call(plugin) : undefined
+    }
   }
-  return Effect.sync(() => {
-    childCtx.runWithProvideScope(scope, () => {
-      childCtx.effect(() => result as CordisEffectResult)
-    })
-  })
+  return typeof component === "function"
+    ? (ctx: Context, config: unknown): unknown => component(ctx, config)
+    : (ctx: Context, config: unknown): unknown => component.apply(ctx, config)
 }
 
-/**
- * Wrap a Cordis class plugin as a single-node Plugin graph.
- * Construction runs under Instance supervision with `Scope.Scope` = activeScope;
- * Cordis childCtx: `parent.extend({ fiber: Instance.Current })`;
- * `runWithProvideScope` makes `Service`/`provide` finalizers unload with the plugin.
- */
-export const classToGraph = (
-  Ctor: CordisPluginClass,
-  parentCtx: Context,
-  config?: unknown
-): Plugin.PluginGraph<never, never, never> => {
-  const requires = componentInject(Ctor).map((name) => Plugin.service(name))
-
-  return Plugin.gen(requires, function*() {
-    const scope = yield* Scope.Scope
-    const fiber = yield* Instance.Current
-    const childCtx = parentCtx.extend({ fiber })
-    // Cordis `fiber.ctx` — keep a live Context on the Instance for post-mount access.
-    Object.defineProperty(fiber, "ctx", {
-      configurable: true,
-      enumerable: false,
-      writable: true,
-      value: childCtx
-    })
-    const existing = getCordisMount(fiber)
-    if (existing === undefined) {
-      registerCordisMount(fiber, {
-        config,
-        scope,
-        ctx: childCtx,
-        run: (ctx, cfg) => {
-          const instance = new Ctor(ctx, cfg)
-          const init = instance?.[symbols.init]
-          if (Predicate.isFunction(init)) {
-            return init.call(instance)
-          }
-          return undefined
-        }
-      })
-    } else {
-      existing.scope = scope
-      existing.ctx = childCtx
-    }
-    const liveConfig = getCordisMount(fiber)!.config
-    const instance = yield* Effect.try({
-      try: () => childCtx.runWithProvideScope(scope, () => new Ctor(childCtx, liveConfig)),
-      catch: (error) => {
-        const err = pluginEntryFailed(error)
-        setStickyError(fiber, err)
-        return err
-      }
-    })
-    const init = instance?.[symbols.init]
-    if (Predicate.isFunction(init)) {
-      // Cordis `[Service.init]`: disposer / Promise / sync·async generator yields.
-      // Await thenables so load stays in Loading until init settles (inject gate).
-      const result = yield* Effect.try({
-        try: () => init.call(instance),
-        catch: (error) => {
-          const err = pluginEntryFailed(error)
-          setStickyError(fiber, err)
-          return err
-        }
-      })
-      if (result != null) {
-        if (isThenable(result)) {
-          const resolved = yield* Effect.tryPromise({
-            try: () => Promise.resolve(result),
-            catch: (error) => {
-              const err = pluginEntryFailed(error)
-              setStickyError(fiber, err)
-              return err
-            }
-          })
-          if (resolved != null) {
-            yield* collectReturnEffect(childCtx, scope, resolved)
-          }
-        } else {
-          yield* collectReturnEffect(childCtx, scope, result)
-        }
-      }
-    }
-  }) as Plugin.PluginGraph<never, never, never>
-}
-
-/**
- * Wrap a Cordis function or `{ apply }` plugin.
- * Runs under childCtx + provideScope; return value (disposer / Promise) is collected as effect.
- */
-export const applyToGraph = (
-  component: CordisPluginFunction | CordisPluginObject,
-  parentCtx: Context,
-  config?: unknown
-): Plugin.PluginGraph<never, never, never> => {
-  const requires = componentInject(component).map((name) => Plugin.service(name))
-  const run: (ctx: Context, config?: unknown) => unknown = isCordisPluginObject(component)
-    ? (ctx, cfg) => (component as CordisPluginObject).apply(ctx, cfg)
-    : (ctx, cfg) => (component as CordisPluginFunction)(ctx, cfg)
-
-  return Plugin.gen(requires, function*() {
-    const scope = yield* Scope.Scope
-    const fiber = yield* Instance.Current
-    const childCtx = parentCtx.extend({ fiber })
-    // Cordis `fiber.ctx` — keep a live Context on the Instance for post-mount access.
-    Object.defineProperty(fiber, "ctx", {
-      configurable: true,
-      enumerable: false,
-      writable: true,
-      value: childCtx
-    })
-    const existing = getCordisMount(fiber)
-    if (existing === undefined) {
-      registerCordisMount(fiber, {
-        config,
-        scope,
-        ctx: childCtx,
-        run: (ctx, cfg) => run(ctx, cfg)
-      })
-    } else {
-      existing.scope = scope
-      existing.ctx = childCtx
-    }
-    const liveConfig = getCordisMount(fiber)!.config
-    const result = yield* Effect.try({
-      try: () => childCtx.runWithProvideScope(scope, () => run(childCtx, liveConfig)),
-      catch: (error) => {
-        const err = pluginEntryFailed(error)
-        setStickyError(fiber, err)
-        return err
-      }
-    })
-    if (isThenable(result)) {
-      const resolved = yield* Effect.tryPromise({
-        try: () => Promise.resolve(result),
-        catch: (error) => {
-          const err = pluginEntryFailed(error)
-          setStickyError(fiber, err)
-          return err
-        }
-      })
-      yield* collectReturnEffect(childCtx, scope, resolved)
-    } else {
-      yield* collectReturnEffect(childCtx, scope, result)
-    }
-  }) as Plugin.PluginGraph<never, never, never>
-}
-
-/** Class / fn / `{ apply }` → Plugin graph. */
 export const componentToGraph = (
   component: CordisComponent,
   parentCtx: Context,
-  config?: unknown
-): Plugin.PluginGraph<never, never, never> => {
-  if (isCordisPluginClass(component)) {
-    return classToGraph(component, parentCtx, config)
-  }
-  return applyToGraph(component, parentCtx, config)
+  initialConfig?: unknown
+) => {
+  const body = componentBody(component)
+  const config = { value: initialConfig }
+  const requires = componentInject(component).map((name) => Plugin.service(name))
+  const graph = Plugin.gen(requires, function*() {
+    const scope = yield* Scope.Scope
+    const fiber = yield* Instance.Current
+    const ctx = parentCtx.extend({ fiber, activeScope: scope })
+    Reflect.set(fiber, "ctx", ctx)
+    yield* Effect.try({
+      try: () => body(ctx, resolveCordisConfig(component.Config, config.value)),
+      catch: pluginEntryFailed
+    }).pipe(
+      Effect.flatMap((result) =>
+        isThenable(result)
+          ? Effect.tryPromise({ try: () => Promise.resolve(result), catch: pluginEntryFailed })
+          : Effect.succeed(result)
+      ),
+      Effect.flatMap((result) =>
+        Effect.try({
+          try: () => result == null ? undefined : ctx.effect(() => result as CordisEffectResult),
+          catch: pluginEntryFailed
+        })
+      ),
+      Effect.flatMap((dispose) =>
+        isThenable(dispose)
+          ? Effect.tryPromise({ try: () => Promise.resolve(dispose), catch: pluginEntryFailed })
+          : Effect.void
+      ),
+      Effect.tapError((error) => Effect.sync(() => setStickyError(fiber, error)))
+    )
+  }) as Plugin.PluginGraph<never, never, never>
+  return { graph, config }
 }
 
 export const resolvePluginMountName = (
-  entry: Plugin.PluginGraph<any, any, any> | CordisComponent,
+  entry: CordisComponent,
   explicit?: string
-): string | undefined => {
-  if (explicit !== undefined) {
-    return explicit
-  }
-  if (isPluginGraph(entry)) {
-    return undefined
-  }
-  return displayName(entry)
-}
+): string | undefined => explicit ?? displayName(entry)

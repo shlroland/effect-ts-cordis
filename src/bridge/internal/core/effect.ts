@@ -1,150 +1,82 @@
-import { Cause, Effect, Exit, Scope } from "effect"
+import { Effect, Exit, Scope } from "effect"
 import type * as Instance from "../../../engine/Instance.ts"
 import { type EffectMeta, symbols } from "../service.ts"
-import {
-  collectEffectResult,
-  type CordisDisposable,
-  type CordisEffectResult,
-  isThenable,
-  runDisposable
-} from "../utils.ts"
+import { collectEffectResult, type CordisDisposable, runDisposable, runImmediate } from "../utils.ts"
 import type { Context } from "./types.ts"
 
 export type EffectApiOptions = {
   readonly fiber: Instance.Instance
   readonly fiberEffects: Array<CordisDisposable>
-  readonly getProvideScope: () => Scope.Scope | undefined
+  readonly scope: Scope.Scope
 }
 
-/** Cordis `fiber.effect` — LIFO disposers; sync dispose() runs immediately when possible. */
-export const createEffectApi = (options: EffectApiOptions): Context["effect"] => {
-  const { fiber, fiberEffects, getProvideScope } = options
-
-  return (execute: () => CordisEffectResult, label = "anonymous"): CordisDisposable => {
+export const createEffectApi =
+  ({ fiber, fiberEffects, scope }: EffectApiOptions) =>
+  (execute: (cleanup: Scope.Scope) => ReturnType<Parameters<Context["effect"]>[0]>, label = "anonymous") => {
     const status = Effect.runSync(fiber.status)
-    if (status === "Disposed" || status === "Unloading") {
+    if (status === "Disposed" || status === "Unloading" || scope.state._tag === "Closed") {
       throw new Error("cannot create effect on inactive context")
     }
 
+    const cleanup = Effect.runSync(Scope.make("sequential"))
     const meta: EffectMeta = { label, children: [] }
-    const disposers: Array<CordisDisposable> = []
-    let setup: Promise<void> | undefined
+    const setup = Promise.withResolvers<void>()
+    let settingUp = true
+    let finished = false
 
-    const exit = Effect.runSyncExit(Effect.sync(() => {
-      const raw = execute()
-      return collectEffectResult(raw, (dispose) => {
-        disposers.push(dispose)
-        const childMeta = (dispose as any)[symbols.effect] as EffectMeta | undefined
-        if (childMeta !== undefined) {
-          meta.children.push(childMeta)
-          const index = fiberEffects.indexOf(dispose)
-          if (index >= 0) {
-            fiberEffects.splice(index, 1)
-          }
-        }
-      })
-    }))
-
-    if (Exit.isFailure(exit)) {
-      // Match Cordis: failed setup still tears down anything already collected.
-      for (const dispose of disposers.splice(0).reverse()) {
-        try {
-          dispose()
-        } catch {
-          // ignore cleanup errors during failed setup
-        }
-      }
-      throw Cause.squash(exit.cause)
+    const remove = (disposable: CordisDisposable) => {
+      const index = fiberEffects.indexOf(disposable)
+      if (index >= 0) fiberEffects.splice(index, 1)
     }
-
-    if (exit.value !== undefined) {
-      setup = Promise.resolve(exit.value)
-      setup.catch(() => undefined)
-    }
-
-    let disposed = false
-    let wrapper!: CordisDisposable
-
-    const markDisposed = () => {
-      if (disposed) {
-        return false
-      }
-      disposed = true
-      const index = fiberEffects.indexOf(wrapper)
-      if (index >= 0) {
-        fiberEffects.splice(index, 1)
-      }
-      return true
-    }
-
-    const runLIFO = (): Effect.Effect<void> =>
-      Effect.gen(function*() {
-        const pending = disposers.splice(0).reverse()
-        let failure: Cause.Cause<never> | undefined
-        for (const dispose of pending) {
-          const exit = yield* Effect.exit(runDisposable(dispose))
-          if (Exit.isFailure(exit) && failure === undefined) {
-            failure = exit.cause
-          }
-        }
-        if (failure !== undefined) {
-          return yield* Effect.failCause(failure)
-        }
-      })
-
-    const disposeEffect = Effect.suspend(() => {
-      if (!markDisposed()) {
-        return Effect.void
-      }
-      const wait = setup ?? Promise.resolve()
-      return Effect.andThen(
-        Effect.promise(async () => {
-          await wait.catch(() => undefined)
-        }),
-        runLIFO()
+    const close = Effect.runSync(Effect.cached(
+      Effect.suspend(() => settingUp ? Effect.promise(() => setup.promise) : Effect.void).pipe(
+        Effect.andThen(Scope.close(cleanup, Exit.void)),
+        Effect.ensuring(Effect.sync(() => {
+          finished = true
+          remove(dispose)
+        })),
+        Effect.uninterruptible
       )
-    })
+    ))
+    const dispose = () => finished ? undefined : runImmediate(close)
+    Object.defineProperty(dispose, symbols.effect, { value: meta })
+    fiberEffects.push(dispose)
+    Effect.runSync(Scope.addFinalizer(scope, close))
 
-    // Plugin load → activeScope (provideScope); otherwise fiber.scope until dispose.
-    const ownerScope = getProvideScope() ?? fiber.scope
-    Effect.runSync(Scope.addFinalizer(ownerScope, disposeEffect))
-
-    wrapper = (() => {
-      if (!markDisposed()) {
-        return
-      }
-      // Cordis sync dispose(): run LIFO before return when setup is sync.
-      if (setup === undefined) {
-        const pending: Array<PromiseLike<void>> = []
-        for (const dispose of disposers.splice(0).reverse()) {
-          try {
-            const result = dispose()
-            if (isThenable(result)) {
-              pending.push(result)
-            }
-          } catch {
-            // ignore individual cleanup errors
-          }
+    const settle = () => {
+      settingUp = false
+      setup.resolve()
+    }
+    try {
+      const pending = collectEffectResult(execute(cleanup), (finalize) => {
+        const child: unknown = Reflect.get(finalize, symbols.effect)
+        if (child && typeof child === "object" && "label" in child && "children" in child) {
+          meta.children.push(child as EffectMeta)
+          remove(finalize)
         }
-        if (pending.length > 0) {
-          return Promise.all(pending).then(() => undefined)
-        }
-        return
+        Effect.runSync(Scope.addFinalizer(cleanup, runDisposable(finalize)))
+      })
+      if (pending === undefined) {
+        settle()
+        return dispose
       }
-      return Effect.runPromise(
-        Effect.andThen(
-          Effect.promise(async () => {
-            await setup!.catch(() => undefined)
-          }),
-          runLIFO()
-        )
-      )
-    }) as CordisDisposable
-    Object.defineProperty(wrapper, symbols.effect, {
-      value: meta,
-      configurable: true
-    })
-    fiberEffects.push(wrapper)
-    return wrapper
+      const ready = pending.then(settle, async (error: unknown) => {
+        settle()
+        await Effect.runPromise(Effect.exit(close))
+        throw error
+      })
+      ready.catch(() => undefined)
+      const disposeAfterSetup = () => dispose()
+      return Object.assign(dispose, {
+        // oxlint-disable-next-line unicorn/no-thenable -- Cordis exposes an awaitable disposer.
+        then: <A = CordisDisposable, B = never>(
+          onFulfilled?: ((value: CordisDisposable) => A | PromiseLike<A>) | null,
+          onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null
+        ) => ready.then(() => disposeAfterSetup).then(onFulfilled, onRejected)
+      })
+    } catch (error) {
+      settle()
+      runImmediate(Effect.exit(close))
+      throw error
+    }
   }
-}

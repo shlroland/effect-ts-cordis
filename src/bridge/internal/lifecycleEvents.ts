@@ -32,7 +32,7 @@ export const attachCordisLifecycle = (
             // Cordis `internal/status(fiber, oldState)` — oldState is FiberState.
             yield* events.emit(
               "internal/status" as any,
-              cordisArgs(fiber, fromInstanceStatus(event.from))
+              cordisArgs([fiber, fromInstanceStatus(event.from)])
             )
           })
         }

@@ -1,3 +1,24 @@
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 
 export const run = <A, E>(effect: Effect.Effect<A, E>): A => Effect.runSync(effect)
+
+import type { Context } from "../../src/bridge/Context.ts"
+import * as Instance from "../../src/engine/Instance.ts"
+import type * as Plugin from "../../src/engine/Plugin.ts"
+import * as Registry from "../../src/engine/Registry.ts"
+
+export const mountNative = (ctx: Context, graph: Plugin.PluginGraph<any, any, any>, name: string) =>
+  Effect.gen(function*() {
+    const root = yield* Instance.use(graph, {
+      name,
+      parent: ctx.fiber,
+      events: ctx.events,
+      context: ctx.engineContext
+    }).pipe(Effect.provideService(Registry.Registry, ctx.serviceRegistry))
+    for (const child of yield* root.children) {
+      yield* Stream.runHead(
+        child.states.pipe(Stream.filter(({ status }) => status === "Active" || status === "Failed"))
+      )
+    }
+    return root
+  })

@@ -22,7 +22,7 @@ describe("Fiber", () => {
         throw new Error("boom")
       })
       const dispose = root.provide("foo", 1)
-      const fiber = await root.inject(["foo"], apply as any) as CompatFiber
+      const fiber = root.inject(["foo"], apply as any)
       await expect(fiber.await()).rejects.toThrow("boom")
       expect(fiber.state).toBe(FiberState.FAILED)
 
@@ -44,7 +44,7 @@ describe("Fiber", () => {
         throw new Error("boom")
       })
       root.provide("foo", 1)
-      const fiber = await root.inject(["foo"], apply as any) as CompatFiber
+      const fiber = root.inject(["foo"], apply as any)
       await expect(fiber.await()).rejects.toThrow("boom")
       expect(fiber.state).toBe(FiberState.FAILED)
 
@@ -63,7 +63,7 @@ describe("Fiber", () => {
   test("update surfaces a failed recovery to its caller", async () => {
     const root = await createRoot()
     try {
-      const fiber = await root.use((_ctx: unknown, config: { message: string }) => {
+      const fiber = root.use((_ctx: unknown, config: { message: string }) => {
         throw new Error(config.message)
       }, { message: "initial failure" }) as CompatFiber
       await expect(fiber.await()).rejects.toThrow("initial failure")
@@ -113,7 +113,8 @@ describe("Fiber", () => {
   test("settles a pending fiber to DISPOSED on dispose", async () => {
     const root = await createRoot()
     try {
-      const fiber = await root.inject(["never-provided"], (() => {}) as any) as CompatFiber
+      const fiber = root.inject(["never-provided"], () => {})
+      await fiber.await()
       const target = Object.getPrototypeOf(fiber)
       const transitions: Array<[FiberState, FiberState]> = []
       const off = root.on("internal/status" as any, (current: CompatFiber, oldState: FiberState) => {
@@ -144,7 +145,7 @@ describe("Fiber", () => {
   test("settles a failed fiber to DISPOSED on dispose", async () => {
     const root = await createRoot()
     try {
-      const fiber = await root.use(
+      const fiber = root.use(
         (() => {
           throw new Error("boom")
         }) as any
@@ -181,7 +182,7 @@ describe("Fiber", () => {
   test("keeps the active dispose sequence stable", async () => {
     const root = await createRoot()
     try {
-      const fiber = await root.use((() => {}) as any) as CompatFiber
+      const fiber = root.use(() => {})
       await fiber.await()
 
       const target = Object.getPrototypeOf(fiber)
@@ -237,7 +238,7 @@ describe("Fiber", () => {
     const root = await createRoot()
     try {
       const callback = mock(() => undefined)
-      const fiber = await root.use(callback as any) as CompatFiber
+      const fiber = root.use(callback as any)
 
       await fiber.await()
       await fiber.restart()
@@ -255,7 +256,7 @@ describe("Fiber", () => {
     const root = await createRoot()
     try {
       const boom = new Error("boom")
-      const fiber = await root.use(() => {
+      const fiber = root.use(() => {
         throw boom
       }) as CompatFiber
       const error = await fiber.await().then(() => {
@@ -275,7 +276,7 @@ describe("Fiber", () => {
     const root = await createRoot()
     try {
       const boom = new Error("async boom")
-      const fiber = await root.use(async () => {
+      const fiber = root.use(async () => {
         throw boom
       }) as CompatFiber
       const error = await fiber.await().then(() => {

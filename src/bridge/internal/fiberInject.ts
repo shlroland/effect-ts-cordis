@@ -2,7 +2,7 @@
  * Cordis `fiber.inject` admission — bridge-only metadata on Instance.
  * Root fibers are unchecked; plugin fibers admit names in `inject` (walk parents).
  */
-import * as Instance from "../../engine/Instance.ts"
+import type * as Instance from "../../engine/Instance.ts"
 import type { CordisInject } from "./pluginEntry.ts"
 
 export type FiberInjectMeta = {
@@ -15,33 +15,6 @@ export type FiberInjectMeta = {
 }
 
 const metaByFiber = new WeakMap<Instance.Instance, FiberInjectMeta>()
-
-/**
- * Fibers whose Scope is currently closing (effect disposers still running).
- * Dispose announces `Disposed` before {@link Scope.close}; inject access must
- * still succeed during that window (Cordis Unloading), then fail afterwards.
- */
-const closingFibers = new WeakSet<Instance.Instance>()
-
-export const markFiberClosing = (fiber: Instance.Instance): void => {
-  closingFibers.add(fiber)
-}
-
-export const clearFiberClosing = (fiber: Instance.Instance): void => {
-  closingFibers.delete(fiber)
-}
-
-export const isFiberClosing = (fiber: Instance.Instance): boolean =>
-  closingFibers.has(fiber) || Instance.isDisposing(fiber)
-
-/** Which Instance `provide`d a Registry slot (for own-provision access without inject). */
-const providerBySlot = new Map<string, {
-  readonly fiber: Instance.Instance
-  /** True when provide ran under an isolate shadow for this name. */
-  readonly isolated: boolean
-}>()
-
-export const slotKey = (realm: string | symbol, name: string): string => `${String(realm)}:${name}`
 
 export const resolveInject = (inject: CordisInject | undefined): Record<string, unknown> => {
   if (inject === undefined) {
@@ -122,38 +95,14 @@ export const nearestInjectConfig = (
   return undefined
 }
 
-export const recordProvider = (
-  realm: string | symbol,
-  name: string,
-  fiber: Instance.Instance,
-  isolated = false
-): void => {
-  providerBySlot.set(slotKey(realm, name), { fiber, isolated })
-}
-
-export const clearProvider = (realm: string | symbol, name: string): void => {
-  providerBySlot.delete(slotKey(realm, name))
-}
-
-export const providerRecord = (
-  realm: string | symbol,
-  name: string
-): { readonly fiber: Instance.Instance; readonly isolated: boolean } | undefined =>
-  providerBySlot.get(slotKey(realm, name))
-
-export const providerFiber = (
-  realm: string | symbol,
-  name: string
-): Instance.Instance | undefined => providerBySlot.get(slotKey(realm, name))?.fiber
-
 /** True when `ancestor` is `fiber` or a parent along the inject meta chain. */
 export const isFiberAncestor = (
   fiber: Instance.Instance,
-  ancestor: Instance.Instance
+  ancestor: Instance.Instance["id"]
 ): boolean => {
   let current: Instance.Instance | undefined = fiber
   while (current !== undefined) {
-    if (current === ancestor) {
+    if (current.id === ancestor) {
       return true
     }
     current = metaByFiber.get(current)?.parent

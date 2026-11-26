@@ -76,6 +76,41 @@ describe("ctx.effect (V1)", () => {
     })))
   })
 
+  test("owning Scope waits for an async disposer that was started manually", async () => {
+    const scope = Effect.runSync(Scope.make())
+    const ctx = Effect.runSync(Context.make.pipe(Effect.provideService(Scope.Scope, scope)))
+    const released = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    let calls = 0
+    let unloaded = false
+    let dispose: () => void | PromiseLike<void> = () => {}
+    const plugin = ctx.plugin((ctx) => {
+      ctx.provide("probe", true)
+      dispose = ctx.effect(() => async () => {
+        calls++
+        started.resolve()
+        await released.promise
+      })
+    })
+    try {
+      await plugin.await()
+      const manual = dispose()
+      await started.promise
+      const unloading = plugin.dispose().then(() => {
+        unloaded = true
+      })
+      await Bun.sleep(0)
+      expect(unloaded).toBe(false)
+      released.resolve()
+      await Promise.all([manual, unloading])
+      expect(calls).toBe(1)
+      expect(ctx.get("probe")).toBeUndefined()
+    } finally {
+      released.resolve()
+      await Effect.runPromise(Scope.close(scope, Exit.void))
+    }
+  })
+
   test("Promise-returning execute collects disposer", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
@@ -110,11 +145,11 @@ describe("ctx.effect (V1)", () => {
       const ctx = yield* Context.from(launched)
 
       const mount = yield* Effect.promise(() => ctx.plugin(EffectProbe))
-      const node = (yield* mount.children)[0]!
+      const node = mount
       expect((ctx as any).probe).toBeInstanceOf(EffectProbe)
       expect(probeCleanup.cleaned).toBe(false)
 
-      yield* ctx.registry.unregister(Database)
+      yield* ctx.serviceRegistry.unregister(Database)
 
       yield* Effect.gen(function*() {
         while ((yield* node.status) !== "Pending") {

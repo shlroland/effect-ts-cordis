@@ -1,116 +1,107 @@
-import { Effect, Option } from "effect"
+import { Effect, Scope } from "effect"
 import type * as EngineContext from "../../../engine/EngineContext.ts"
 import type * as Events from "../../../engine/Events.ts"
-import * as Instance from "../../../engine/Instance.ts"
-import type * as Plugin from "../../../engine/Plugin.ts"
+import type * as Instance from "../../../engine/Instance.ts"
+import { mountNode } from "../../../engine/Instance/internal/use.ts"
 import * as Registry from "../../../engine/Registry.ts"
+import { asCordisFiber, type CordisFiber } from "../fiberControl.ts"
 import { setFiberInject } from "../fiberInject.ts"
+import { registerCordisMount } from "../fiberMount.ts"
 import { attachCordisLifecycle } from "../lifecycleEvents.ts"
-import {
-  componentInjectMap,
-  componentToGraph,
-  type CordisComponent,
-  type CordisInject,
-  isCordisComponent,
-  isPluginGraph,
-  resolvePluginMountName
-} from "../pluginEntry.ts"
+import { componentToGraph, type CordisComponent, isCordisComponent, resolvePluginMountName } from "../pluginEntry.ts"
 import type { Context } from "./types.ts"
 
-export type PluginApiOptions = {
+export interface ComponentRuntime {
+  readonly name: string | undefined
+  readonly callback: Function
+  readonly fibers: ReadonlySet<CordisFiber>
+}
+
+export interface ComponentRegistry {
+  readonly plugin: Context["plugin"]
+  readonly get: (plugin: CordisComponent) => ComponentRuntime | undefined
+  readonly has: (plugin: CordisComponent) => boolean
+  readonly delete: (plugin: CordisComponent) => ComponentRuntime | undefined
+  readonly keys: () => IterableIterator<Function>
+  readonly values: () => IterableIterator<ComponentRuntime>
+}
+
+export const componentKey = (plugin: CordisComponent): Function => typeof plugin === "function" ? plugin : plugin.apply
+
+export type ComponentRuntimes = Map<
+  Function,
+  ComponentRuntime & { readonly fibers: Set<CordisFiber> }
+>
+
+interface Options {
   readonly fiber: Instance.Instance
   readonly registry: Registry.Registry
   readonly events: Events.Events
   readonly engineContext: EngineContext.EngineContext
   readonly getCtx: () => Context
+  readonly runtimes: ComponentRuntimes
 }
 
-/**
- * Cordis `ctx.use` returns the fiber even when apply Failed — callers use
- * `fiber.await()` / sticky error. Settle when Active/Failed/Disposed, or
- * Pending with a waitReason (inject deps missing).
- */
-const waitSettled = (node: Instance.Instance): Effect.Effect<void> =>
-  Effect.gen(function*() {
-    for (;;) {
-      const status = yield* node.status
-      if (status === "Active" || status === "Failed" || status === "Disposed") {
-        return
-      }
-      if (status === "Pending") {
-        const reason = yield* node.waitReason
-        if (Option.isSome(reason)) {
-          return
-        }
-      }
-      yield* Effect.sleep("5 millis")
+export const createComponentRegistry = (
+  { fiber, registry, events, engineContext, getCtx, runtimes }: Options
+): ComponentRegistry => {
+  const plugin: Context["plugin"] = (component, value, name) => {
+    if (!isCordisComponent(component)) {
+      throw new TypeError("ctx.plugin expects a class, function, or { apply }")
     }
-  })
-/** Cordis `ctx.plugin` — native graph or Cordis component → Instance.use. */
-export const createPluginApi = (options: PluginApiOptions): Context["plugin"] => {
-  const { fiber, registry, events, engineContext, getCtx } = options
-
-  const mountGraph = (
-    graph: Plugin.PluginGraph<any, any, any>,
-    name: string | undefined,
-    inject: CordisInject | undefined
-  ): Promise<Instance.Instance> =>
-    Effect.runPromise(
-      Effect.gen(function*() {
-        const mount = yield* Instance.use(graph, {
-          name,
-          parent: fiber,
-          context: engineContext,
-          events
-        })
-        // forkIn(Instance.scope): outlives mountGraph's runPromise fiber; drained
-        // through dispose's announce → yieldNow before Scope.close.
-        yield* attachCordisLifecycle(mount, events).pipe(Effect.forkIn(mount.scope))
-        const children = yield* mount.children
-        for (const child of children) {
-          setFiberInject(child, inject, fiber)
-          yield* attachCordisLifecycle(child, events).pipe(Effect.forkIn(child.scope))
-          yield* waitSettled(child)
-        }
-        return mount
-      }).pipe(
-        Effect.provideService(Registry.Registry, registry)
-      )
+    const parent = getCtx()
+    const { graph, config } = componentToGraph(component, parent, value)
+    const node = graph.nodes[0]
+    if (node === undefined) throw new Error("component did not produce a plugin node")
+    const displayName = resolvePluginMountName(component, typeof name === "string" ? name : undefined)
+    const callback = componentKey(component)
+    return Effect.runSync(
+      mountNode(node, {
+        name: displayName ?? "anonymous#0",
+        parent: fiber,
+        context: engineContext,
+        events
+      }, (instance) =>
+        Effect.gen(function*() {
+          setFiberInject(instance, component.inject, fiber)
+          registerCordisMount(instance, config, parent, component.Config)
+          const handle = asCordisFiber(instance, registry)
+          Reflect.set(instance, "ctx", parent.extend({ fiber: instance }))
+          let runtime = runtimes.get(callback)
+          if (runtime === undefined) {
+            runtime = { name: displayName, callback, fibers: new Set() }
+            runtimes.set(callback, runtime)
+          }
+          const { fibers } = runtime
+          fibers.add(handle.instance)
+          yield* Scope.addFinalizer(
+            instance.scope,
+            Effect.sync(() => {
+              fibers.delete(handle.instance)
+              if (runtimes.get(callback)?.fibers === fibers && fibers.size === 0) runtimes.delete(callback)
+            })
+          )
+          yield* Effect.forkIn(attachCordisLifecycle(instance, events), instance.scope)
+          return handle.wrapped
+        })).pipe(Effect.provideService(Registry.Registry, registry))
     )
+  }
 
-  const plugin = ((
-    entry: Plugin.PluginGraph<any, any, any> | CordisComponent,
-    second?: unknown,
-    third?: string
-  ) => {
-    if (isPluginGraph(entry)) {
-      const name = typeof second === "string" ? second : undefined
-      return mountGraph(entry, name, undefined)
-    }
-    if (!isCordisComponent(entry)) {
-      return Promise.reject(
-        new Error("ctx.plugin expects a PluginGraph, class, function, or { apply }")
-      )
-    }
-    const config = second
-    const name = resolvePluginMountName(entry, third)
-    return mountGraph(
-      componentToGraph(entry, getCtx(), config),
-      name,
-      componentInjectMap(entry)
-    )
-  }) as Context["plugin"]
-
-  return plugin
+  return {
+    plugin,
+    get: (component) => runtimes.get(componentKey(component)),
+    has: (component) => runtimes.has(componentKey(component)),
+    delete: (component) => {
+      const callback = componentKey(component)
+      const runtime = runtimes.get(callback)
+      if (runtime === undefined) return
+      runtimes.delete(callback)
+      for (const fiber of runtime.fibers) {
+        void fiber.dispose().catch(() => undefined)
+      }
+      return runtime
+    },
+    keys: () => runtimes.keys(),
+    values: () => runtimes.values()
+  }
 }
-
-/** Cordis `ctx.inject(deps, callback)` → `use({ inject, apply })`. */
-export const createInjectApi = (
-  plugin: Context["plugin"]
-): Context["inject"] =>
-(inject, callback) =>
-  plugin({
-    inject,
-    apply: callback,
-    name: callback.name || "inject"
-  })

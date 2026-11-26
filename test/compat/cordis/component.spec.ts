@@ -47,13 +47,32 @@ describe("Component", () => {
     }
   })
 
+  test("component lookup tracks separate mounts until the last Instance is disposed", async () => {
+    const root = await createRoot()
+    try {
+      const component = () => {}
+      const first = root.registry.plugin(component)
+      const second = root.plugin(component)
+      const runtime = root.registry.get(component)
+      expect(runtime?.fibers.size).toBe(2)
+      expect(runtime?.fibers.has(await first.await())).toBe(true)
+      expect(runtime?.fibers.has(await second.await())).toBe(true)
+      await first.dispose()
+      expect(root.registry.has(component)).toBe(true)
+      expect(runtime?.fibers.size).toBe(1)
+      await second.dispose()
+      expect(root.registry.has(component)).toBe(false)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
   test("apply invalid component", async () => {
     const root = await createRoot()
     try {
-      // Cordis throws sync; we reject the plugin Promise.
-      await expect(root.use(undefined as any)).rejects.toThrow()
-      await expect(root.use({} as any)).rejects.toThrow()
-      await expect(root.use({ apply: {} } as any)).rejects.toThrow()
+      expect(() => root.use(undefined as any)).toThrow()
+      expect(() => root.use({} as any)).toThrow()
+      expect(() => root.use({ apply: {} } as any)).toThrow()
     } finally {
       await destroyRoot(root)
     }

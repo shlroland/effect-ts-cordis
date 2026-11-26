@@ -23,10 +23,10 @@ describe("Context.from (S6.R0)", () => {
       const launched = yield* App.launch(DatabaseLive, { name: "app" })
       const ctx = yield* Context.from(launched)
 
-      expect(ctx.registry).toBe(launched.registry)
+      expect(ctx.serviceRegistry).toBe(launched.registry)
       expect(ctx.events).toBe(launched.events)
       expect(ctx.engineContext).toBe(launched.engineContext)
-      expect(ctx.fiber).toBe(launched.root)
+      expect(launched.root).toBe(ctx.fiber)
       expect(yield* ctx.fiber.status).toBe("Active")
       expect((yield* launched.registry.get(Database)).query("x")).toBe("ok:x")
     })))

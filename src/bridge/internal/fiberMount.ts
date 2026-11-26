@@ -1,96 +1,46 @@
-/**
- * Cordis mount record — config + reload worker for `fiber.update` / `restart`.
- */
-import { Effect } from "effect"
-import type { Scope } from "effect"
 import type * as Instance from "../../engine/Instance.ts"
-import { ensureFiberGetEffects } from "./core/fiberEffects.ts"
 import type { Context } from "./core/types.ts"
-import { clearStickyError, getFiberInertia, setFiberInertia, setStickyError } from "./fiberMeta.ts"
-import { isThenable, runDisposable } from "./utils.ts"
 
-export type CordisMountRecord = {
-  config: unknown
-  /** Active plugin Scope — refreshed each supervise load. */
-  scope: Scope.Scope
-  ctx: Context
-  readonly run: (ctx: Context, config: unknown) => unknown
+interface Mount {
+  readonly config: { value: unknown }
+  readonly context: Context
+  readonly schema: unknown
 }
 
-const mounts = new WeakMap<Instance.Instance, CordisMountRecord>()
+const mounts = new WeakMap<Instance.Instance, Mount>()
 
-export const getCordisMount = (
-  fiber: Instance.Instance
-): CordisMountRecord | undefined => mounts.get(fiber)
+export const getCordisMount = (instance: Instance.Instance): Mount | undefined => mounts.get(instance)
 
 export const registerCordisMount = (
-  fiber: Instance.Instance,
-  record: CordisMountRecord
+  instance: Instance.Instance,
+  config: Mount["config"],
+  context: Context,
+  schema: unknown
 ): void => {
-  mounts.set(fiber, record)
-  Object.defineProperty(fiber, "config", {
+  if (mounts.has(instance)) return
+  mounts.set(instance, { config, context, schema })
+  Object.defineProperty(instance, "config", {
     configurable: true,
     enumerable: true,
-    get: () => mounts.get(fiber)?.config,
+    get: () => config.value,
     set: (value: unknown) => {
-      const mount = mounts.get(fiber)
-      if (mount !== undefined) {
-        mount.config = value
-      }
+      config.value = value
     }
   })
 }
 
-/** Dispose current Cordis effects then re-run apply under the stored activeScope. */
-export const reloadCordisMount = (
-  fiber: Instance.Instance
-): Promise<Instance.Instance> => {
-  const mount = mounts.get(fiber)
-  if (mount === undefined) {
-    return Promise.resolve(fiber)
-  }
-
-  const previous = getFiberInertia(fiber)
-  const task = (async () => {
-    if (previous !== undefined) {
-      await previous
-    }
-    clearStickyError(fiber)
-    const roots = ensureFiberGetEffects(fiber).slice()
-    for (const dispose of roots.reverse()) {
-      await Effect.runPromise(runDisposable(dispose))
-    }
-
-    try {
-      const result = mount.ctx.runWithProvideScope(mount.scope, () => mount.run(mount.ctx, mount.config))
-      if (isThenable(result)) {
-        const resolved = await Promise.resolve(result)
-        mount.ctx.runWithProvideScope(mount.scope, () => {
-          if (resolved != null) {
-            mount.ctx.effect(() => resolved as any)
-          }
-        })
-      } else if (result != null) {
-        mount.ctx.runWithProvideScope(mount.scope, () => {
-          mount.ctx.effect(() => result as any)
-        })
+export const resolveCordisConfig = (schema: unknown, value: unknown): unknown => {
+  if (typeof schema === "function") return schema(value)
+  if (schema && typeof schema === "object" && "~standard" in schema) {
+    const standard = schema["~standard"]
+    if (standard && typeof standard === "object" && "validate" in standard && typeof standard.validate === "function") {
+      const result: unknown = standard.validate(value)
+      if (result && typeof result === "object" && "issues" in result && result.issues) {
+        throw Object.assign(new TypeError("invalid config"), { issues: result.issues })
       }
-      return fiber
-    } catch (error) {
-      setStickyError(fiber, error)
-      throw error
+      if (result && typeof result === "object" && "value" in result) return result.value
+      throw new TypeError("expected synchronous config validation")
     }
-  })()
-
-  const inertia = task.then(
-    () => undefined,
-    () => undefined
-  )
-  setFiberInertia(fiber, inertia)
-
-  return task.finally(() => {
-    if (getFiberInertia(fiber) === inertia) {
-      setFiberInertia(fiber, undefined)
-    }
-  })
+  }
+  return value
 }

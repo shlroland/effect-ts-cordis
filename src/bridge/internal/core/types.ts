@@ -2,19 +2,21 @@ import type { Scope } from "effect"
 import type * as EngineContext from "../../../engine/EngineContext.ts"
 import type * as Events from "../../../engine/Events.ts"
 import type * as Instance from "../../../engine/Instance.ts"
-import type * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
-import type { CordisInject, CordisPluginClass, CordisPluginFunction, CordisPluginObject } from "../pluginEntry.ts"
+import type { CordisFiber, CordisFiberHandle } from "../fiberControl.ts"
+import type { CordisComponent, CordisInject, CordisPluginFunction } from "../pluginEntry.ts"
 import type { CordisEffectResult } from "../utils.ts"
+import type { ComponentRegistry, ComponentRuntimes } from "./plugin.ts"
 
 export const RESERVED = new Set([
   "fiber",
   "registry",
+  "serviceRegistry",
   "events",
   "engineContext",
   "provide",
   "set",
-  "runWithProvideScope",
+  "activeScope",
   "extend",
   "isolate",
   "intercept",
@@ -39,9 +41,17 @@ export type MixinEntry = {
   readonly injectGate: string
 }
 
+type EventName = string | symbol
+export type EventArguments<T extends ReadonlyArray<unknown> = Array<unknown>> =
+  | [name: EventName, ...args: T]
+  | [receiver: object, name: EventName, ...args: T]
+
+type EventOptions = boolean | { readonly prepend?: boolean; readonly global?: boolean }
+
 export interface ExtendMeta {
   /** Cordis `extend({ fiber })` — child Instance for this derived Context. */
   readonly fiber?: Instance.Instance
+  readonly activeScope?: Scope.Scope
   /** Override isolate/intercept snapshot (used by `isolate` / `intercept`). */
   readonly engineContext?: EngineContext.EngineContext
   /**
@@ -52,28 +62,22 @@ export interface ExtendMeta {
 }
 
 export interface Context {
-  readonly fiber: Instance.Instance
-  readonly registry: Registry.Registry
+  readonly fiber: CordisFiber
+  readonly registry: ComponentRegistry
+  readonly serviceRegistry: Registry.Registry
   readonly events: Events.Events
   readonly engineContext: EngineContext.EngineContext
   /**
-   * Register a Cordis service on the bag + Registry.
-   * Under {@link Context.runWithProvideScope}, also attaches an async Scope finalizer
-   * so plugin unload clears bag + Registry. Returns a sync disposer for manual clear.
+   * Register a service in the runtime Registry.
+   * An active plugin Scope owns the registration and its cleanup.
    */
-  readonly provide: (name: string, value?: unknown) => () => void
+  readonly provide: (name: string, value?: unknown) => () => Promise<void>
   /**
    * Cordis `ctx.set(name, value)` — update an already-provided service slot
    * (Proxy assignment `ctx.foo = value` routes here). Throws without provide.
    */
   readonly set: (name: string, value: unknown) => void
-  /**
-   * Temporarily bind {@link Context.provide} finalizers to `scope` (L1 plugin activeScope).
-   * Used by class plugin construction so unload closes services with the plugin.
-   */
-  readonly runWithProvideScope: <A>(scope: Scope.Scope, fn: () => A) => A
-  /** Active {@link runWithProvideScope} target, if any (plugin `activeScope`). */
-  readonly getProvideScope: () => Scope.Scope | undefined
+  readonly activeScope: Scope.Scope | undefined
   /**
    * Cordis `extend({ fiber })` — same Registry/Events, optional fiber / engineContext.
    * `ctx.on` listeners attach to a Scope forked from the new fiber.
@@ -107,45 +111,9 @@ export interface Context {
     execute: () => CordisEffectResult,
     label?: string
   ) => () => void | PromiseLike<void>
-  /**
-   * Mount a native {@link Plugin.PluginGraph} or a Cordis component.
-   * - `plugin(graph, name?)`
-   * - `plugin(Class, config?, name?)` — `static inject` / `provide`
-   * - `plugin(fn, config?, name?)` — `(ctx, config) => disposer?`
-   * - `plugin({ apply }, config?, name?)` — object form
-   * Components receive `parent.extend({ fiber: nodeInstance })` (childCtx).
-   */
-  readonly plugin: {
-    (
-      graph: Plugin.PluginGraph<any, any, any>,
-      name?: string
-    ): Promise<Instance.Instance>
-    (
-      plugin: CordisPluginClass,
-      config?: unknown,
-      name?: string
-    ): Promise<Instance.Instance>
-    (
-      plugin: CordisPluginFunction,
-      config?: unknown,
-      name?: string
-    ): Promise<Instance.Instance>
-    (
-      plugin: CordisPluginObject,
-      config?: unknown,
-      name?: string
-    ): Promise<Instance.Instance>
-  }
-  /** Cordis `ctx.use` — alias of {@link Context.plugin}. */
+  readonly plugin: (plugin: CordisComponent, config?: unknown, name?: string | Function) => CordisFiberHandle
   readonly use: Context["plugin"]
-  /**
-   * Cordis `ctx.inject(deps, callback)` — mount `{ inject, apply: callback }` and
-   * wait until deps are ready (or stay Pending when missing).
-   */
-  readonly inject: (
-    inject: CordisInject,
-    callback: CordisPluginFunction
-  ) => Promise<Instance.Instance>
+  readonly inject: (inject: CordisInject, callback: CordisPluginFunction) => CordisFiberHandle
   /**
    * Cordis `ctx.get(name)` — Registry lookup in this context's realm (bypasses
    * inject admission; still realm-scoped).
@@ -159,39 +127,38 @@ export interface Context {
   /**
    * Cordis-shaped listener registration.
    * Second arg `next` is only supplied under {@link Context.waterfall}; omit it to veto.
-   * `options` / `prepend` are accepted for duck-typing; prepend is not wired yet.
    * Returns a disposer that unregisters the listener (child Scope close).
    */
   readonly on: (
-    name: string,
+    name: string | symbol,
     listener: (...args: Array<any>) => any,
-    options?: boolean | { readonly prepend?: boolean }
+    options?: EventOptions
   ) => () => void
   /** Cordis `ctx.once` — `on` then auto-dispose after the first invocation. */
   readonly once: (
-    name: string,
+    name: string | symbol,
     listener: (...args: Array<any>) => any,
-    options?: boolean | { readonly prepend?: boolean }
+    options?: EventOptions
   ) => () => void
   /** Cordis-shaped fire-and-forget emit (sync return; listeners not awaited). */
-  readonly emit: (name: string, ...args: Array<any>) => void
+  readonly emit: (...args: EventArguments) => void
   /**
    * Cordis `serial`: await listeners in order; stop on first {@link Events.isBailed} value.
    * Implemented via L1 `bail` (not L1 `serial`, which runs every listener).
    */
-  readonly serial: (name: string, payload: any) => Promise<any>
+  readonly serial: (...args: EventArguments) => Promise<any>
   /**
    * Cordis `bail`: sync short-circuit (same stop rule as serial).
    * Prefer sync listeners; async returns need `serial` instead.
    */
-  readonly bail: (name: string, payload: any) => any
+  readonly bail: (...args: EventArguments) => any
   /** Cordis `parallel`: wait for all listeners (Promise). L1 fail-fast, not allSettled. */
-  readonly parallel: (name: string, payload: any) => Promise<void>
+  readonly parallel: (...args: EventArguments) => Promise<void>
   /**
-   * Cordis `waterfall`: sync onion around `inner`.
-   * Listeners receive sync `next`; return value is the outermost listener's return.
+   * Cordis `waterfall`: listeners wrap `inner`.
+   * `next` returns the downstream value or a Promise.
    */
-  readonly waterfall: (name: string, payload: any, inner: () => any) => any
+  readonly waterfall: (...args: EventArguments<[...args: Array<unknown>, inner: () => unknown]>) => any
 }
 
 export interface AssembleOptions {
@@ -200,7 +167,9 @@ export interface AssembleOptions {
   readonly events: Events.Events
   readonly engineContext: EngineContext.EngineContext
   /** Scope that owns `ctx.on` listener registrations. */
+  readonly runtimes?: ComponentRuntimes
   readonly runtimeScope: Scope.Scope
+  readonly activeScope?: Scope.Scope | undefined
   /**
    * Shared mixin table across `extend` / `isolate` / `intercept` derivatives
    * (Cordis reflect.props lives on the root).

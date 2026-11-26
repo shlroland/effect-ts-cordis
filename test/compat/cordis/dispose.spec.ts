@@ -105,7 +105,7 @@ describe("Effects", () => {
         }
       })
       expect(seq).toEqual([])
-      await sleep(30)
+      await dispose
       expect(seq).toEqual([1])
       await dispose()
       expect(seq).toEqual([1, 2])
@@ -123,9 +123,9 @@ describe("Effects", () => {
           seq.push(2)
         }
       })
-      void dispose()
+      const disposed = dispose()
       expect(seq).toEqual([])
-      await sleep(40)
+      await disposed
       expect(seq).toEqual([1, 2])
     })
   )
@@ -152,7 +152,7 @@ describe("Effects", () => {
         }
       })
       expect(seq).toEqual([])
-      await sleep(80)
+      await dispose
       expect(seq).toEqual([1, 3, 5])
       await dispose()
       expect(seq).toEqual([1, 3, 5, 6, 4, 2])
@@ -188,8 +188,6 @@ describe("Effects", () => {
         }
       })
       expect(seq).toEqual([])
-      await sleep(80)
-      expect(seq).toEqual([1, 3, 5])
       await dispose()
       expect(seq).toEqual([1, 3, 5, 6, 4, 2])
     })

@@ -23,6 +23,23 @@ const nodeName = (node: PluginNode<any, any, any>, index: number): string => {
   return `anonymous#${index}`
 }
 
+export const mountNode = Effect.fnUntraced(function*<A>(
+  node: PluginNode<any, any, any>,
+  options: {
+    readonly name: string
+    readonly parent: Instance
+    readonly context: EngineContext.EngineContext
+    readonly events: Events.Events
+  },
+  attach: (instance: Instance) => Effect.Effect<A>
+): Effect.fn.Return<A, never, Registry.Registry> {
+  const registry = yield* Registry.Registry
+  const child = yield* make(options)
+  const result = yield* attach(child)
+  yield* Effect.forkIn(supervise(registry, child, node, options.context, options.events), child.scope)
+  return result
+})
+
 /**
  * Install a PluginGraph: one child Instance per node, each supervised in a fork.
  * Returns the root immediately (children may still be Pending).
@@ -31,7 +48,6 @@ export const use = Effect.fnUntraced(function*(
   graph: PluginGraph<any, any, any>,
   options?: UseOptions
 ) {
-  const registry = yield* Registry.Registry
   const root = yield* make({
     name: options?.name ?? "app",
     parent: options?.parent
@@ -41,14 +57,12 @@ export const use = Effect.fnUntraced(function*(
 
   for (let index = 0; index < graph.nodes.length; index++) {
     const node = graph.nodes[index]!
-    const child = yield* make({
+    yield* mountNode(node, {
       name: nodeName(node, index),
-      parent: root
-    })
-
-    // Tie supervise to the Instance scope — not the caller fiber — so
-    // `Effect.runPromise(Instance.use)` (ctx.plugin) does not interrupt the loop.
-    yield* Effect.forkIn(supervise(registry, child, node, ctx, events), child.scope)
+      parent: root,
+      context: ctx,
+      events
+    }, () => Effect.void)
   }
 
   return root

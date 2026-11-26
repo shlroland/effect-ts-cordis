@@ -1,92 +1,80 @@
-import { Effect, Exit, Option, Scope } from "effect"
-import type * as Events from "../../../engine/Events.ts"
-import type * as Instance from "../../../engine/Instance.ts"
-import { cordisArgs, isCordisArgs, toEffect } from "../utils.ts"
-import type { Context } from "./types.ts"
+import { Effect, Option, Scope } from "effect"
+import * as Events from "../../../engine/Events.ts"
+import { cordisArgs, eventFilter, isCordisArgs, runImmediate, toEffect } from "../utils.ts"
+import type { createEffectApi } from "./effect.ts"
+import type { Context, EventArguments } from "./types.ts"
 
-export type EventsBridgeOptions = {
-  readonly fiber: Instance.Instance
-  readonly events: Events.Events
-  readonly runtimeScope: Scope.Scope
-  /** Register listeners as effects so `fiber.getEffects()` / unload match Cordis. */
-  readonly effect: Context["effect"]
+const unpack = (first: EventArguments[0], rest: Array<unknown>) => {
+  if (typeof first === "string" || typeof first === "symbol") {
+    return { name: first, payload: rest.length === 1 ? rest[0] : cordisArgs(rest) }
+  }
+  const name = rest.shift()
+  if (typeof name !== "string" && typeof name !== "symbol") throw new TypeError("expected an event name")
+  return { name, payload: cordisArgs(rest, first) }
 }
 
-/** Cordis-shaped on / once / emit / serial / bail / parallel / waterfall over L1 Events. */
 export const createEventsBridge = (
-  options: EventsBridgeOptions
+  sharedEvents: Events.Events,
+  effect: ReturnType<typeof createEffectApi>,
+  context: () => Context
 ): Pick<Context, "on" | "once" | "emit" | "serial" | "bail" | "parallel" | "waterfall"> => {
-  const { fiber, events, runtimeScope, effect } = options
-
-  const on: Context["on"] = (name, listener, _options?) => {
-    const status = Effect.runSync(fiber.status)
-    if (status === "Disposed") {
-      throw new Error("cannot create effect on inactive context")
+  const events = Events.typed<Events.OpenEventsMap>(sharedEvents)
+  const register = (
+    name: Parameters<Context["on"]>[0],
+    listener: Parameters<Context["on"]>[1],
+    options?: Parameters<Context["on"]>[2],
+    once = false
+  ) => {
+    const global = typeof options === "object" && options.global === true
+    const filter = (payload: unknown) => {
+      if (!isCordisArgs(payload) || payload.receiver === null) return true
+      const receiver = payload.receiver
+      if (name === "internal/update") return receiver === context().fiber
+      const accepts: unknown = Reflect.get(receiver, eventFilter)
+      return typeof accepts !== "function" || Boolean(Reflect.apply(accepts, receiver, [context()]))
     }
-
-    const label = `ctx.on(${JSON.stringify(name)})`
-    return effect(() => {
-      const listenerScope = Effect.runSync(Scope.fork(runtimeScope))
+    return effect((scope) => {
       Effect.runSync(
-        events.on(name as any, (payload, next) => {
-          const syncNext = next ? () => Effect.runSync(next()) : undefined
-          if (isCordisArgs(payload)) {
-            return toEffect(
-              syncNext !== undefined
-                ? listener(...payload.args, syncNext)
-                : listener(...payload.args)
-            )
-          }
+        events.on(name, (payload, next) => {
+          const { receiver, args } = isCordisArgs(payload) ? payload : { receiver: null, args: [payload] }
           return toEffect(
-            syncNext !== undefined ? listener(payload, syncNext) : listener(payload)
+            Reflect.apply(listener, receiver, next === undefined ? args : [...args, () => runImmediate(next())])
           )
+        }, {
+          prepend: typeof options === "boolean" ? options : options?.prepend,
+          once,
+          filter: global ? undefined : filter
         }).pipe(
-          Effect.provideService(Scope.Scope, listenerScope)
+          Effect.provideService(Scope.Scope, scope)
         )
       )
-
-      return () => {
-        Effect.runSync(Scope.close(listenerScope, Exit.void))
-      }
-    }, label)
+    }, `ctx.on(${typeof name === "string" ? JSON.stringify(name) : String(name)})`)
   }
 
   return {
-    on,
-    once(name, listener, options?) {
-      let dispose: (() => void | PromiseLike<void>) | undefined
-      dispose = on(name, (...args: Array<any>) => {
-        const result = listener(...args)
-        dispose?.()
-        return result
-      }, options)
-      return dispose
+    on: register,
+    once: (name, listener, options) => register(name, listener, options, true),
+    emit(first, ...args) {
+      const { name, payload } = unpack(first, args)
+      Effect.runFork(events.emit(name, payload))
     },
-    emit(name, ...args) {
-      const payload = args.length === 1 ? args[0] : cordisArgs(...args)
-      Effect.runFork(events.emit(name as any, payload))
+    serial(first, ...args) {
+      const { name, payload } = unpack(first, args)
+      return Effect.runPromise(Effect.map(events.bail(name, payload), Option.getOrUndefined))
     },
-    serial(name, payload) {
-      return Effect.runPromise(
-        events.bail(name as any, payload).pipe(
-          Effect.map((bailed) => Option.getOrUndefined(bailed))
-        )
-      )
+    bail(first, ...args) {
+      const { name, payload } = unpack(first, args)
+      return Effect.runSync(Effect.map(events.bail(name, payload), Option.getOrUndefined))
     },
-    bail(name, payload) {
-      return Effect.runSync(
-        events.bail(name as any, payload).pipe(
-          Effect.map((bailed) => Option.getOrUndefined(bailed))
-        )
-      )
+    parallel(first, ...args) {
+      const { name, payload } = unpack(first, args)
+      return Effect.runPromise(events.parallel(name, payload))
     },
-    parallel(name, payload) {
-      return Effect.runPromise(events.parallel(name as any, payload))
-    },
-    waterfall(name, payload, inner) {
-      return Effect.runSync(
-        events.waterfall(name as any, payload, () => toEffect(inner()))
-      )
+    waterfall(first, ...args) {
+      const inner: unknown = args.pop()
+      if (typeof inner !== "function") throw new TypeError("expected a waterfall continuation")
+      const { name, payload } = unpack(first, args)
+      return runImmediate(events.waterfall(name, payload, () => toEffect(inner())))
     }
   }
 }

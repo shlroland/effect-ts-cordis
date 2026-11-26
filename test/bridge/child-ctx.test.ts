@@ -24,9 +24,9 @@ describe("childCtx (extend fiber)", () => {
       const child = yield* Instance.make({ name: "child", parent: ctx.fiber })
       const childCtx = ctx.extend({ fiber: child })
 
-      expect(childCtx.fiber).toBe(child)
+      expect(child).toBe(childCtx.fiber)
       expect(childCtx.fiber).not.toBe(ctx.fiber)
-      expect(childCtx.registry).toBe(ctx.registry)
+      expect(childCtx.serviceRegistry).toBe(ctx.serviceRegistry)
       expect(childCtx.events).toBe(ctx.events)
       expect(childCtx.engineContext).toBe(ctx.engineContext)
     })))
@@ -36,7 +36,7 @@ describe("childCtx (extend fiber)", () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
       const mount = yield* Effect.promise(() => ctx.plugin(FiberProbe))
-      const node = (yield* mount.children)[0]!
+      const node = mount
 
       const probe = (ctx as any).probe as FiberProbe
       expect(probe).toBeInstanceOf(FiberProbe)

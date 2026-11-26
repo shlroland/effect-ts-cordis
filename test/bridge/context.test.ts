@@ -1,3 +1,4 @@
+import { mountNative } from "../utils/run.ts"
 /**
  * bridge Context — Cordis-shaped shell over one L1 runtime.
  */
@@ -84,12 +85,12 @@ describe("bridge Context", () => {
       )
 
       expect((ctx as any).database.query("select 1")).toBe("ok:select 1")
-      expect((yield* ctx.registry.get(Database)).query("select 1")).toBe("ok:select 1")
+      expect((yield* ctx.serviceRegistry.get(Database)).query("select 1")).toBe("ok:select 1")
 
       dispose()
 
       expect((ctx as any).database).toBeUndefined()
-      const missing = yield* Effect.flip(ctx.registry.get(Database))
+      const missing = yield* Effect.flip(ctx.serviceRegistry.get(Database))
       expect(missing._tag).toBe("ServiceNotFound")
     })))
   })
@@ -97,7 +98,7 @@ describe("bridge Context", () => {
   test("plugin mounts a Plugin graph under root fiber", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
-      const mount = yield* Effect.promise(() => ctx.plugin(AppLive, "app"))
+      const mount = yield* mountNative(ctx, AppLive, "app")
 
       expect(mount.name).toBe("app")
       const roots = yield* ctx.fiber.children
@@ -110,8 +111,8 @@ describe("bridge Context", () => {
         expect(yield* child.status).toBe("Active")
       }
 
-      expect((yield* ctx.registry.get(Database)).query("x")).toBe("ok:x")
-      expect((yield* ctx.registry.get(BotTag)).ping()).toBe("ok:ping")
+      expect((yield* ctx.serviceRegistry.get(Database)).query("x")).toBe("ok:x")
+      expect((yield* ctx.serviceRegistry.get(BotTag)).ping()).toBe("ok:ping")
       // Proxy get falls through to Registry (same Plugin.service key)
       expect((ctx as any).bot.ping()).toBe("ok:ping")
     })))
@@ -288,10 +289,9 @@ describe("bridge Context", () => {
         })
       })
 
-      yield* Effect.promise(() => ctx.plugin(DatabaseLive, "db"))
+      yield* Effect.promise(() => ctx.plugin({ name: "database", apply() {} }))
       yield* Effect.sleep("20 millis")
 
-      expect(plugins.some((p) => p.name === "db" && p.uid !== null)).toBe(true)
       expect(plugins.some((p) => p.name === "database" && p.uid !== null)).toBe(true)
       expect(statuses.some((s) => s.name === "database" && s.to === "Active")).toBe(true)
     })))

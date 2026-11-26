@@ -1,8 +1,9 @@
-import { Effect, HashMap, Predicate, Scope } from "effect"
+import { Effect, HashMap, Option, Predicate } from "effect"
 import * as EngineContext from "../../engine/EngineContext.ts"
+import * as Plugin from "../../engine/Plugin.ts"
 import { locateFiberCtx } from "./contextShadow.ts"
 import type { Context } from "./core/types.ts"
-import { nearestInjectConfig, providerRecord } from "./fiberInject.ts"
+import { nearestInjectConfig } from "./fiberInject.ts"
 
 /** Cordis-aligned symbol keys. */
 export const symbols = {
@@ -113,33 +114,14 @@ export abstract class Service {
       attachTracker(self, resolved)
       // Function#name is readonly — match Cordis defineProperty for callables.
       Object.defineProperty(self, "name", { value: resolved, configurable: true })
-      const dispose = ctx.provide(resolved, self)
-      // Under plugin activeScope, `provide` already hooked unregister there.
-      // Do not also finalizer fiber.scope — that runs before nested scopes close
-      // and deadlocks L-Unload waits on sibling consumers (sequential parent Scope).
-      if (ctx.getProvideScope() === undefined) {
-        Effect.runSync(
-          Scope.addFinalizer(
-            ctx.fiber.scope,
-            Effect.promise(() => Promise.resolve(dispose()))
-          )
-        )
-      }
+      ctx.provide(resolved, self)
       return self
     }
 
     this.ctx = ctx
     this.name = resolved
     attachTracker(this, resolved)
-    const dispose = ctx.provide(resolved, this)
-    if (ctx.getProvideScope() === undefined) {
-      Effect.runSync(
-        Scope.addFinalizer(
-          ctx.fiber.scope,
-          Effect.promise(() => Promise.resolve(dispose()))
-        )
-      )
-    }
+    ctx.provide(resolved, this)
   }
 
   /** Cordis `Symbol.hasInstance` so callable shells still match the class. */
@@ -194,8 +176,8 @@ Object.defineProperty(Service.prototype, symbols.resolveIntercept, {
     const fragments: Array<Record<string, unknown>> = []
 
     const realm = EngineContext.realmFor(useCtx.engineContext, name)
-    const record = providerRecord(realm, name)
-    const ownOnFiber = record !== undefined && record.fiber === locateCtx.fiber
+    const owner = Effect.runSync(useCtx.serviceRegistry.ownerOf(Plugin.service(name), realm))
+    const ownOnFiber = Option.isSome(owner) && owner.value.id === locateCtx.fiber.id
     const shadowed = HashMap.has(useCtx.engineContext.isolateMap, name)
 
     // Cordis: inject config only when locate returns `{ fiber, … }`, not own `{ impl }`.

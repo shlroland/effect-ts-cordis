@@ -303,7 +303,11 @@ flowchart LR
 
 **不做**：把隔离表、Instance 状态、事件语义放进 Proxy。
 
-验收：移植 Cordis 官方 spec；对照**已知语义差异表**——表内允许 L3 兼容补丁，表外失败视为 L1 偏差。
+Registry 按 realm 持有服务值、提供者和绑定身份。Cordis 的 `ctx.registry` 按组件查找已挂载的 Instance。原生调用从 `App.launch` 返回值取得服务 Registry，或从桥接上下文读取 `ctx.serviceRegistry`。原生 `PluginGraph` 通过 `Instance.use` 挂载。 [服务绑定 ADR](adr/0003-registry-owns-service-bindings.md)
+
+`ctx.plugin`、`ctx.use` 和 `ctx.inject` 同步返回可等待的挂载句柄。内核监督循环管理首次加载、依赖变化和显式重载。Effect Scope 按注册顺序的逆序清理每轮激活的资源。Events 维护统一的监听器集合和分发顺序。 [DSH 兼容层重构计划](DSH-BRIDGE-PLAN.md)
+
+兼容验收以未修改的 DSH 插件在两套宿主中的可观察行为为准。直接挂载验证覆盖 `storage`、`storage-json` 和 `repeat-tool-reminder`。Cordis spec 提供回归覆盖，原版 Loader 和 profile 有独立的验收项。 [复跑命令和验证结果](DSH-BRIDGE-PLAN.md#验证记录) · [已知语义差异](SEMANTIC-DIVERGENCES.md)
 
 ---
 

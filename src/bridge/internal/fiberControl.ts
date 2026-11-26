@@ -2,19 +2,37 @@
  * Cordis Fiber control-plane surface on Instance (S6.H1).
  * `state` / `inertia` / `await` / `update` / `restart` — config reload grows here.
  */
-import { Effect } from "effect"
-import type * as Instance from "../../engine/Instance.ts"
+import { Effect, Option, Stream } from "effect"
+import * as Instance from "../../engine/Instance.ts"
+import * as Registry from "../../engine/Registry.ts"
 import { FiberState, fromInstanceStatus } from "../FiberState.ts"
-import { clearStickyError, getCordisUid, getFiberInertia, getStickyError, hasStickyError } from "./fiberMeta.ts"
-import { getCordisMount, reloadCordisMount } from "./fiberMount.ts"
+import type { Context } from "./core/types.ts"
+import { getFiberInjectMeta } from "./fiberInject.ts"
+import {
+  clearStickyError,
+  getCordisUid,
+  getFiberInertia,
+  getStickyError,
+  hasStickyError,
+  setFiberInertia
+} from "./fiberMeta.ts"
+import { getCordisMount, resolveCordisConfig } from "./fiberMount.ts"
+import { isThenable } from "./utils.ts"
 
-export type CordisFiberControl = {
+export type CordisFiber = Instance.Instance & {
   readonly state: FiberState
   readonly inertia: Promise<void> | undefined
-  await: () => Promise<Instance.Instance>
-  update: (config?: unknown, noSave?: boolean) => void | PromiseLike<unknown>
-  restart: () => Promise<Instance.Instance>
+  readonly ctx: Context
+  readonly config: unknown
+  readonly inject: Readonly<Record<string, unknown>>
+  readonly assertActive: () => void
+  readonly await: () => Promise<CordisFiber>
+  readonly dispose: () => Promise<void>
+  readonly update: (config?: unknown, noSave?: boolean) => unknown
+  readonly restart: () => Promise<Instance.Instance>
 }
+
+export type CordisFiberHandle = CordisFiber & PromiseLike<CordisFiber>
 
 export {
   clearStickyError,
@@ -37,11 +55,63 @@ export const readFiberState = (fiber: Instance.Instance): FiberState => {
   return fromInstanceStatus(status)
 }
 
+const awaitSettled = Effect.fn("Cordis.await")(
+  function*(fiber: Instance.Instance) {
+    for (;;) {
+      const inertia = getFiberInertia(fiber)
+      if (inertia !== undefined) {
+        yield* Effect.promise(() => inertia)
+        continue
+      }
+      yield* fiber.states.pipe(
+        Stream.filter(({ status, waitReason }) =>
+          status === "Active" || status === "Disposed" || status === "Failed"
+          || (status === "Pending" && Option.isSome(waitReason))
+        ),
+        Stream.take(1),
+        Stream.runDrain
+      )
+      if (getFiberInertia(fiber) !== undefined) continue
+      if (hasStickyError(fiber)) return yield* Effect.fail(getStickyError(fiber))
+      return fiber
+    }
+  }
+)
+
+const runReload = (fiber: Instance.Instance, prepare: () => void) => {
+  const task = Effect.runPromise(fiber.reload.request(() => {
+    clearStickyError(fiber)
+    prepare()
+  })).then(() => fiber)
+  const inertia = task.then(() => undefined, () => undefined)
+  setFiberInertia(fiber, inertia)
+  return task.finally(() => {
+    if (getFiberInertia(fiber) === inertia) setFiberInertia(fiber, undefined)
+  })
+}
+
 /**
  * Attach Cordis control getters on the Instance (and return an Object.create
  * wrapper so specs can use `Object.getPrototypeOf(fiber)` as the event target).
  */
-export const asCordisFiber = <A extends Instance.Instance>(fiber: A): A => {
+export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Registry) => {
+  const instance = fiber as CordisFiber
+  if (!("assertActive" in fiber)) {
+    Object.defineProperties(fiber, {
+      inject: { get: () => getFiberInjectMeta(fiber)?.inject ?? {} },
+      assertActive: {
+        value: () => {
+          if (Effect.runSync(fiber.status) === "Disposed") throw new Error("INACTIVE_EFFECT")
+        }
+      }
+    })
+  }
+  if (!("dispose" in fiber)) {
+    const dispose = Effect.runSync(Effect.cached(
+      Instance.dispose(fiber).pipe(Effect.provideService(Registry.Registry, registry), Effect.uninterruptible)
+    ))
+    Object.defineProperty(fiber, "dispose", { value: () => Effect.runPromise(dispose) })
+  }
   if (!Object.prototype.hasOwnProperty.call(fiber, "state")) {
     Object.defineProperty(fiber, "state", {
       configurable: true,
@@ -56,78 +126,54 @@ export const asCordisFiber = <A extends Instance.Instance>(fiber: A): A => {
       get: () => getFiberInertia(fiber)
     })
   }
-  if (typeof (fiber as any).await !== "function") {
+  const awaitFiber = () => Effect.runPromise(awaitSettled(fiber))
+  if (!("await" in fiber && typeof fiber.await === "function")) {
     Object.defineProperty(fiber, "await", {
       configurable: true,
-      value: async () => {
-        while (getFiberInertia(fiber)) {
-          await getFiberInertia(fiber)
-        }
-        // Wait through supervise reload after sticky clear (Failed → Active).
-        for (;;) {
-          const err = getStickyError(fiber)
-          if (err !== undefined) {
-            throw err
-          }
-          const status = Effect.runSync(fiber.status)
-          if (status === "Active" || status === "Disposed" || status === "Pending") {
-            return fiber
-          }
-          if (status === "Failed") {
-            const sticky = getStickyError(fiber)
-            if (sticky !== undefined) {
-              throw sticky
-            }
-            // Hold cleared, supervise still Loading — poll.
-          }
-          await new Promise((r) => setTimeout(r, 5))
-          while (getFiberInertia(fiber)) {
-            await getFiberInertia(fiber)
-          }
-        }
-      }
+      value: awaitFiber
     })
   }
-  if (typeof (fiber as any).update !== "function") {
-    Object.defineProperty(fiber, "update", {
-      configurable: true,
-      value: (config?: unknown, _noSave?: boolean) => {
-        const mount = getCordisMount(fiber)
-        if (mount !== undefined && config !== undefined) {
-          mount.config = config
-        }
-        const status = Effect.runSync(fiber.status)
-        // Failed: clear sticky hold so supervise re-enters load (same Instance).
-        // Active: bridge reload under the stored activeScope.
-        if (status === "Failed") {
-          clearStickyError(fiber)
-          const task = (fiber as any).await()
-          task.catch(() => undefined)
-          return task
-        }
-        clearStickyError(fiber)
-        const task = reloadCordisMount(fiber)
-        // Cordis: dropped update failures must not become unhandled rejections.
-        task.catch(() => undefined)
-        return task
-      }
-    })
+  const update = (config?: unknown, noSave?: boolean) => {
+    const mount = getCordisMount(fiber)
+    const status = Effect.runSync(fiber.status)
+    if (status === "Disposed") throw new Error("cannot update a disposed plugin")
+    if (mount === undefined) return Promise.resolve(fiber)
+    const candidate = config === undefined ? mount.config.value : config
+    const resolved = status === "Active" ? resolveCordisConfig(mount.schema, candidate) : candidate
+    const reload = () =>
+      runReload(fiber, () => {
+        mount.config.value = candidate
+      })
+    if (!noSave) mount.context.emit("internal/commit", fiber, candidate)
+    const result = status === "Active"
+      ? mount.context.waterfall(fiber, "internal/update", resolved, reload)
+      : reload()
+    if (isThenable(result)) {
+      const task = Promise.resolve(result)
+      task.catch(() => undefined)
+      return task
+    }
+    mount.config.value = candidate
+    return result
   }
-  if (typeof (fiber as any).restart !== "function") {
+  if (!("update" in fiber && typeof fiber.update === "function")) {
+    Object.defineProperty(fiber, "update", { configurable: true, value: update })
+  }
+  if (!("restart" in fiber && typeof fiber.restart === "function")) {
     Object.defineProperty(fiber, "restart", {
       configurable: true,
-      value: async () => {
-        const status = Effect.runSync(fiber.status)
-        if (status === "Failed") {
-          clearStickyError(fiber)
-          return (fiber as any).await()
-        }
-        return reloadCordisMount(fiber)
-      }
+      value: () => runReload(fiber, () => {})
     })
   }
 
-  // Cordis `ctx.use` returns Object.create(fiber) — own props shadow; state delegates.
-  const wrap = Object.create(fiber) as A
-  return wrap
+  const wrapped: CordisFiberHandle = Object.create(instance, {
+    // oxlint-disable-next-line unicorn/no-thenable -- Cordis exposes an awaitable mount handle.
+    then: {
+      value: <A, B = never>(
+        onFulfilled?: ((value: CordisFiber) => A | PromiseLike<A>) | null,
+        onRejected?: ((error: unknown) => B | PromiseLike<B>) | null
+      ) => instance.await().then(onFulfilled, onRejected)
+    }
+  })
+  return { instance, wrapped }
 }

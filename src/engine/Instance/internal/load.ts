@@ -38,18 +38,9 @@ export const load = Effect.fnUntraced(function*(
     : { id: owner.id, name: owner.name, status: owner.status }
   for (const tag of node.provides) {
     const realm = EngineContext.realmFor(ctx, tag.pluginKey)
-    yield* registry.provide(tag, value, realm, serviceOwner)
-  }
-})
-
-/** Drop this node's provides from the Registry (Step 2 unload). */
-export const unload = Effect.fnUntraced(function*(
-  registry: Registry,
-  node: PluginNode<any, any, any>,
-  ctx: EngineContext.EngineContext
-): Effect.fn.Return<void> {
-  for (const tag of node.provides) {
-    const realm = EngineContext.realmFor(ctx, tag.pluginKey)
-    yield* registry.unregister(tag, realm)
+    yield* Effect.uninterruptible(Effect.gen(function*() {
+      const generation = yield* registry.provide(tag, value, realm, serviceOwner)
+      yield* Scope.addFinalizer(scope, registry.withdrawAtGeneration(tag, realm, generation))
+    }))
   }
 })
