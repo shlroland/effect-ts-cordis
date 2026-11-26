@@ -13,7 +13,7 @@ import { getCordisUid } from "./lifecycleEvents.ts"
 import { isThenable } from "./utils.ts"
 
 interface Mount {
-  readonly config: { value: unknown }
+  readonly config: { value: unknown; effective?: unknown }
   readonly context: Context
 }
 
@@ -69,6 +69,8 @@ export type CordisFiber = Instance.Instance & {
   readonly parent: Context
   readonly runtime?: ComponentRuntime
   readonly config: unknown
+  rawConfig: unknown
+  readonly effectiveConfig: unknown
   readonly inject: Readonly<Record<string, unknown>>
   readonly resolveConfig: (value: unknown) => unknown
   readonly assertActive: () => void
@@ -114,13 +116,18 @@ const runReload = (fiber: Instance.Instance, prepare: () => void) =>
 export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Registry, mount?: Mount) => {
   const instance = fiber as CordisFiber
   if (mount !== undefined) {
-    Object.defineProperty(fiber, "config", {
+    const raw = {
       configurable: true,
       enumerable: true,
       get: () => mount.config.value,
       set: (value: unknown) => {
         mount.config.value = value
       }
+    }
+    Object.defineProperties(fiber, {
+      config: raw,
+      rawConfig: raw,
+      effectiveConfig: { get: () => mount.config.effective }
     })
   }
   if (!("assertActive" in fiber)) {
@@ -149,6 +156,7 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
       Effect.uninterruptible
     )
     Object.defineProperty(fiber, "dispose", {
+      configurable: true,
       value: () => {
         if (disposal === undefined) {
           const completion = Promise.withResolvers<void>()
@@ -169,6 +177,7 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
   if (!Object.prototype.hasOwnProperty.call(fiber, "inertia")) {
     let pending: typeof fiber.reload.pending
     let inertia: Promise<void> | undefined
+    let activation: Promise<void> | undefined
     Object.defineProperty(fiber, "inertia", {
       configurable: true,
       enumerable: true,
@@ -180,7 +189,15 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
             ? undefined
             : Effect.runPromise(Deferred.await(request).pipe(Effect.exit, Effect.asVoid))
         }
-        return inertia
+        if (inertia !== undefined) return inertia
+        if (getCordisUid(fiber) === null || Effect.runSync(fiber.status) !== "Loading") return undefined
+        return activation ??= Effect.runPromise(fiber.states.pipe(
+          Stream.filter(({ status }) => status !== "Loading"),
+          Stream.runHead,
+          Effect.asVoid
+        )).finally(() => {
+          activation = undefined
+        })
       }
     })
   }

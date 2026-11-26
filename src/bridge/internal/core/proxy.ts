@@ -1,5 +1,4 @@
 import { Effect, Exit, HashMap, Option } from "effect"
-import * as EngineContext from "../../../engine/EngineContext.ts"
 import * as Instance from "../../../engine/Instance.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
@@ -8,6 +7,7 @@ import { admitsInject, getFiberInjectMeta, isFiberAncestor } from "../fiberInjec
 import { symbols } from "../service.ts"
 import { getTraceable } from "../traceable.ts"
 import { withProps } from "../utils.ts"
+import { entryRealm, realmForContext } from "./realm.ts"
 import type { Context, MixinEntry } from "./types.ts"
 import { RESERVED } from "./types.ts"
 
@@ -16,6 +16,7 @@ export type ContextProxyOptions = {
   readonly registry: Registry.Registry
   readonly mixinProps: Map<string, MixinEntry>
   readonly getCtx: () => Context
+  readonly parentContext: Context | undefined
 }
 
 /** Cordis `prototype` / `then` / `_…` / numeric keys — pass through Reflect. */
@@ -50,14 +51,14 @@ const isAccessError = (e: unknown): e is Error =>
 
 /** Cordis Proxy bag — reserved methods, mixin projection, internal/get|set waterfall. */
 export const createContextProxy = (options: ContextProxyOptions): Context => {
-  const { self, registry, mixinProps, getCtx } = options
+  const { self, registry, mixinProps, getCtx, parentContext } = options
 
   const hasProvided = (prop: string, accessCtx: Context): boolean => {
     if (mixinProps.has(prop)) {
       return true
     }
     const tag = Plugin.service(prop)
-    const realm = EngineContext.realmFor(accessCtx.engineContext, prop)
+    const realm = realmForContext(accessCtx, prop)
     const exit = Effect.runSync(Effect.exit(registry.get(tag, realm)))
     return Exit.isSuccess(exit)
   }
@@ -67,10 +68,10 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
     const meta = getFiberInjectMeta(fiber)
     if (meta === undefined || meta.isRoot) return true
 
-    const realm = EngineContext.realmFor(accessCtx.engineContext, prop)
+    const realm = realmForContext(accessCtx, prop)
     const owner = Option.getOrUndefined(Effect.runSync(registry.ownerOf(Plugin.service(prop), realm)))
     const ownLineage = owner !== undefined && isFiberAncestor(fiber, owner.id)
-    if (HashMap.has(accessCtx.engineContext.isolateMap, prop)) {
+    if (entryRealm(accessCtx, prop) === undefined && HashMap.has(accessCtx.engineContext.isolateMap, prop)) {
       return ownLineage && owner.isolated === true
     }
     return ownLineage || admitsInject(fiber, prop)
@@ -82,7 +83,7 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
     }
     const fiber = locateFiberCtx(accessCtx).fiber
     const tag = Plugin.service(prop)
-    const realm = EngineContext.realmFor(accessCtx.engineContext, prop)
+    const realm = realmForContext(accessCtx, prop)
     const injected = admitsInject(fiber, prop)
     const owner = Option.getOrUndefined(Effect.runSync(registry.ownerOf(tag, realm)))
     const ownLineage = owner !== undefined && isFiberAncestor(fiber, owner.id)
@@ -145,18 +146,21 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
   return new Proxy(self, {
     get(target, prop, receiver) {
       if (isSpecialProperty(prop)) {
+        if (typeof prop === "symbol" && !Reflect.has(target, prop) && parentContext !== undefined) {
+          return Reflect.get(parentContext, prop)
+        }
         return Reflect.get(target, prop, receiver)
       }
-      if (RESERVED.has(prop) || prop in target) {
+      if (RESERVED.has(prop) || (prop in target && (prop !== "logger" || !hasProvided(prop, receiver)))) {
         const value = Reflect.get(target, prop, receiver)
-        if (typeof value !== "function") {
+        if (prop === "logger" || typeof value !== "function") {
           return value
         }
         // Derived contexts carry shadow and event filter metadata on the receiver.
         // use / plugin / inject bind to assemble target so mounts strip shadow.
         if (
           prop === "extend" || prop === "isolate" || prop === "intercept" || prop === "on" || prop === "once"
-          || prop === "use" || prop === "plugin"
+          || prop === "use" || prop === "plugin" || prop === "get" || prop === "hasProvided"
         ) {
           return (...args: Array<unknown>) => Reflect.apply(value, receiver, args)
         }
@@ -181,7 +185,7 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
       }
     },
     set(target, prop, value, receiver) {
-      if (isSpecialProperty(prop) || prop === "baseUrl") {
+      if (isSpecialProperty(prop) || prop === "baseUrl" || prop === "logger") {
         return Reflect.set(target, prop, value, receiver)
       }
       if (RESERVED.has(prop)) {

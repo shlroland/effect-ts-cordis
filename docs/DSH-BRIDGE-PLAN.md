@@ -77,4 +77,8 @@ bun ./test/compat/dsh/smoke.ts /path/to/deepseek-harness
 - `repeat-tool-reminder` 在两套宿主中都通过异步 `tools/post-execute` 添加阈值提醒，通过 `agent/pre-step` 接收用户消息并重置计数。卸载后两个监听器随 Scope 清理。脚本直接调用这两个事件入口。
 - 原版 `dsh-scope` 和 Cordis `timer` 的组合验证了按 scope 分发事件、通过 mixin 使用定时器，以及释放 scope 后注销监听器和取消待完成的定时器。
 - 原版 `session-projection`、`system-prompt` 和 `tools` 验证了依赖就绪后激活、同名工具按 scope 覆盖、兄弟 scope 之间的隔离，以及卸载后恢复全局工具。测试直接执行查找到的本地工具函数。
-- 原版 Loader 通过 `loader.root.update()` 加载由 `storage` 和 `storage-json` 组成的平铺配置。两套宿主均验证了相对路径导入、条目的 `inject` 声明、配置表达式先于 schema 校验解析、更换存储目录，以及移除条目后旧句柄关闭与服务撤销。该场景直接传入解析后的配置条目。完整 DSH profile 启动、条目级 isolate / intercept、volatile 更新和 HMR 仍待验收。 [对照脚本](../test/compat/dsh/smoke.ts)
+- 原版 Loader 通过 `loader.root.update()` 加载由 `storage` 和 `storage-json` 组成的平铺配置。两套宿主均验证了相对路径导入、条目的 `inject` 声明、配置表达式先于 schema 校验解析、更换存储目录，以及移除条目后旧句柄关闭与服务撤销。该场景直接传入解析后的配置条目。 [对照脚本](../test/compat/dsh/smoke.ts)
+
+- 原版 native tool executor 通过 `tools.execute()` 执行合法和非法参数混合的批次。单个 `tools/result` 观察者抛错后，其他观察者仍收到结果。
+- 原版 Loader 对 `agent-default-model` 应用 volatile 配置更新，已有服务实例读到新值。条目级 isolate 和 intercept 验证了同一服务绑定迁移后，旧消费者完成清理、新消费者在目标 realm 激活，且各自读取其条目配置。
+- 原版 DSH `boot()` 在 Bun 和 Node 上读取最小 `cordis.yml` 并启动存储服务。对照也验证了根 Context 释放和缺失配置文件的启动诊断。

@@ -6,6 +6,7 @@ import type * as Registry from "../../../engine/Registry.ts"
 import type { CordisFiber, CordisFiberHandle } from "../fiberControl.ts"
 import type { CordisComponent, CordisInject, CordisPluginFunction } from "../pluginEntry.ts"
 import type { CordisEffectResult } from "../utils.ts"
+import type { Logger } from "./logger.ts"
 import type { ComponentRegistry, ComponentRuntimes } from "./plugin.ts"
 
 export const contextRoot = Symbol.for("cordis.root")
@@ -69,15 +70,19 @@ export interface Context {
   readonly [contextRoot]: Context
   readonly [contextIsolate]: Record<string, symbol>
   readonly [contextIntercept]: Record<string, unknown>
-  readonly baseUrl: string | undefined
+  baseUrl: string | undefined
+  logger: Logger
   readonly fiber: CordisFiber
   readonly registry: ComponentRegistry
   readonly reflect: {
+    readonly store: Record<symbol, unknown>
     readonly provide: (name: string, value?: unknown, check?: () => boolean) => () => Promise<void>
     readonly notify: (names: ReadonlyArray<string>) => void
   }
   readonly serviceRegistry: Registry.Registry
-  readonly events: Events.Events
+  readonly events: Events.Events & {
+    readonly dispatch: (mode: string, args: EventArguments) => ReadonlyArray<(...args: Array<unknown>) => unknown>
+  }
   readonly engineContext: EngineContext.EngineContext
   /**
    * Register a service in the runtime Registry.

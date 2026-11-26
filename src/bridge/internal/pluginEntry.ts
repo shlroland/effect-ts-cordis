@@ -112,15 +112,25 @@ export const componentToGraph = (
   initialConfig?: unknown
 ) => {
   const body = componentBody(component)
-  const config = { value: initialConfig }
+  const config: { value: unknown; effective?: unknown } = { value: initialConfig }
   const requires = componentInject(component).map((name) => Plugin.service(name))
   const graph = Plugin.gen(requires, function*() {
     const scope = yield* Scope.Scope
     const fiber = yield* Instance.Current
     const ctx = parentCtx.extend({ fiber, activeScope: scope })
     Reflect.set(fiber, "ctx", ctx)
+    yield* Scope.addFinalizer(
+      scope,
+      Effect.sync(() => {
+        delete config.effective
+      })
+    )
     yield* Effect.try({
-      try: () => body(ctx, ctx.fiber.resolveConfig(config.value)),
+      try: () => {
+        const effective = ctx.fiber.resolveConfig(config.value)
+        config.effective = effective
+        return body(ctx, effective)
+      },
       catch: pluginEntryFailed
     }).pipe(
       Effect.flatMap((result) =>

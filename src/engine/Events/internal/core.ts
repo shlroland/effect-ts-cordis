@@ -39,6 +39,7 @@ type Handler = (
 interface Entry {
   readonly id: symbol
   readonly run: Handler
+  readonly accepts: (payload: unknown) => boolean
 }
 
 export interface ListenerOptions {
@@ -70,6 +71,10 @@ export interface Events<M extends EventsMap = EventMap> {
     ) => Effect.Effect<unknown, EventError<M, K>>,
     options?: ListenerOptions
   ) => Effect.Effect<void, never, Scope.Scope>
+  readonly callbacks: <K extends keyof M & (string | symbol)>(
+    name: K,
+    payload: EventPayload<M, K>
+  ) => Effect.Effect<ReadonlyArray<(payload: EventPayload<M, K>) => Effect.Effect<unknown, unknown>>>
   readonly emit: <K extends keyof M & (string | symbol)>(
     name: K,
     payload: EventPayload<M, K>
@@ -128,6 +133,12 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
   Effect.gen(function*() {
     const listeners = yield* Ref.make<ListenerMap>(HashMap.empty())
 
+    const matching = (name: string | symbol, payload: unknown) =>
+      Effect.map(Ref.get(listeners), (map) =>
+        Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => []).filter((entry) =>
+          entry.accepts(payload)
+        ))
+
     const on = <K extends keyof M & (string | symbol)>(
       name: K,
       handler: (
@@ -145,23 +156,25 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
         )
         const remove = Ref.update(listeners, (map) => {
           const prev = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
-          const next = prev.filter((entry) => entry.id !== id)
+          const next = prev.filter((entry) =>
+            entry.id !== id
+          )
           return next.length === 0 ? HashMap.remove(map, name) : HashMap.set(map, name, next)
         })
         const handlerEffect = handler as Handler
         let called = false
-        const run: Handler = options?.once || options?.filter
+        const accepts = (payload: unknown) => !called && options?.filter?.(payload) !== false
+        const run: Handler = options?.once
           ? (payload, next) =>
             Effect.suspend(() => {
-              if (called || options.filter?.(payload) === false) return next?.() ?? Effect.void
-              if (!options.once) return handlerEffect(payload, next)
+              if (called) return next?.() ?? Effect.void
               called = true
               return remove.pipe(Effect.andThen(Effect.suspend(() => handlerEffect(payload, next))))
             })
           : handlerEffect
         yield* Ref.update(listeners, (map) => {
           const prev = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
-          const entry = { id, run }
+          const entry = { id, run, accepts }
           return HashMap.set(map, name, options?.prepend ? [entry, ...prev] : [...prev, entry])
         })
         yield* Scope.addFinalizer(scope, remove)
@@ -172,8 +185,7 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
       payload: EventPayload<M, K>
     ): Effect.Effect<void> =>
       Effect.gen(function*() {
-        const map = yield* Ref.get(listeners)
-        const entries = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
+        const entries = yield* matching(name, payload)
         for (const entry of entries) {
           yield* Effect.forkDetach(Effect.ignore(Effect.suspend(() => entry.run(payload))), { startImmediately: true })
         }
@@ -187,8 +199,7 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
       payload: EventPayload<M, K>
     ): Effect.Effect<void, AE> =>
       Effect.gen(function*() {
-        const map = yield* Ref.get(listeners)
-        const entries = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
+        const entries = yield* matching(name, payload)
         yield* Effect.forEach(
           entries,
           (entry) => entry.run(payload),
@@ -204,8 +215,7 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
       payload: EventPayload<M, K>
     ): Effect.Effect<void, AE> =>
       Effect.gen(function*() {
-        const map = yield* Ref.get(listeners)
-        const entries = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
+        const entries = yield* matching(name, payload)
         yield* Effect.forEach(
           entries,
           (entry) => entry.run(payload),
@@ -221,8 +231,7 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
       payload: EventPayload<M, K>
     ): Effect.Effect<Option.Option<unknown>, AE> =>
       Effect.gen(function*() {
-        const map = yield* Ref.get(listeners)
-        const entries = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
+        const entries = yield* matching(name, payload)
         for (const entry of entries) {
           const value = yield* entry.run(payload)
           if (isBailed(value)) {
@@ -242,8 +251,7 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
       inner: () => Effect.Effect<A, AE>
     ): Effect.Effect<A, AE> =>
       Effect.gen(function*() {
-        const map = yield* Ref.get(listeners)
-        const entries = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
+        const entries = yield* matching(name, payload)
         let index = 0
 
         const dispatch = (): Effect.Effect<A, AE> =>
@@ -264,7 +272,15 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
         return yield* dispatch()
       })
 
-    return { on, emit, parallel, serial, bail, waterfall } as unknown as Events<M>
+    return {
+      on,
+      callbacks: (name, payload) => Effect.map(matching(name, payload), (entries) => entries.map(({ run }) => run)),
+      emit,
+      parallel,
+      serial,
+      bail,
+      waterfall
+    } as Events<M>
   })
 
 /** Create a hub. Default table is ambient {@link EventMap}. */

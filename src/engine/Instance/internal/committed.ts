@@ -54,15 +54,17 @@ export const snapshot = (
 
 export const isStale = (
   registry: Registry,
-  committed: CommittedView
+  committed: CommittedView,
+  ctx?: EngineContext.EngineContext
 ): Effect.Effect<boolean> =>
   Effect.gen(function*() {
     for (const entry of committed) {
-      const binding = yield* registry.lookupBinding(entry.tag, entry.realm)
+      const realm = ctx === undefined ? entry.realm : EngineContext.realmFor(ctx, entry.tag.pluginKey)
+      const binding = yield* registry.lookupBinding(entry.tag, realm)
       if (Option.isNone(binding)) {
         return true
       }
-      const tearingDown = yield* registry.isTearingDown(entry.tag, entry.realm)
+      const tearingDown = yield* registry.isTearingDown(entry.tag, realm)
       if (tearingDown) {
         return true
       }

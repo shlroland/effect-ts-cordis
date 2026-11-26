@@ -45,8 +45,12 @@ export interface Binding<S> {
 
 interface Slot extends Binding<unknown> {
   value: unknown
+  realm: Realm.RealmLabel
   retiring: boolean
-  readonly dependents: Map<InstanceId.InstanceId, Deferred.Deferred<void>>
+  readonly dependents: Map<
+    InstanceId.InstanceId,
+    { readonly unloaded: Deferred.Deferred<void>; readonly realm: Realm.RealmLabel }
+  >
 }
 
 export class ServiceOwnerMismatch extends Schema.TaggedError<ServiceOwnerMismatch>()("ServiceOwnerMismatch", {
@@ -124,6 +128,13 @@ export interface Registry {
     tag: Context.Key<I, S>,
     realm?: Realm.RealmLabel
   ) => Effect.Effect<Option.Option<Binding<S>>>
+  readonly bindingInRealm: (realm: Realm.RealmLabel) => Effect.Effect<Option.Option<Binding<unknown> & { key: string }>>
+  readonly moveBinding: (
+    key: string,
+    from: Realm.RealmLabel,
+    to: Realm.RealmLabel,
+    generation: number
+  ) => Effect.Effect<void>
   readonly set: <I, S>(
     tag: Context.Key<I, S>,
     realm: Realm.RealmLabel,
@@ -166,7 +177,7 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
       PubSub.publishUnsafe(revisions, revision)
     })
   const realms = new Map<Realm.RealmLabel, Map<string, Slot>>()
-  const retired = new Map<number, { readonly realm: Realm.RealmLabel; readonly key: string; readonly slot: Slot }>()
+  const slotsByGeneration = new Map<number, { readonly key: string; readonly slot: Slot }>()
   let generation = 0
 
   const current = (realm: Realm.RealmLabel, key: string) => realms.get(realm)?.get(key)
@@ -192,16 +203,16 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
               })
             )
           }
-          if (previous.dependents.size > 0) {
-            retired.set(previous.generation, { realm, key: tag.key, slot: previous })
-          }
+          if (previous.dependents.size === 0) slotsByGeneration.delete(previous.generation)
         }
         if (slots === undefined) {
           slots = new Map()
           realms.set(realm, slots)
         }
         const id = ++generation
-        slots.set(tag.key, { value, generation: id, owner, retiring: false, dependents: new Map() })
+        const slot = { value, generation: id, owner, realm, retiring: false, dependents: new Map() }
+        slots.set(tag.key, slot)
+        slotsByGeneration.set(id, { key: tag.key, slot })
         return Effect.succeed(id)
       })
       yield* notify()
@@ -248,30 +259,27 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
     })
 
   function awaitDependents(slots: ReadonlyArray<Slot>) {
-    const waiting = slots.flatMap((slot) => [...slot.dependents.values()])
+    const waiting = slots.flatMap((slot) => [...slot.dependents.values()].map(({ unloaded }) => unloaded))
     return Effect.forEach(waiting, Deferred.await, { concurrency: "unbounded", discard: true })
   }
 
   function withdraw(realm: Realm.RealmLabel, key: string, id?: number): Effect.Effect<void> {
     return Effect.gen(function*() {
       const slot = yield* Effect.sync(() => {
-        const live = current(realm, key)
-        if (live !== undefined && (id === undefined || live.generation === id)) {
-          live.retiring = true
-          return live
-        }
-        const old = id === undefined ? undefined : retired.get(id)
-        return old?.realm === realm && old.key === key ? old.slot : undefined
+        const entry = id === undefined ? undefined : slotsByGeneration.get(id)
+        const slot = id === undefined ? current(realm, key) : entry?.key === key ? entry.slot : undefined
+        if (slot !== undefined) slot.retiring = true
+        return slot
       })
       if (slot === undefined) return
       yield* notify()
       yield* awaitDependents([slot])
       yield* Effect.sync(() => {
-        retired.delete(slot.generation)
-        const slots = realms.get(realm)
+        slotsByGeneration.delete(slot.generation)
+        const slots = realms.get(slot.realm)
         if (slots?.get(key) === slot) {
           slots.delete(key)
-          if (slots.size === 0) realms.delete(realm)
+          if (slots.size === 0) realms.delete(slot.realm)
         }
       })
       yield* notify()
@@ -281,6 +289,30 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
   return {
     provide,
     lookupBinding,
+    bindingInRealm: (realm) =>
+      Effect.sync(() => {
+        const entries = realms.get(realm)
+        if (entries?.size !== 1) return Option.none()
+        for (const [key, slot] of entries) {
+          return Option.some({ key, value: slot.value, generation: slot.generation, owner: slot.owner })
+        }
+        return Option.none()
+      }),
+    moveBinding: (key, from, to, generation) =>
+      Effect.sync(() => {
+        const slot = current(from, key)
+        if (from === to || slot?.generation !== generation || slot.retiring || current(to, key) !== undefined) return
+        const source = realms.get(from)
+        source?.delete(key)
+        if (source?.size === 0) realms.delete(from)
+        let target = realms.get(to)
+        if (target === undefined) {
+          target = new Map()
+          realms.set(to, target)
+        }
+        slot.realm = to
+        target.set(key, slot)
+      }),
     get,
     set,
     withdrawAtGeneration: (tag, label, id) => withdraw(Realm.resolveRealm(label), tag.key, id),
@@ -290,16 +322,18 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
     registerDependent: (tag, dependent, label) =>
       Effect.sync(() => {
         const slot = current(Realm.resolveRealm(label), tag.key)
-        if (slot !== undefined && !slot.retiring) slot.dependents.set(dependent.id, dependent.unloaded)
+        if (slot !== undefined && !slot.retiring) {
+          slot.dependents.set(dependent.id, { unloaded: dependent.unloaded, realm: slot.realm })
+        }
       }),
     unregisterDependent: (tag, id, label) =>
       Effect.sync(() => {
-        const realm = Realm.resolveRealm(label)
-        current(realm, tag.key)?.dependents.delete(id)
-        for (const [generation, entry] of retired) {
-          if (entry.realm === realm && entry.key === tag.key) {
-            entry.slot.dependents.delete(id)
-            if (entry.slot.dependents.size === 0) retired.delete(generation)
+        for (const [generation, entry] of slotsByGeneration) {
+          const { slot } = entry
+          if (entry.key !== tag.key || slot.dependents.get(id)?.realm !== Realm.resolveRealm(label)) continue
+          slot.dependents.delete(id)
+          if (slot.dependents.size === 0 && current(slot.realm, entry.key) !== slot && !slot.retiring) {
+            slotsByGeneration.delete(generation)
           }
         }
       }),
@@ -309,8 +343,8 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
       Effect.sync(() => {
         const slot = current(realm, tag.key)
         if (slot?.dependents.has(id)) return binding<S>(slot)
-        for (const entry of retired.values()) {
-          if (entry.realm === realm && entry.key === tag.key && entry.slot.dependents.has(id)) {
+        for (const entry of slotsByGeneration.values()) {
+          if (entry.key === tag.key && entry.slot.dependents.get(id)?.realm === realm) {
             return binding<S>(entry.slot)
           }
         }
@@ -321,16 +355,11 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
       Effect.gen(function*() {
         const slots = yield* Effect.sync(() => {
           const slots: Array<Slot> = []
-          for (const byKey of realms.values()) {
-            for (const slot of byKey.values()) {
-              if (slot.owner?.id === ownerId) {
-                slot.retiring = true
-                slots.push(slot)
-              }
+          for (const { slot } of slotsByGeneration.values()) {
+            if (slot.owner?.id === ownerId) {
+              slot.retiring = true
+              slots.push(slot)
             }
-          }
-          for (const { slot } of retired.values()) {
-            if (slot.owner?.id === ownerId) slots.push(slot)
           }
           return slots
         })

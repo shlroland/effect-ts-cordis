@@ -1,5 +1,4 @@
 import { Effect, Scope } from "effect"
-import type * as EngineContext from "../../../engine/EngineContext.ts"
 import type * as Events from "../../../engine/Events.ts"
 import type * as Instance from "../../../engine/Instance.ts"
 import { setHoldRetry } from "../../../engine/Instance/internal/lifecycle.ts"
@@ -11,6 +10,7 @@ import { asCordisFiber, type CordisFiber } from "../fiberControl.ts"
 import { setFiberInject } from "../fiberInject.ts"
 import { attachCordisLifecycle } from "../lifecycleEvents.ts"
 import { componentToGraph, type CordisComponent, isCordisComponent, resolvePluginMountName } from "../pluginEntry.ts"
+import { loaderContext } from "./realm.ts"
 import type { Context } from "./types.ts"
 
 export interface ComponentRuntime {
@@ -40,13 +40,12 @@ interface Options {
   readonly fiber: Instance.Instance
   readonly registry: Registry.Registry
   readonly events: Events.Events
-  readonly engineContext: EngineContext.EngineContext
   readonly getCtx: () => Context
   readonly runtimes: ComponentRuntimes
 }
 
 export const createComponentRegistry = (
-  { fiber, registry, events, engineContext, getCtx, runtimes }: Options
+  { fiber, registry, events, getCtx, runtimes }: Options
 ): ComponentRegistry => {
   function plugin(
     this: Context | ComponentRegistry | void,
@@ -68,7 +67,7 @@ export const createComponentRegistry = (
       mountNode({ ...node, requirements }, {
         name: displayName ?? "anonymous#0",
         parent: fiber,
-        context: engineContext,
+        context: loaderContext(parent.engineContext, () => parent),
         events
       }, (instance) =>
         Effect.gen(function*() {

@@ -18,7 +18,7 @@ interface Mount {
   dispose(): Promise<void>
 }
 
-interface Host extends Pick<BridgeContext.Context, "get" | "parallel" | "waterfall"> {
+interface Host extends Pick<BridgeContext.Context, "get" | "on" | "parallel" | "waterfall"> {
   plugin(component: CordisComponent, config?: unknown): Mount
 }
 
@@ -95,6 +95,22 @@ async function verifyLoaderProfile(host: Host, dir: string) {
     await mount.await()
     const loader = host.get("loader") as InstanceType<typeof Loader>
     assert(loader, "the original DSH Loader must register its service")
+    const { default: DefaultModel } = await import(join(source, "packages/core/agent-default-model/src/index.ts"))
+    loader.builtins.model = DefaultModel
+    const model = (name: string) => ({
+      id: "model",
+      name: "cordis:model",
+      config: { provider: "fixture", model: name }
+    })
+    await loader.root.create(model("first"))
+    const modelMount = loader.store.model.fiber
+    await modelMount.await()
+    const selection = host.get("agentDefaultModel") as InstanceType<typeof DefaultModel>
+    assert.equal(selection.currentSelection().model, "first")
+    await loader.store.model.update(model("second"))
+    assert.equal(selection.currentSelection().model, "second")
+    assert.equal(loader.store.model.fiber, modelMount)
+
     const initialDir = join(dir, "loader-first")
     await loader.root.update(profile(initialDir))
     const storageEntry = loader.store.storage?.fiber
@@ -133,6 +149,67 @@ async function verifyLoaderProfile(host: Host, dir: string) {
   }
   assert.equal(host.get("storage"), undefined)
   assert.equal(host.get("loader"), undefined)
+}
+
+async function verifyLoaderRealms(host: Host) {
+  const { Loader } = await import(join(source, "vendor/loader/src/index.ts"))
+  const { Service } = await import("@deepseek-ai/cordis" as string)
+  const mount = host.plugin(Loader)
+  try {
+    await mount.await()
+    const loader = host.get("loader") as InstanceType<typeof Loader>
+    const unloaded: Array<string> = []
+    const modes = new Map<string, unknown>()
+    const joined = Promise.withResolvers<void>()
+    loader.builtins.provider = class extends Service {
+      constructor(ctx: BridgeContext.Context) {
+        super(ctx, "probe")
+      }
+      mode() {
+        return this[Service.resolveIntercept]().mode
+      }
+    }
+    loader.builtins.consumer = {
+      inject: ["probe"],
+      apply(ctx: BridgeContext.Context, name: string) {
+        const probe = Reflect.get(ctx, "probe")
+        modes.set(name, probe.mode())
+        ctx.effect(() => () => {
+          assert.equal(Reflect.get(ctx, "probe").mode(), name)
+          unloaded.push(name)
+        })
+        if (name === "second") joined.resolve()
+      }
+    }
+    const realm = (name: string) => ({ probe: name })
+    await loader.root.create({ id: "provider", name: "cordis:provider", isolate: realm("first") })
+    const provider = loader.store.provider
+    await provider.fiber.await()
+    for (const name of ["first", "second"]) {
+      await loader.root.create({
+        id: name,
+        name: "cordis:consumer",
+        config: name,
+        isolate: realm(name),
+        intercept: { probe: { mode: name } }
+      })
+      await loader.store[name].fiber.await()
+    }
+    assert.deepEqual([...modes], [["first", "first"]])
+    assert.equal(host.get("probe"), undefined)
+
+    await provider.update({ isolate: realm("second") })
+    await joined.promise
+    await loader.store.first.fiber.await()
+    await loader.store.second.fiber.await()
+    assert.deepEqual([...modes], [["first", "first"], ["second", "second"]])
+    assert.deepEqual(unloaded, ["first"])
+    await provider.fiber.dispose()
+    assert.deepEqual(unloaded, ["first", "second"])
+    assert.equal(loader.store.second.fiber.ctx.get("probe"), undefined)
+  } finally {
+    await mount.dispose()
+  }
 }
 
 async function verifyReminder(host: Host) {
@@ -224,12 +301,16 @@ async function verifyScopedTimer(host: Host) {
 interface ToolDefinition {
   readonly name: string
   readonly description: string
-  readonly parameters: { readonly type: "object"; readonly properties: object }
+  readonly parameters: {
+    readonly type: "object"
+    readonly properties: object
+    readonly required?: ReadonlyArray<string>
+  }
   readonly output: {
     readonly schema: { readonly type: "string" }
     readonly render: (args: unknown, value: string) => ReadonlyArray<{ type: "text"; text: string }>
   }
-  readonly execute: () => Promise<string>
+  readonly execute: (args?: unknown) => Promise<string>
 }
 
 interface ToolRegistry {
@@ -256,6 +337,48 @@ async function verifyScopedTools(host: Host) {
     await toolsMount.await()
     const tools = host.get("tools") as ToolRegistry
     assert(tools, "Tools must become available after its injected services finish loading")
+
+    const executor = host.plugin(await import(join(source, "packages/core/tool-executor-native/src/index.ts")))
+    mounts.unshift(executor)
+    await executor.await()
+    const observed: Array<string> = []
+    const stop = host.on("tools/result", (execution) => {
+      observed.push(execution.callId)
+    })
+    const stopFailing = host.on("tools/result", () => {
+      throw new Error("probe observer failure")
+    }, { prepend: true })
+    const unregisterEcho = tools.register({
+      name: "echo",
+      description: "Echo a fixed string",
+      parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+      output: { schema: { type: "string" }, render: (_args, text) => [{ type: "text", text }] },
+      execute: async (args) => {
+        assert(args && typeof args === "object" && "text" in args && typeof args.text === "string")
+        return args.text
+      }
+    })
+    try {
+      const batch = await (tools as InstanceType<typeof Tools>).execute({
+        signal: new AbortController().signal,
+        calls: [
+          { type: "tool-call", id: "ok", name: "echo", arguments: "{\"text\":\"hello\"}" },
+          { type: "tool-call", id: "invalid", name: "echo", arguments: "{invalid" }
+        ]
+      })
+      assert.deepEqual(
+        batch.results.map((
+          item: { callId: string; result: { isError: boolean } }
+        ) => [item.callId, item.result.isError]),
+        [["ok", false], ["invalid", true]]
+      )
+      assert.equal(batch.results[0].result.value, "hello")
+      assert.deepEqual([...observed].sort(), ["invalid", "ok"])
+    } finally {
+      unregisterEcho()
+      await stopFailing()
+      await stop()
+    }
 
     const key = {}
     const scoped = Promise.withResolvers<ReturnType<typeof createScope>>()
@@ -311,6 +434,7 @@ async function verify(target: "upstream" | "effect") {
     await verifyScopedTimer(host)
     await verifyScopedTools(host)
     await verifyLoaderProfile(host, dir)
+    await verifyLoaderRealms(host)
   } finally {
     try {
       await Effect.runPromise(Scope.close(scope, Exit.void))
@@ -347,6 +471,8 @@ if (target === "upstream" || target === "effect") {
         "@deepseek-ai/dsh-error": [join(source, "packages/util/error/src/index.ts")],
         "@deepseek-ai/dsh-timeout": [join(source, "packages/util/timeout/src/index.ts")],
         "@deepseek-ai/dsh-util-crypto": [join(source, "packages/util/crypto/src/index.ts")],
+        "@deepseek-ai/dsh-tools": [join(source, "packages/core/tools/src/index.ts")],
+        "@deepseek-ai/dsh-tools/pipeline": [join(source, "packages/core/tools/src/pipeline.ts")],
         "@deepseek-ai/dsh-util-values": [join(source, "packages/util/values/src/index.ts")]
       }
       await writeFile(config, JSON.stringify({ compilerOptions: { paths } }))

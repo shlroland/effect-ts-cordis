@@ -2,7 +2,8 @@ import { Effect, HashMap, Option, Predicate } from "effect"
 import * as EngineContext from "../../engine/EngineContext.ts"
 import * as Plugin from "../../engine/Plugin.ts"
 import { locateFiberCtx } from "./contextShadow.ts"
-import type { Context } from "./core/types.ts"
+import { entryRealm, realmForContext } from "./core/realm.ts"
+import { type Context, contextIntercept } from "./core/types.ts"
 import { nearestInjectConfig } from "./fiberInject.ts"
 
 /** Cordis-aligned symbol keys. */
@@ -167,10 +168,10 @@ Object.defineProperty(Service.prototype, symbols.resolveIntercept, {
     const locateCtx = caller ?? locateFiberCtx(useCtx)
     const fragments: Array<Record<string, unknown>> = []
 
-    const realm = EngineContext.realmFor(useCtx.engineContext, name)
+    const realm = realmForContext(useCtx, name)
     const owner = Effect.runSync(useCtx.serviceRegistry.ownerOf(Plugin.service(name), realm))
     const ownOnFiber = Option.isSome(owner) && owner.value.id === locateCtx.fiber.id
-    const shadowed = HashMap.has(useCtx.engineContext.isolateMap, name)
+    const shadowed = entryRealm(useCtx, name) !== undefined || HashMap.has(useCtx.engineContext.isolateMap, name)
 
     // Cordis: inject config only when locate returns `{ fiber, … }`, not own `{ impl }`.
     if (!ownOnFiber && !shadowed) {
@@ -183,6 +184,16 @@ Object.defineProperty(Service.prototype, symbols.resolveIntercept, {
     for (const frag of EngineContext.interceptFragments(useCtx.engineContext, name)) {
       fragments.push({ ...frag })
     }
+    const entryFragments: Array<Record<string, unknown>> = []
+    let layers: Record<string, unknown> | null = useCtx[contextIntercept]
+    while (layers !== null) {
+      if (Object.hasOwn(layers, name)) {
+        const fragment = layers[name]
+        if (Predicate.isObject(fragment)) entryFragments.unshift(fragment)
+      }
+      layers = Object.getPrototypeOf(layers)
+    }
+    fragments.push(...entryFragments)
 
     const merge = (this as any)[symbols.mergeIntercept]
       ?? (Service.prototype as any)[symbols.mergeIntercept]

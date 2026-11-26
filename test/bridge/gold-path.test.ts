@@ -77,7 +77,7 @@ describe("S6.R4 gold path (Cordis ↔ native)", () => {
       const launched = yield* App.launch(Plugin.mergeAll(), { name: "app" })
       const ctx = yield* Context.from(launched)
       expect(ctx.serviceRegistry).toBe(launched.registry)
-      expect(ctx.events).toBe(launched.events)
+      expect<unknown>(ctx.events).toBe(launched.events)
       expect(launched.root).toBe(ctx.fiber)
 
       // Cordis side fills Registry first (same keys as Plugin.service).

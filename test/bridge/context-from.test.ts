@@ -24,7 +24,7 @@ describe("Context.from (S6.R0)", () => {
       const ctx = yield* Context.from(launched)
 
       expect(ctx.serviceRegistry).toBe(launched.registry)
-      expect(ctx.events).toBe(launched.events)
+      expect<unknown>(ctx.events).toBe(launched.events)
       expect(ctx.engineContext).toBe(launched.engineContext)
       expect(launched.root).toBe(ctx.fiber)
       expect(yield* ctx.fiber.status).toBe("Active")

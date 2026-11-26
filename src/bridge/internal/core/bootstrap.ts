@@ -48,3 +48,12 @@ export const make = Effect.gen(function*() {
   const launched = yield* appLaunch(Plugin.mergeAll(), { name: "root" })
   return yield* from(launched)
 })
+
+/** Cordis `Context.is` — duck-type assembled Context (no class hierarchy). */
+export const is = (value: unknown): value is Context =>
+  typeof value === "object"
+  && value !== null
+  && "fiber" in value
+  && "registry" in value
+  && "provide" in value
+  && "effect" in value

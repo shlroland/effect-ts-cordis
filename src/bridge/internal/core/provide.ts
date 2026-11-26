@@ -3,9 +3,10 @@ import * as EngineContext from "../../../engine/EngineContext.ts"
 import type * as Instance from "../../../engine/Instance.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
-import type { Context } from "./types.ts"
+import { type Context, contextIsolate, contextRoot } from "./types.ts"
 
 export type ProvideApiOptions = {
+  readonly getContext: () => Context
   readonly registry: Registry.Registry
   readonly engineContext: EngineContext.EngineContext
   readonly fiber: Instance.Instance
@@ -38,6 +39,8 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
       if (scope.state._tag === "Closed") throw new Error("cannot create effect on inactive context")
       const tag = Plugin.service(name)
       const realm = EngineContext.realmFor(engineContext, name)
+      const defaults = options.getContext()[contextRoot][contextIsolate]
+      defaults[name] ??= Symbol(name)
       const generation = Effect.runSync(
         registry.provide(tag, value, realm, {
           id: fiber.id,

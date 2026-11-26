@@ -16,7 +16,7 @@ const unpack = (first: EventArguments[0], rest: Array<unknown>) => {
 export const createEventsBridge = (
   sharedEvents: Events.Events,
   effect: ReturnType<typeof createEffectApi>
-): Pick<Context, "on" | "once" | "emit" | "serial" | "bail" | "parallel" | "waterfall"> => {
+): Pick<Context, "on" | "once" | "emit" | "serial" | "bail" | "parallel" | "waterfall" | "events"> => {
   const events = Events.typed<Events.OpenEventsMap>(sharedEvents)
   const register = (
     context: Context,
@@ -51,7 +51,15 @@ export const createEventsBridge = (
     })
   }
 
+  const dispatch: Context["events"]["dispatch"] = (_mode, [first, ...rest]) => {
+    const { name, payload } = unpack(first, rest)
+    const receiver = isCordisArgs(payload) ? payload.receiver : null
+    return Effect.runSync(events.callbacks(name, payload)).map((callback) => (...args: Array<unknown>) =>
+      runImmediate(callback(cordisArgs(args, receiver)))
+    )
+  }
   return {
+    events: Object.assign(sharedEvents, { dispatch }),
     on(this: Context, name, listener, options) {
       return register(this, name, listener, options)
     },

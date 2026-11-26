@@ -8,10 +8,12 @@ import { symbols } from "../service.ts"
 import { getTraceable } from "../traceable.ts"
 import { createEffectApi } from "./effect.ts"
 import { createEventsBridge } from "./eventsBridge.ts"
+import { bindLogger, type Logger } from "./logger.ts"
 import { createMixinApi } from "./mixin.ts"
 import { createComponentRegistry } from "./plugin.ts"
 import { createProvideApi } from "./provide.ts"
 import { createContextProxy } from "./proxy.ts"
+import { createRealmStore, loaderContext, realmForContext } from "./realm.ts"
 import {
   type AssembleOptions,
   type Context,
@@ -55,9 +57,11 @@ export const assemble = (options: AssembleOptions): Context => {
     })
   }
 
+  const resolvedContext = loaderContext(engineContext, () => ctx)
   const provideApi = createProvideApi({
     registry,
-    engineContext,
+    engineContext: resolvedContext,
+    getContext: () => ctx,
     fiber,
     activeScope
   })
@@ -76,29 +80,29 @@ export const assemble = (options: AssembleOptions): Context => {
     fiber,
     registry,
     events,
-    engineContext,
     getCtx: () => ctx,
     runtimes
   })
 
-  const get = (name: string): unknown => {
+  function get(this: Context, name: string): unknown {
     const tag = Plugin.service(name)
-    const realm = EngineContext.realmFor(engineContext, name)
+    const realm = realmForContext(this, name)
     const owner = Effect.runSync(registry.ownerOf(tag, realm))
     const strict = Option.isNone(owner) || owner.value.id !== fiber.id
     const exit = Effect.runSync(Effect.exit(registry.get(tag, realm, { strict })))
-    return Exit.isSuccess(exit) ? getTraceable(ctx, exit.value) : undefined
+    return Exit.isSuccess(exit) ? getTraceable(this, exit.value) : undefined
   }
 
-  const hasProvided = (name: string): boolean => {
+  function hasProvided(this: Context, name: string): boolean {
     if (mixinProps.has(name)) {
       return true
     }
     const tag = Plugin.service(name)
-    const realm = EngineContext.realmFor(engineContext, name)
+    const realm = realmForContext(this, name)
     return Exit.isSuccess(Effect.runSync(Effect.exit(registry.get(tag, realm))))
   }
 
+  let logger: Logger | undefined
   const self = {
     get [contextRoot]() {
       return parentContext?.[contextRoot] ?? ctx
@@ -106,6 +110,12 @@ export const assemble = (options: AssembleOptions): Context => {
     [contextIsolate]: parentContext?.[contextIsolate] ?? Object.create(null),
     [contextIntercept]: parentContext?.[contextIntercept] ?? Object.create(null),
     baseUrl: parentContext?.baseUrl,
+    get logger() {
+      return logger ??= bindLogger(ctx, parentContext?.logger)
+    },
+    set logger(source: Logger) {
+      logger = bindLogger(ctx, source)
+    },
     fiber: asCordisFiber(fiber, registry).instance,
     get registry() {
       const context = unwrapShadow(this)
@@ -116,12 +126,12 @@ export const assemble = (options: AssembleOptions): Context => {
     },
     reflect: {
       provide: provideApi.provide,
+      store: createRealmStore(registry, () => ctx[contextRoot], components),
       notify: (names: ReadonlyArray<string>) => {
         if (names.length > 0) Effect.runSync(registry.notify())
       }
     },
     serviceRegistry: registry,
-    events,
     engineContext,
     provide: provideApi.provide,
     set: provideApi.set,
@@ -189,6 +199,7 @@ export const assemble = (options: AssembleOptions): Context => {
     self,
     registry,
     mixinProps,
+    parentContext,
     getCtx: () => ctx
   })
   if (parentContext === undefined) {

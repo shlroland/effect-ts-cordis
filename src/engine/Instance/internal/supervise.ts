@@ -23,14 +23,15 @@ interface Ticket {
  */
 const waitUntilStale = (
   registry: RegistryService,
-  committed: CommittedView
+  committed: CommittedView,
+  ctx: EngineContext.EngineContext
 ) =>
   Effect.gen(function*() {
-    if (yield* isStale(registry, committed)) {
+    if (yield* isStale(registry, committed, ctx)) {
       return
     }
     yield* registry.changes.pipe(
-      Stream.mapEffect(() => isStale(registry, committed)),
+      Stream.mapEffect(() => isStale(registry, committed, ctx)),
       Stream.filter((stale) => stale),
       Stream.take(1),
       Stream.runDrain
@@ -172,7 +173,7 @@ export const supervise = (
       yield* registry.notify()
       yield* child.reload.complete(Exit.void)
 
-      yield* Effect.raceFirst(waitUntilStale(registry, committed), child.reload.wait)
+      yield* Effect.raceFirst(waitUntilStale(registry, committed, ctx), child.reload.wait)
 
       yield* child.transition("Unloading")
       // Cordis `_unload`: wait owned-slot dependents before own effect disposers.
