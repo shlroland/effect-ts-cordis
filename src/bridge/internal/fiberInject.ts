@@ -16,6 +16,14 @@ export type FiberInjectMeta = {
 
 const metaByFiber = new WeakMap<Instance.Instance, FiberInjectMeta>()
 
+const injectClass =
+  (name: string, config?: unknown) =>
+  (component: Function & { readonly inject?: CordisInject }, _context: ClassDecoratorContext): void => {
+    const inject = resolveInject(component.inject)
+    inject[name] = config ?? null
+    Object.defineProperty(component, "inject", { configurable: true, writable: true, value: inject })
+  }
+
 export const resolveInject = (
   inject: CordisInject | null | undefined,
   result: Record<string, unknown> = Object.create(null)
@@ -33,6 +41,8 @@ export const resolveInject = (
   }
   return result
 }
+
+export const Inject = Object.assign(injectClass, { resolve: resolveInject })
 
 export const markRootFiber = (fiber: Instance.Instance): void => {
   metaByFiber.set(fiber, { isRoot: true, inject: Object.create(null) })

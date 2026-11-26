@@ -22,6 +22,7 @@ export interface ComponentRuntime {
 
 export interface ComponentRegistry {
   readonly plugin: Context["plugin"]
+  readonly resolve: (plugin: CordisComponent) => Function
   readonly get: (plugin: CordisComponent) => ComponentRuntime | undefined
   readonly has: (plugin: CordisComponent) => boolean
   readonly delete: (plugin: CordisComponent) => ComponentRuntime | undefined
@@ -102,6 +103,7 @@ export const createComponentRegistry = (
 
   return {
     plugin,
+    resolve: componentKey,
     get: (component) => runtimes.get(componentKey(component)),
     has: (component) => runtimes.has(componentKey(component)),
     delete: (component) => {

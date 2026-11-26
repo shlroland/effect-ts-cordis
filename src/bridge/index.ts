@@ -34,8 +34,6 @@ export class Context {
   }
 }
 export { ValidationError } from "./internal/fiberControl.ts"
+export { Inject } from "./internal/fiberInject.ts"
 export { Service, symbols as ServiceSymbols } from "./internal/service.ts"
 export { composeError } from "./internal/utils.ts"
-import { resolveInject } from "./internal/fiberInject.ts"
-
-export const Inject = { resolve: resolveInject }

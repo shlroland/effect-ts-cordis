@@ -82,3 +82,4 @@ bun ./test/compat/dsh/smoke.ts /path/to/deepseek-harness
 - 原版 native tool executor 通过 `tools.execute()` 执行合法和非法参数混合的批次。单个 `tools/result` 观察者抛错后，其他观察者仍收到结果。
 - 原版 Loader 对 `agent-default-model` 应用 volatile 配置更新，已有服务实例读到新值。条目级 isolate 和 intercept 验证了同一服务绑定迁移后，旧消费者完成清理、新消费者在目标 realm 激活，且各自读取其条目配置。
 - 原版 DSH `boot()` 在 Bun 和 Node 上读取最小 `cordis.yml` 并启动存储服务。对照也验证了根 Context 释放和缺失配置文件的启动诊断。
+- 原版 DSH HMR 在 Node 上监听本地插件文件，两套宿主都通过连续两次模块替换、激活失败后恢复上一版，以及卸载恢复后的插件。

@@ -5,6 +5,7 @@ import { mountNative } from "../utils/run.ts"
 import { describe, expect, test } from "bun:test"
 import { Effect, Exit } from "effect"
 import * as Context from "../../src/bridge/Context.ts"
+import { Inject } from "../../src/bridge/internal/fiberInject.ts"
 import { Service, symbols } from "../../src/bridge/Service.ts"
 import * as Instance from "../../src/engine/Instance.ts"
 import * as Plugin from "../../src/engine/Plugin.ts"
@@ -43,6 +44,32 @@ class StandaloneCounter extends Service {
 }
 
 describe("ctx.plugin(Class) (S6.R2)", () => {
+  test("class decorators preserve inherited dependencies and wait for each service", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+
+      @Inject("database")
+      class DecoratedGreeter extends StandaloneCounter {}
+
+      @Inject("timer")
+      class ReloadableGreeter extends DecoratedGreeter {}
+
+      const mount = ctx.plugin(ReloadableGreeter)
+      yield* Effect.promise(() => mount.await())
+      expect(ctx.get("counter")).toBeUndefined()
+
+      ctx.provide("timer", {})
+      yield* Effect.promise(() => mount.await())
+      expect(ctx.get("counter")).toBeUndefined()
+
+      ctx.provide("database", {})
+      yield* Effect.promise(() => mount.await())
+      expect(ctx.get("counter")).toBeInstanceOf(ReloadableGreeter)
+      expect(Inject.resolve(Reflect.get(DecoratedGreeter, "inject"))).toEqual({ database: null })
+      expect(ctx.registry.resolve(ReloadableGreeter)).toBe(ReloadableGreeter)
+    })))
+  })
+
   test("class with inject waits for facade/native deps then registers service", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const launched = yield* App.launch(DatabaseLive, { name: "app" })
