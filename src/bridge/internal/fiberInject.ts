@@ -16,18 +16,17 @@ export type FiberInjectMeta = {
 
 const metaByFiber = new WeakMap<Instance.Instance, FiberInjectMeta>()
 
-export const resolveInject = (inject: CordisInject | undefined): Record<string, unknown> => {
-  if (inject === undefined) {
-    return Object.create(null)
-  }
+export const resolveInject = (
+  inject: CordisInject | null | undefined,
+  result: Record<string, unknown> = Object.create(null)
+): Record<string, unknown> => {
+  if (inject == null) return result
   if (Array.isArray(inject)) {
-    const result: Record<string, unknown> = Object.create(null)
     for (const name of inject) {
       result[name] = null
     }
     return result
   }
-  const result: Record<string, unknown> = Object.create(null)
   const record = inject as Record<string, unknown>
   for (const name of Object.keys(record)) {
     result[name] = record[name] ?? null

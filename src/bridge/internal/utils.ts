@@ -22,6 +22,34 @@ export const eventFilter = Symbol.for("cordis.filter")
 
 export const isThenable = Predicate.isPromiseLike
 
+interface StackInfo {
+  offset: number
+  readonly error: Error
+}
+
+/** Attach the Loader entry's source frames to a failed import. */
+export const composeError = <A>(run: (info: StackInfo) => A, outerStack?: () => ReadonlyArray<string>): A => {
+  const info = { offset: 1, error: new Error() }
+  const rethrow = (error: unknown): never => {
+    const frames = outerStack?.()
+    if (error instanceof Error && error.stack && frames?.length) {
+      const lines = error.stack.split("\n")
+      const boundary = info.error.stack?.split("\n")[2]
+      const index = boundary === undefined ? -1 : lines.indexOf(boundary)
+      lines.splice(index < 0 ? lines.length : Math.max(1, index - info.offset), Infinity, ...frames)
+      error.stack = lines.join("\n")
+    }
+    throw error
+  }
+  try {
+    const result = run(info)
+    if (!isThenable(result)) return result
+    return Promise.resolve(result).catch(rethrow) as A
+  } catch (error) {
+    return rethrow(error)
+  }
+}
+
 export const runImmediate = <A, E>(effect: Effect.Effect<A, E>): A | Promise<A> => {
   const fiber = Effect.runFork(effect)
   const exit = fiber.pollUnsafe()

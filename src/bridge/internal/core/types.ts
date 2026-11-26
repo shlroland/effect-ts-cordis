@@ -8,6 +8,10 @@ import type { CordisComponent, CordisInject, CordisPluginFunction } from "../plu
 import type { CordisEffectResult } from "../utils.ts"
 import type { ComponentRegistry, ComponentRuntimes } from "./plugin.ts"
 
+export const contextRoot = Symbol.for("cordis.root")
+export const contextIsolate = Symbol.for("cordis.isolate")
+export const contextIntercept = Symbol.for("cordis.intercept")
+
 export const RESERVED = new Set([
   "fiber",
   "registry",
@@ -62,8 +66,16 @@ export interface ExtendMeta {
 }
 
 export interface Context {
+  readonly [contextRoot]: Context
+  readonly [contextIsolate]: Record<string, symbol>
+  readonly [contextIntercept]: Record<string, unknown>
+  readonly baseUrl: string | undefined
   readonly fiber: CordisFiber
   readonly registry: ComponentRegistry
+  readonly reflect: {
+    readonly provide: (name: string, value?: unknown, check?: () => boolean) => () => Promise<void>
+    readonly notify: (names: ReadonlyArray<string>) => void
+  }
   readonly serviceRegistry: Registry.Registry
   readonly events: Events.Events
   readonly engineContext: EngineContext.EngineContext
@@ -170,6 +182,7 @@ export interface AssembleOptions {
   readonly runtimes?: ComponentRuntimes
   readonly runtimeScope: Scope.Scope
   readonly activeScope?: Scope.Scope | undefined
+  readonly parentContext?: Context
   /**
    * Shared mixin table across `extend` / `isolate` / `intercept` derivatives
    * (Cordis reflect.props lives on the root).

@@ -13,7 +13,7 @@ export type ProvideApiOptions = {
 }
 
 export type ProvideApi = {
-  readonly provide: Context["provide"]
+  readonly provide: Context["reflect"]["provide"]
   readonly set: Context["set"]
 }
 
@@ -34,7 +34,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
         )
       )
     },
-    provide(name, value) {
+    provide(name, value, check) {
       if (scope.state._tag === "Closed") throw new Error("cannot create effect on inactive context")
       const tag = Plugin.service(name)
       const realm = EngineContext.realmFor(engineContext, name)
@@ -43,7 +43,8 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
           id: fiber.id,
           name: fiber.name,
           status: fiber.status,
-          isolated: HashMap.has(engineContext.isolateMap, name)
+          isolated: HashMap.has(engineContext.isolateMap, name),
+          ...(check === undefined ? {} : { check: () => check.call(value) })
         }).pipe(Effect.catchTag("ServiceAlreadyRegistered", (error) =>
           Effect.die(
             new Error(`service "${name}" has been registered at <${error.ownerName ?? "unknown"}>`, { cause: error })

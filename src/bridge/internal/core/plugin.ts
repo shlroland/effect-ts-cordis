@@ -4,7 +4,9 @@ import type * as Events from "../../../engine/Events.ts"
 import type * as Instance from "../../../engine/Instance.ts"
 import { setHoldRetry } from "../../../engine/Instance/internal/lifecycle.ts"
 import { mountNode } from "../../../engine/Instance/internal/use.ts"
+import * as Plugin from "../../../engine/Plugin.ts"
 import * as Registry from "../../../engine/Registry.ts"
+import { unwrapShadow } from "../contextShadow.ts"
 import { asCordisFiber, type CordisFiber } from "../fiberControl.ts"
 import { setFiberInject } from "../fiberInject.ts"
 import { attachCordisLifecycle } from "../lifecycleEvents.ts"
@@ -14,6 +16,7 @@ import type { Context } from "./types.ts"
 export interface ComponentRuntime {
   readonly name: string | undefined
   readonly callback: Function
+  readonly Config: unknown
   readonly fibers: ReadonlySet<CordisFiber>
 }
 
@@ -45,18 +48,24 @@ interface Options {
 export const createComponentRegistry = (
   { fiber, registry, events, engineContext, getCtx, runtimes }: Options
 ): ComponentRegistry => {
-  const plugin: Context["plugin"] = (component, value, name) => {
+  function plugin(
+    this: Context | ComponentRegistry | void,
+    component: CordisComponent,
+    value?: unknown,
+    name?: string | Function
+  ) {
     if (!isCordisComponent(component)) {
       throw new TypeError("ctx.plugin expects a class, function, or { apply }")
     }
-    const parent = getCtx()
+    const parent = this && "fiber" in this ? unwrapShadow(this) : getCtx()
     const { graph, config } = componentToGraph(component, parent, value)
     const node = graph.nodes[0]
     if (node === undefined) throw new Error("component did not produce a plugin node")
     const displayName = resolvePluginMountName(component, typeof name === "string" ? name : undefined)
     const callback = componentKey(component)
+    const requirements = [...node.requirements]
     return Effect.runSync(
-      mountNode(node, {
+      mountNode({ ...node, requirements }, {
         name: displayName ?? "anonymous#0",
         parent: fiber,
         context: engineContext,
@@ -65,14 +74,15 @@ export const createComponentRegistry = (
         Effect.gen(function*() {
           setFiberInject(instance, component.inject, fiber)
           setHoldRetry(instance, true)
-          const handle = asCordisFiber(instance, registry, { config, context: parent, schema: component.Config })
+          const handle = asCordisFiber(instance, registry, { config, context: parent })
           Reflect.set(instance, "ctx", parent.extend({ fiber: instance }))
           let runtime = runtimes.get(callback)
           if (runtime === undefined) {
-            runtime = { name: displayName, callback, fibers: new Set() }
+            runtime = { name: displayName, callback, Config: component.Config, fibers: new Set() }
             runtimes.set(callback, runtime)
           }
           const { fibers } = runtime
+          Reflect.set(instance, "runtime", runtime)
           fibers.add(handle.instance)
           yield* Scope.addFinalizer(
             instance.scope,
@@ -81,7 +91,11 @@ export const createComponentRegistry = (
               if (runtimes.get(callback)?.fibers === fibers && fibers.size === 0) runtimes.delete(callback)
             })
           )
-          yield* Effect.forkIn(attachCordisLifecycle(instance, events), instance.scope)
+          yield* Effect.forkIn(attachCordisLifecycle(instance, events), instance.scope, { startImmediately: true })
+          const known = new Set(requirements.map((tag) => tag.pluginKey))
+          for (const key of Object.keys(handle.instance.inject)) {
+            if (!known.has(key)) requirements.push(Plugin.service(key))
+          }
           return handle.wrapped
         })).pipe(Effect.provideService(Registry.Registry, registry))
     )

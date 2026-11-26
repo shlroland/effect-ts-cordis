@@ -75,4 +75,6 @@ bun ./test/compat/dsh/smoke.ts /path/to/deepseek-harness
 
 - `storage` 和 `storage-json` 在两套宿主中都拒绝缺少 `root` 的配置，并可正常挂载、写入和读回文件记录。配置更新切换写入目录。更新和卸载都会关闭旧句柄，卸载后服务查询失效。
 - `repeat-tool-reminder` 在两套宿主中都通过异步 `tools/post-execute` 添加阈值提醒，通过 `agent/pre-step` 接收用户消息并重置计数。卸载后两个监听器随 Scope 清理。脚本直接调用这两个事件入口。
-- 原版 Loader 在 Effect 宿主中导入失败，报缺少 `composeError` 导出。Loader 还直接调用 `ctx.reflect` 和操作 Context 的 isolate 符号表。原版 profile 启动仍待验收。 [Loader 导入](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/vendor/loader/src/config/tree.ts#L1) · [Loader 的隔离逻辑](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/vendor/loader/src/config/isolate.ts#L92-L143)
+- 原版 `dsh-scope` 和 Cordis `timer` 的组合验证了按 scope 分发事件、通过 mixin 使用定时器，以及释放 scope 后注销监听器和取消待完成的定时器。
+- 原版 `session-projection`、`system-prompt` 和 `tools` 验证了依赖就绪后激活、同名工具按 scope 覆盖、兄弟 scope 之间的隔离，以及卸载后恢复全局工具。测试直接执行查找到的本地工具函数。
+- 原版 Loader 通过 `loader.root.update()` 加载由 `storage` 和 `storage-json` 组成的平铺配置。两套宿主均验证了相对路径导入、条目的 `inject` 声明、配置表达式先于 schema 校验解析、更换存储目录，以及移除条目后旧句柄关闭与服务撤销。该场景直接传入解析后的配置条目。完整 DSH profile 启动、条目级 isolate / intercept、volatile 更新和 HMR 仍待验收。 [对照脚本](../test/compat/dsh/smoke.ts)

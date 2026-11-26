@@ -15,11 +15,11 @@ const unpack = (first: EventArguments[0], rest: Array<unknown>) => {
 
 export const createEventsBridge = (
   sharedEvents: Events.Events,
-  effect: ReturnType<typeof createEffectApi>,
-  context: () => Context
+  effect: ReturnType<typeof createEffectApi>
 ): Pick<Context, "on" | "once" | "emit" | "serial" | "bail" | "parallel" | "waterfall"> => {
   const events = Events.typed<Events.OpenEventsMap>(sharedEvents)
   const register = (
+    context: Context,
     name: Parameters<Context["on"]>[0],
     listener: Parameters<Context["on"]>[1],
     options?: Parameters<Context["on"]>[2],
@@ -29,9 +29,9 @@ export const createEventsBridge = (
     const filter = (payload: unknown) => {
       if (!isCordisArgs(payload) || payload.receiver === null) return true
       const receiver = payload.receiver
-      if (name === "internal/update") return receiver === context().fiber
+      if (name === "internal/update") return receiver === context.fiber
       const accepts: unknown = Reflect.get(receiver, eventFilter)
-      return typeof accepts !== "function" || Boolean(Reflect.apply(accepts, receiver, [context()]))
+      return typeof accepts !== "function" || Boolean(Reflect.apply(accepts, receiver, [context]))
     }
     return effect((scope) => {
       Effect.runSync(
@@ -52,8 +52,12 @@ export const createEventsBridge = (
   }
 
   return {
-    on: register,
-    once: (name, listener, options) => register(name, listener, options, true),
+    on(this: Context, name, listener, options) {
+      return register(this, name, listener, options)
+    },
+    once(this: Context, name, listener, options) {
+      return register(this, name, listener, options, true)
+    },
     emit(first, ...args) {
       const { name, payload } = unpack(first, args)
       Effect.runFork(events.emit(name, payload))

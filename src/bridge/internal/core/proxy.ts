@@ -152,9 +152,12 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
         if (typeof value !== "function") {
           return value
         }
-        // extend / isolate / intercept must keep the access receiver (shadow).
+        // Derived contexts carry shadow and event filter metadata on the receiver.
         // use / plugin / inject bind to assemble target so mounts strip shadow.
-        if (prop === "extend" || prop === "isolate" || prop === "intercept") {
+        if (
+          prop === "extend" || prop === "isolate" || prop === "intercept" || prop === "on" || prop === "once"
+          || prop === "use" || prop === "plugin"
+        ) {
           return (...args: Array<unknown>) => Reflect.apply(value, receiver, args)
         }
         return value.bind(target)
@@ -178,7 +181,7 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
       }
     },
     set(target, prop, value, receiver) {
-      if (isSpecialProperty(prop)) {
+      if (isSpecialProperty(prop) || prop === "baseUrl") {
         return Reflect.set(target, prop, value, receiver)
       }
       if (RESERVED.has(prop)) {

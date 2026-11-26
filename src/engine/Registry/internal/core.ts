@@ -1,4 +1,4 @@
-import { Context, Deferred, Effect, Layer, Option, Schema, type Stream, SubscriptionRef } from "effect"
+import { Context, Deferred, Effect, Layer, Option, PubSub, Schema, Stream } from "effect"
 import type * as InstanceId from "../../Instance/internal/id.ts"
 import type { InstanceStatus } from "../../Instance/internal/lifecycle.ts"
 import * as Realm from "./realm.ts"
@@ -33,6 +33,7 @@ export interface ServiceOwner {
   readonly id: InstanceId.InstanceId
   readonly name: string
   readonly isolated?: boolean
+  readonly check?: () => boolean
   readonly status: Effect.Effect<InstanceStatus>
 }
 
@@ -155,8 +156,15 @@ export const Registry: Context.Service<Registry, Registry> = Context.Service(
 )
 
 export const make: Effect.Effect<Registry> = Effect.gen(function*() {
-  const revision = yield* SubscriptionRef.make(0)
-  const notify = () => SubscriptionRef.update(revision, (current) => current + 1)
+  const revisions = yield* PubSub.unbounded<number>({ replay: 1 })
+  let revision = 0
+  yield* PubSub.publish(revisions, revision)
+  // A notification can wake a plugin that synchronously registers another service.
+  const notify = () =>
+    Effect.sync(() => {
+      revision += 1
+      PubSub.publishUnsafe(revisions, revision)
+    })
   const realms = new Map<Realm.RealmLabel, Map<string, Slot>>()
   const retired = new Map<number, { readonly realm: Realm.RealmLabel; readonly key: string; readonly slot: Slot }>()
   let generation = 0
@@ -215,6 +223,13 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
         if (status === "Loading" || status === "Pending" || status === "Failed") {
           return yield* new ServiceNotFound({ key: tag.key })
         }
+        if (owner.check !== undefined) {
+          const available = yield* Effect.try({
+            try: owner.check,
+            catch: () => new ServiceNotFound({ key: tag.key })
+          })
+          if (!available) return yield* new ServiceNotFound({ key: tag.key })
+        }
       }
       return value
     })
@@ -270,7 +285,7 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
     set,
     withdrawAtGeneration: (tag, label, id) => withdraw(Realm.resolveRealm(label), tag.key, id),
     unregister: (tag, label) => withdraw(Realm.resolveRealm(label), tag.key),
-    changes: SubscriptionRef.changes(revision),
+    changes: Stream.fromPubSub(revisions),
     isTearingDown: (tag, label) => Effect.sync(() => current(Realm.resolveRealm(label), tag.key)?.retiring === true),
     registerDependent: (tag, dependent, label) =>
       Effect.sync(() => {

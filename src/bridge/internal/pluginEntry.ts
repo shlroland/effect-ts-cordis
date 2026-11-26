@@ -2,7 +2,6 @@ import { Effect, Predicate, Schema, Scope } from "effect"
 import * as Instance from "../../engine/Instance.ts"
 import * as Plugin from "../../engine/Plugin.ts"
 import type { Context } from "./core/types.ts"
-import { resolveCordisConfig } from "./fiberControl.ts"
 import { symbols } from "./service.ts"
 import { type CordisEffectResult, isThenable } from "./utils.ts"
 
@@ -121,7 +120,7 @@ export const componentToGraph = (
     const ctx = parentCtx.extend({ fiber, activeScope: scope })
     Reflect.set(fiber, "ctx", ctx)
     yield* Effect.try({
-      try: () => body(ctx, resolveCordisConfig(component.Config, config.value)),
+      try: () => body(ctx, ctx.fiber.resolveConfig(config.value)),
       catch: pluginEntryFailed
     }).pipe(
       Effect.flatMap((result) =>

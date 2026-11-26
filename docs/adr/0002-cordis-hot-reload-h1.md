@@ -3,7 +3,7 @@
 **Status:** Superseded for reload ownership and acceptance criteria by the [DSH bridge plan](../DSH-BRIDGE-PLAN.md).\
 **Date:** 2026-11-25
 
-The Instance supervisor now handles first activation and reload. The facade maps Cordis configuration hooks, states, and Promise completion to that lifecycle. The pinned DSH storage plugins verify configuration reload and withdrawal. See the [verification record](../DSH-BRIDGE-PLAN.md#验证记录).
+The Instance supervisor now handles first activation and reload. The facade maps Cordis configuration hooks, states, and Promise completion to that lifecycle. The pinned DSH storage plugins verify configuration reload and withdrawal through direct mounts and the original Loader's entry updates. See the [verification record](../DSH-BRIDGE-PLAN.md#验证记录).
 
 ## Context
 

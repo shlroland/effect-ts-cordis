@@ -3,7 +3,7 @@ import * as EngineContext from "../../../engine/EngineContext.ts"
 import type * as Instance from "../../../engine/Instance.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import { createShadowContext, shadowOf, unwrapShadow } from "../contextShadow.ts"
-import { asCordisFiber } from "../fiberControl.ts"
+import { asCordisFiber, type CordisFiber, resolveCordisConfig } from "../fiberControl.ts"
 import { symbols } from "../service.ts"
 import { getTraceable } from "../traceable.ts"
 import { createEffectApi } from "./effect.ts"
@@ -12,14 +12,22 @@ import { createMixinApi } from "./mixin.ts"
 import { createComponentRegistry } from "./plugin.ts"
 import { createProvideApi } from "./provide.ts"
 import { createContextProxy } from "./proxy.ts"
-import type { AssembleOptions, Context, ExtendMeta, MixinEntry } from "./types.ts"
+import {
+  type AssembleOptions,
+  type Context,
+  contextIntercept,
+  contextIsolate,
+  contextRoot,
+  type ExtendMeta,
+  type MixinEntry
+} from "./types.ts"
 
 /**
  * Build a Cordis-shaped Context over an existing L1 runtime (S6.R0).
  * Does not create Registry / Events / root — use {@link from} or {@link make}.
  */
 export const assemble = (options: AssembleOptions): Context => {
-  const { fiber, registry, events, engineContext, runtimeScope, activeScope } = options
+  const { fiber, registry, events, engineContext, runtimeScope, activeScope, parentContext } = options
   const runtimes = options.runtimes ?? new Map()
   const mixinProps = options.mixinProps ?? new Map<string, MixinEntry>()
   // Assigned after Proxy creation; class plugins receive the Proxy as `ctx`.
@@ -30,7 +38,8 @@ export const assemble = (options: AssembleOptions): Context => {
       readonly fiber?: typeof fiber
       readonly activeScope?: Scope.Scope | undefined
       readonly engineContext?: typeof engineContext
-    } = {}
+      readonly parentContext: Context
+    }
   ): Context => {
     const nextFiber = next.fiber ?? fiber
     return assemble({
@@ -40,6 +49,7 @@ export const assemble = (options: AssembleOptions): Context => {
       engineContext: next.engineContext ?? engineContext,
       runtimeScope: next.fiber === undefined ? runtimeScope : nextFiber.scope,
       activeScope: next.activeScope ?? (next.fiber === undefined ? activeScope : undefined),
+      parentContext: next.parentContext,
       mixinProps,
       runtimes
     })
@@ -60,7 +70,7 @@ export const assemble = (options: AssembleOptions): Context => {
   const effect: Context["effect"] = (execute) => scopedEffect(() => execute())
   const mixin = createMixinApi({ mixinProps, effect })
 
-  const eventsApi = createEventsBridge(events, scopedEffect, () => ctx)
+  const eventsApi = createEventsBridge(events, scopedEffect)
 
   const components = createComponentRegistry({
     fiber,
@@ -90,8 +100,26 @@ export const assemble = (options: AssembleOptions): Context => {
   }
 
   const self = {
+    get [contextRoot]() {
+      return parentContext?.[contextRoot] ?? ctx
+    },
+    [contextIsolate]: parentContext?.[contextIsolate] ?? Object.create(null),
+    [contextIntercept]: parentContext?.[contextIntercept] ?? Object.create(null),
+    baseUrl: parentContext?.baseUrl,
     fiber: asCordisFiber(fiber, registry).instance,
-    registry: components,
+    get registry() {
+      const context = unwrapShadow(this)
+      return context === ctx ? components : {
+        ...components,
+        plugin: components.plugin.bind(context)
+      }
+    },
+    reflect: {
+      provide: provideApi.provide,
+      notify: (names: ReadonlyArray<string>) => {
+        if (names.length > 0) Effect.runSync(registry.notify())
+      }
+    },
     serviceRegistry: registry,
     events,
     engineContext,
@@ -111,6 +139,7 @@ export const assemble = (options: AssembleOptions): Context => {
       // Structural reassemble when fiber / engineContext change; else keep use-site.
       let useBase: Context = nextFiber !== undefined || nextEngine !== undefined || meta.activeScope !== undefined
         ? reassemble({
+          parentContext: unwrapShadow(this),
           ...(nextFiber !== undefined ? { fiber: nextFiber } : {}),
           activeScope: meta.activeScope,
           ...(nextEngine !== undefined ? { engineContext: nextEngine } : {})
@@ -135,13 +164,15 @@ export const assemble = (options: AssembleOptions): Context => {
       }
       return useBase
     },
-    isolate(name: string, label?: string | symbol): Context {
+    isolate(this: Context, name: string, label?: string | symbol): Context {
       return reassemble({
+        parentContext: unwrapShadow(this),
         engineContext: EngineContext.isolate(engineContext, name, label)
       })
     },
-    intercept(name: string, config: EngineContext.InterceptFragment): Context {
+    intercept(this: Context, name: string, config: EngineContext.InterceptFragment): Context {
       return reassemble({
+        parentContext: unwrapShadow(this),
         engineContext: EngineContext.intercept(engineContext, name, config)
       })
     },
@@ -160,5 +191,11 @@ export const assemble = (options: AssembleOptions): Context => {
     mixinProps,
     getCtx: () => ctx
   })
+  if (parentContext === undefined) {
+    ctx.on(
+      "internal/config",
+      (fiber: CordisFiber, next: () => unknown) => resolveCordisConfig(fiber.runtime?.Config, next())
+    )
+  }
   return ctx
 }

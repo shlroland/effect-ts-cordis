@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import { access, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
 import * as BridgeContext from "../../../src/bridge/Context.ts"
 import type { CordisComponent } from "../../../src/bridge/internal/pluginEntry.ts"
 
@@ -17,7 +18,7 @@ interface Mount {
   dispose(): Promise<void>
 }
 
-interface Host extends Pick<BridgeContext.Context, "get" | "waterfall"> {
+interface Host extends Pick<BridgeContext.Context, "get" | "parallel" | "waterfall"> {
   plugin(component: CordisComponent, config?: unknown): Mount
 }
 
@@ -77,6 +78,63 @@ async function verifyStorage(host: Host, dir: string) {
   }
 }
 
+async function verifyLoaderProfile(host: Host, dir: string) {
+  const { Loader } = await import(join(source, "vendor/loader/src/index.ts"))
+  const fromSource = (path: string) => pathToFileURL(join(source, path)).href
+  const profile = (root: string) => [
+    { id: "storage", name: "./packages/storage/storage/src/index.ts", inject: ["loader"] },
+    {
+      id: "json",
+      name: "./packages/storage/storage-json/src/index.ts",
+      config: { root: { __jsExpr: JSON.stringify(root) } }
+    }
+  ]
+
+  const mount = host.plugin(Loader, { baseUrl: fromSource("package.json") })
+  try {
+    await mount.await()
+    const loader = host.get("loader") as InstanceType<typeof Loader>
+    assert(loader, "the original DSH Loader must register its service")
+    const initialDir = join(dir, "loader-first")
+    await loader.root.update(profile(initialDir))
+    const storageEntry = loader.store.storage?.fiber
+    assert(
+      storageEntry && Object.hasOwn(storageEntry.inject, "loader"),
+      "the Loader must apply entry inject declarations"
+    )
+    const backend = loader.store.json?.fiber
+    assert(backend, "the profile must mount the JSON backend")
+    await backend.await()
+    const storage = host.get("storage") as Storage
+    assert(storage, "the profile must mount the storage service")
+    const descriptor = { name: "probe", version: 1, tables: ["entries"], hasGlobal: false }
+    const open = () => storage.backend.get("json").kv.open(descriptor)
+    const first = await open()
+    await first.putRecord("entries", "key", { count: 1 })
+    await access(join(initialDir, "probe.json"))
+
+    const updatedDir = join(dir, "loader-second")
+    const updated = profile(updatedDir)
+    await loader.root.update(updated)
+    await backend.await()
+    await assert.rejects(first.loadAll(), /closed/i)
+    const second = await open()
+    assert.deepEqual({ ...(await second.loadAll()).tables.entries }, {})
+    await second.putRecord("entries", "key", { count: 2 })
+    await access(join(updatedDir, "probe.json"))
+
+    await loader.root.update(updated.filter(({ id }) => id !== "json"))
+    await backend.await()
+    await assert.rejects(second.loadAll(), /closed/i)
+    assert.throws(() => storage.backend.get("json"))
+    assert.equal(host.get("storage.backend.json"), undefined)
+  } finally {
+    await mount.dispose()
+  }
+  assert.equal(host.get("storage"), undefined)
+  assert.equal(host.get("loader"), undefined)
+}
+
 async function verifyReminder(host: Host) {
   const component = await import(join(source, "packages/guard/repeat-tool-reminder/src/index.ts"))
   const mount = host.plugin(component, { thresholds: [2] })
@@ -119,6 +177,128 @@ async function verifyReminder(host: Host) {
   }
 }
 
+async function verifyScopedTimer(host: Host) {
+  const { default: Timer } = await import(join(source, "vendor/timer/src/index.ts"))
+  const { createScope, scopeTarget } = await import(join(source, "packages/core/scope/src/index.ts"))
+  const timer = host.plugin(Timer)
+  try {
+    await timer.await()
+    const key = {}
+    const scoped = Promise.withResolvers<ReturnType<typeof createScope>>()
+    const owner = host.plugin({
+      inject: ["timer"],
+      apply(ctx: BridgeContext.Context) {
+        scoped.resolve(createScope(ctx, key))
+      }
+    })
+    try {
+      await owner.await()
+      const { ctx, dispose } = await scoped.promise
+      try {
+        let calls = 0
+        ctx.on("scope-probe", () => {
+          calls++
+        })
+        await host.parallel(scopeTarget({}, {}), "scope-probe")
+        assert.equal(calls, 0, "A listener must ignore events for another scope")
+        await host.parallel(scopeTarget({}, key), "scope-probe")
+        assert.equal(calls, 1)
+
+        await ctx.timeout(0)
+        const waiting = assert.rejects(ctx.timeout(30_000), /context has been disposed/i)
+        await dispose()
+        await waiting
+        await host.parallel(scopeTarget({}, key), "scope-probe")
+        assert.equal(calls, 1, "Disposing the scope removes the listener")
+      } finally {
+        await dispose()
+      }
+    } finally {
+      await owner.dispose()
+    }
+  } finally {
+    await timer.dispose()
+  }
+}
+
+interface ToolDefinition {
+  readonly name: string
+  readonly description: string
+  readonly parameters: { readonly type: "object"; readonly properties: object }
+  readonly output: {
+    readonly schema: { readonly type: "string" }
+    readonly render: (args: unknown, value: string) => ReadonlyArray<{ type: "text"; text: string }>
+  }
+  readonly execute: () => Promise<string>
+}
+
+interface ToolRegistry {
+  register(definition: ToolDefinition): () => void
+  get(name: string, scope?: object): ToolDefinition | undefined
+}
+
+async function verifyScopedTools(host: Host) {
+  const { default: Projections } = await import(join(source, "packages/session/session-projection/src/index.ts"))
+  const { default: SystemPrompt } = await import(join(source, "packages/core/system-prompt/src/index.ts"))
+  const { default: Tools } = await import(join(source, "packages/core/tools/src/index.ts"))
+  const { createScope } = await import(join(source, "packages/core/scope/src/index.ts"))
+  const mounts: Array<Mount> = []
+  try {
+    const toolsMount = host.plugin(Tools)
+    mounts.push(toolsMount)
+    await toolsMount.await()
+    assert.equal(host.get("tools"), undefined, "Tools must wait for its injected services")
+    for (const component of [Projections, SystemPrompt]) {
+      const mount = host.plugin(component)
+      mounts.splice(1, 0, mount)
+      await mount.await()
+    }
+    await toolsMount.await()
+    const tools = host.get("tools") as ToolRegistry
+    assert(tools, "Tools must become available after its injected services finish loading")
+
+    const key = {}
+    const scoped = Promise.withResolvers<ReturnType<typeof createScope>>()
+    const owner = host.plugin({
+      inject: ["tools"],
+      apply(ctx: BridgeContext.Context) {
+        scoped.resolve(createScope(ctx, key))
+      }
+    })
+    mounts.unshift(owner)
+    await owner.await()
+    const { ctx, dispose } = await scoped.promise
+    const tool = (name: string, description: string): ToolDefinition => ({
+      name,
+      description,
+      parameters: { type: "object", properties: {} },
+      output: { schema: { type: "string" }, render: (_args, text) => [{ type: "text", text }] },
+      execute: () => Promise.resolve(description)
+    })
+
+    const unregister = tools.register(tool("probe", "global"))
+    try {
+      try {
+        ctx.tools.register(tool("probe", "scoped"))
+        ctx.tools.register(tool("scope-only", "private"))
+        assert.equal(tools.get("probe")?.description, "global")
+        assert.equal(tools.get("probe", key)?.description, "scoped")
+        assert.equal(await tools.get("scope-only", key)?.execute(), "private")
+        assert.equal(tools.get("scope-only", {}), undefined)
+      } finally {
+        await dispose()
+      }
+      assert.equal(tools.get("scope-only", key), undefined)
+      assert.equal(tools.get("probe", key)?.description, "global")
+    } finally {
+      unregister()
+    }
+    assert.equal(tools.get("probe"), undefined)
+  } finally {
+    for (const mount of mounts) await mount.dispose()
+  }
+}
+
 async function verify(target: "upstream" | "effect") {
   const dir = await mkdtemp(join(tmpdir(), "cordis-dsh-"))
   const scope = Effect.runSync(Scope.make())
@@ -128,6 +308,9 @@ async function verify(target: "upstream" | "effect") {
       : await Effect.runPromise(BridgeContext.make.pipe(Effect.provideService(Scope.Scope, scope)))
     await verifyStorage(host, dir)
     await verifyReminder(host)
+    await verifyScopedTimer(host)
+    await verifyScopedTools(host)
+    await verifyLoaderProfile(host, dir)
   } finally {
     try {
       await Effect.runPromise(Scope.close(scope, Exit.void))
@@ -139,7 +322,9 @@ async function verify(target: "upstream" | "effect") {
 
 if (target === "upstream" || target === "effect") {
   await verify(target)
-  process.stdout.write(`${target} passed storage lifecycle and repeat-tool-reminder event checks\n`)
+  process.stdout.write(
+    `${target} passed storage, repeat-tool-reminder, scoped timer, scoped tools, and Loader profile checks\n`
+  )
 } else {
   const configDir = await mkdtemp(join(tmpdir(), "cordis-dsh-resolver-"))
   try {
@@ -154,6 +339,8 @@ if (target === "upstream" || target === "effect") {
         "@deepseek-ai/cosmokit": [join(source, "vendor/cosmokit/src/index.ts")],
         "@deepseek-ai/schemastery": [join(source, "vendor/schemastery/src/index.ts")],
         "@deepseek-ai/dsh-storage": [join(source, "packages/storage/storage/src/index.ts")],
+        "@deepseek-ai/dsh-scope": [join(source, "packages/core/scope/src/index.ts")],
+        "@deepseek-ai/dsh-session": [join(source, "packages/core/session/src/index.ts")],
         "@deepseek-ai/dsh-llm": [join(source, "packages/llm/llm/src/index.ts")],
         "@deepseek-ai/dsh-typert-protocol": [join(source, "packages/typert/protocol/src/index.ts")],
         "@deepseek-ai/dsh-brand": [join(source, "packages/util/brand/src/index.ts")],

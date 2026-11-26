@@ -307,7 +307,7 @@ Registry 按 realm 持有服务值、提供者和绑定身份。Cordis 的 `ctx.
 
 `ctx.plugin`、`ctx.use` 和 `ctx.inject` 同步返回可等待的挂载句柄。内核监督循环管理首次加载、依赖变化和显式重载。Effect Scope 按注册顺序的逆序清理每轮激活的资源。Events 维护统一的监听器集合和分发顺序。 [DSH 兼容层重构计划](DSH-BRIDGE-PLAN.md)
 
-兼容验收以未修改的 DSH 插件在两套宿主中的可观察行为为准。直接挂载验证覆盖 `storage`、`storage-json` 和 `repeat-tool-reminder`。Cordis spec 提供回归覆盖，原版 Loader 和 profile 有独立的验收项。 [复跑命令和验证结果](DSH-BRIDGE-PLAN.md#验证记录) · [已知语义差异](SEMANTIC-DIVERGENCES.md)
+兼容验收以未修改的 DSH 插件在两套宿主中的可观察行为为准。直接挂载验证覆盖 `storage`、`storage-json` 和 `repeat-tool-reminder`。原版 Loader 的对照场景覆盖两款存储插件经由配置条目加载、更新和卸载。Cordis spec 提供回归覆盖。 [复跑命令和验证结果](DSH-BRIDGE-PLAN.md#验证记录) · [已知语义差异](SEMANTIC-DIVERGENCES.md)
 
 ---
 

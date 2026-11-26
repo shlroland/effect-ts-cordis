@@ -168,4 +168,23 @@ describe("Registry", () => {
       expect(revisions).toEqual([1, 2])
     }))
   })
+
+  test("a subscriber can synchronously provide another service on a change", async () => {
+    await Effect.runPromise(Effect.gen(function*() {
+      const registry = yield* Registry.make
+      const derived = Plugin.service<string>("derived")
+      const subscriber = yield* registry.changes.pipe(
+        Stream.drop(1),
+        Stream.take(1),
+        Stream.runForEach(() => Effect.sync(() => Effect.runSync(registry.provide(derived, "ready")))),
+        Effect.forkChild({ startImmediately: true })
+      )
+
+      yield* registry.provide(Database, { query: () => "x" })
+      yield* Fiber.join(subscriber)
+
+      expect(yield* registry.get(derived)).toBe("ready")
+      expect(yield* registry.changes.pipe(Stream.runHead)).toEqual(Option.some(2))
+    }))
+  })
 })

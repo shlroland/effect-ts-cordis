@@ -3,7 +3,7 @@
  * Compat C1 — on/emit/bail/serial/waterfall; skip once/dispatch/filter/logger.
  */
 import { describe, expect, mock, test } from "bun:test"
-import { filter } from "../../../src/bridge/Context.ts"
+import { type Context, filter } from "../../../src/bridge/Context.ts"
 import { createRoot, destroyRoot } from "./harness.ts"
 import { event } from "./utils.ts"
 
@@ -117,22 +117,24 @@ describe("Events", () => {
 
   test.skip("prototype property names / _hooks buckets — Cordis internals", () => undefined)
 
-  test("filters listeners before consuming once and binds the dispatch receiver", async () => {
+  test("filters derived contexts before consuming once and binds the dispatch receiver", async () => {
     const root = await createRoot()
     try {
       const name = Symbol("scoped")
-      const receiver = { [filter]: () => false }
+      const key = Symbol("scope")
+      const scoped = root.extend({ [key]: true })
+      const receiver = { [filter]: (ctx: Context) => Reflect.get(ctx, key) === false }
       const local = mock(() => {})
       const global = mock(function(this: unknown, first: number, second: number) {
         expect(this).toBe(receiver)
         expect([first, second]).toEqual([1, 2])
       })
-      root.once(name, local)
-      root.on(name, global, { global: true })
+      scoped.once(name, local)
+      scoped.on(name, global, { global: true })
       root.emit(receiver, name, 1, 2)
       expect(local).not.toHaveBeenCalled()
       expect(global).toHaveBeenCalledTimes(1)
-      receiver[filter] = () => true
+      receiver[filter] = (ctx) => Reflect.get(ctx, key) === true
       root.emit(receiver, name, 1, 2)
       root.emit(receiver, name, 1, 2)
       expect(local).toHaveBeenCalledTimes(1)

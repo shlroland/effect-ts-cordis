@@ -6,6 +6,7 @@ import { Deferred, Effect, Option, Stream } from "effect"
 import * as Instance from "../../engine/Instance.ts"
 import * as Registry from "../../engine/Registry.ts"
 import { FiberState, fromInstanceStatus } from "../FiberState.ts"
+import type { ComponentRuntime } from "./core/plugin.ts"
 import type { Context } from "./core/types.ts"
 import { getFiberInjectMeta } from "./fiberInject.ts"
 import { getCordisUid } from "./lifecycleEvents.ts"
@@ -14,23 +15,50 @@ import { isThenable } from "./utils.ts"
 interface Mount {
   readonly config: { value: unknown }
   readonly context: Context
-  readonly schema: unknown
+}
+
+interface ConfigIssue {
+  readonly message: string
+  readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>
+}
+
+const validationError = Symbol.for("ValidationError")
+
+export class ValidationError extends TypeError {
+  readonly [validationError] = true
+  override readonly name = "ValidationError"
+
+  constructor(readonly issues: ReadonlyArray<ConfigIssue>) {
+    super(
+      "invalid config:\n" + issues.map(({ message, path }) => {
+        const location = ValidationError.normalizePath(path).map(String).join(".")
+        return location ? `  - ${message} (at ${location})` : `  - ${message}`
+      }).join("\n")
+    )
+  }
+
+  static is(error: unknown): error is ValidationError {
+    return typeof error === "object" && error !== null && validationError in error && error[validationError] === true
+  }
+
+  static normalizePath(path: ConfigIssue["path"] = []): Array<PropertyKey> {
+    return path.map((segment) => typeof segment === "object" ? segment.key : segment)
+  }
 }
 
 export const resolveCordisConfig = (schema: unknown, value: unknown): unknown => {
-  if (typeof schema === "function") return schema(value)
-  if (schema && typeof schema === "object" && "~standard" in schema) {
+  if (schema && (typeof schema === "object" || typeof schema === "function") && "~standard" in schema) {
     const standard = schema["~standard"]
     if (standard && typeof standard === "object" && "validate" in standard && typeof standard.validate === "function") {
       const result: unknown = standard.validate(value)
-      if (result && typeof result === "object" && "issues" in result && result.issues) {
-        throw Object.assign(new TypeError("invalid config"), { issues: result.issues })
+      if (result && typeof result === "object" && "issues" in result && Array.isArray(result.issues)) {
+        throw new ValidationError(result.issues)
       }
       if (result && typeof result === "object" && "value" in result) return result.value
       throw new TypeError("expected synchronous config validation")
     }
   }
-  return value
+  return typeof schema === "function" ? schema(value) : value
 }
 
 export type CordisFiber = Instance.Instance & {
@@ -38,8 +66,11 @@ export type CordisFiber = Instance.Instance & {
   readonly state: FiberState
   readonly inertia: Promise<void> | undefined
   readonly ctx: Context
+  readonly parent: Context
+  readonly runtime?: ComponentRuntime
   readonly config: unknown
   readonly inject: Readonly<Record<string, unknown>>
+  readonly resolveConfig: (value: unknown) => unknown
   readonly assertActive: () => void
   readonly await: () => Promise<CordisFiber>
   readonly dispose: () => Promise<void>
@@ -94,7 +125,16 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
   }
   if (!("assertActive" in fiber)) {
     Object.defineProperties(fiber, {
+      parent: { get: () => mount?.context ?? instance.ctx },
       inject: { get: () => getFiberInjectMeta(fiber)?.inject ?? {} },
+      _checkImpl: { value: () => Effect.runSync(registry.notify()) },
+      resolveConfig: {
+        value: (value: unknown) => {
+          const config: unknown = instance.ctx.waterfall("internal/config", instance, () => value)
+          if (isThenable(config)) throw new TypeError("expected synchronous config resolution")
+          return config
+        }
+      },
       assertActive: {
         value: () => {
           if (Effect.runSync(fiber.status) === "Disposed") throw new Error("INACTIVE_EFFECT")
@@ -102,11 +142,22 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
       }
     })
   }
+  let disposal: Promise<void> | undefined
   if (!("dispose" in fiber)) {
-    const dispose = Effect.runSync(Effect.cached(
-      Instance.dispose(fiber).pipe(Effect.provideService(Registry.Registry, registry), Effect.uninterruptible)
-    ))
-    Object.defineProperty(fiber, "dispose", { value: () => Effect.runPromise(dispose) })
+    const dispose = Instance.dispose(fiber).pipe(
+      Effect.provideService(Registry.Registry, registry),
+      Effect.uninterruptible
+    )
+    Object.defineProperty(fiber, "dispose", {
+      value: () => {
+        if (disposal === undefined) {
+          const completion = Promise.withResolvers<void>()
+          disposal = completion.promise
+          void Effect.runPromise(dispose).then(completion.resolve, completion.reject)
+        }
+        return disposal
+      }
+    })
   }
   if (!Object.prototype.hasOwnProperty.call(fiber, "state")) {
     Object.defineProperty(fiber, "state", {
@@ -133,7 +184,11 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
       }
     })
   }
-  const awaitFiber = () => Effect.runPromise(awaitSettled(instance))
+  const awaitFiber = async () => {
+    if (disposal === undefined) await Effect.runPromise(awaitSettled(instance))
+    await disposal
+    return instance
+  }
   if (!("await" in fiber && typeof fiber.await === "function")) {
     Object.defineProperty(fiber, "await", {
       configurable: true,
@@ -145,7 +200,7 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
     if (status === "Disposed") throw new Error("cannot update a disposed plugin")
     if (mount === undefined) return Promise.resolve(fiber)
     const candidate = config === undefined ? mount.config.value : config
-    const resolved = status === "Active" ? resolveCordisConfig(mount.schema, candidate) : candidate
+    const resolved = status === "Active" ? instance.resolveConfig(candidate) : candidate
     const reload = () =>
       runReload(fiber, () => {
         mount.config.value = candidate
