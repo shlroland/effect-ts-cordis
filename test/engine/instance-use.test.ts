@@ -35,15 +35,17 @@ const LoggerLive = Plugin.effect(Logger, function*() {
   return { info: (_msg: string) => undefined } satisfies Log
 })
 
-const BotLive = Plugin.effect(BotTag, function*() {
-  const db = yield* Database
-  const log = yield* Logger
+const inject = Plugin.dependencies({ Database, Logger })
+
+const BotLive = Plugin.effect(BotTag, inject, function*($) {
+  const db = yield* $.Database
+  const log = yield* $.Logger
   log.info("bot boot")
   return {
     ready: true as const,
     ping: () => db.query("ping")
   } satisfies Bot
-}).pipe(Plugin.requires([Database, Logger]))
+})
 
 const AppLive = BotLive.pipe(
   Plugin.provide(DatabaseLive),

@@ -250,8 +250,8 @@ yield * Instance.use(AppLive).pipe(
    - `Provides` — 装进 Registry 的服务并集（`provide` / `merge` 会加宽）
    - `R` — 正文残留 Effect Context（Plugin Tag ∪ ambient）；**不再单独有 Listed**
 5. **两种入口**：
-   - **立即**：`gen(requires, fn)` / `effect(tag, requires, fn)` → cover：`R ⊆ IdentifiersOf<Requires>`。
-   - **后置**：`gen(fn)` / `effect(tag, fn)` 再 `Plugin.requires(...)` — **只改值级** requirements，不改类型上的 `R`。
+   - **立即**：数组形式 `gen(requires, fn)` / `effect(tag, requires, fn)` 检查 `R ⊆ IdentifiersOf<Requires>`。命名形式用 `const inject = Plugin.dependencies({ Database, Logger })` 声明等待列表，再用 `gen(inject, function*($) { … })` 或 `effect(tag, inject, function*($) { … })`。正文用 `yield* $.Database` 读取原始 Tag，Effect 推导包含宿主服务的 `R`。
+   - **后置**：`gen(fn)` / `effect(tag, fn)` 再 `Plugin.requires(...)` 只合并值级 requirements，可传入 Tag、Tag 数组或 `inject`。
 6. **`Plugin.provide`**：`Provides = P \| P2`，`R = R2 \| Exclude<R, P2>`。`Effect.provide(Layer)` 只消节点 effect 上的 ambient `R`。
 7. Instance Loading：按值级 `requirements` 等待 → `provideService` → 跑正文；剩余图级 `R` 由宿主补齐。
 

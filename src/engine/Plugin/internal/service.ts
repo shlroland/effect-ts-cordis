@@ -2,11 +2,28 @@ import { type Context, type Effect, Schema } from "effect"
 
 export const PluginServiceBrand: unique symbol = Symbol.for("effect-ts-cordis/PluginService")
 
+const DependenciesBrand: unique symbol = Symbol.for("effect-ts-cordis/Dependencies")
+
 export type PluginService<Shape> = Context.Service<Shape, Shape> & {
   readonly [PluginServiceBrand]: true
   /** Display / Effect Context key. Identity for dedup is the tag reference itself. */
   readonly pluginKey: string
 }
+
+type NamedTags = Readonly<Record<string, PluginService<any>>>
+
+export type Dependencies<Tags extends NamedTags = NamedTags> = Readonly<Tags> & {
+  readonly [DependenciesBrand]: true
+}
+
+export const dependencies = <const Tags extends NamedTags>(tags: Tags): Dependencies<Tags> => {
+  const grouped: Dependencies<Tags> = { ...tags, [DependenciesBrand]: true }
+  return Object.freeze(grouped)
+}
+
+export const isDependencies = (input: RequiresInput): input is Dependencies => DependenciesBrand in input
+
+export type RequiresInput = PluginService<any> | ReadonlyArray<PluginService<any>> | Dependencies
 
 /**
  * Effect `R` identifiers covered by an explicit `requires` list.
@@ -17,9 +34,10 @@ export type IdentifiersOf<Req extends ReadonlyArray<Context.Key<any, any>>> = [R
   : Req[number] extends Context.Key<infer I, any> ? I
   : never
 
-/** Identifiers from one tag or a tag array (for `Plugin.requires`). */
+/** Identifiers from an input to `Plugin.requires`. */
 export type IdentifiersOfInput<T> = T extends ReadonlyArray<Context.Key<any, any>> ? IdentifiersOf<T>
   : T extends Context.Key<infer I, any> ? I
+  : T extends Dependencies<infer Tags> ? Context.Service.Identifier<Tags[Extract<keyof Tags, string | number>]>
   : never
 
 /** Compile-time signal when body `R` is not covered by `requires`. */
@@ -78,5 +96,9 @@ export const normalizeRequires = (
 }
 
 export const tagsFromInput = (
-  input: PluginService<any> | ReadonlyArray<PluginService<any>>
-): ReadonlyArray<PluginService<any>> => isPluginService(input) ? [input] : input
+  input: RequiresInput
+): ReadonlyArray<PluginService<any>> => {
+  if (isPluginService(input)) return [input]
+  if (isDependencies(input)) return Object.values(input)
+  return input
+}

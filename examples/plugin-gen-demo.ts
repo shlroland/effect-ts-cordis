@@ -31,16 +31,15 @@ const LoggerLive = Plugin.effect(Logger, function*() {
   }
 })
 
-const BotLive = Plugin.effect(Bot, function*() {
+const inject = Plugin.dependencies({ Database, Logger })
+
+const BotLive = Plugin.effect(Bot, inject, function*($) {
   yield* Effect.log("bot starting")
-  const db = yield* Database
-  const log = yield* Logger
+  const db = yield* $.Database
+  const log = yield* $.Logger
   log.info(db.query("select 1"))
   return { ready: true as const }
-}).pipe(
-  Plugin.requires(Database),
-  Plugin.requires(Logger)
-)
+})
 
 const AppLive = BotLive.pipe(
   Plugin.provide(DatabaseLive),

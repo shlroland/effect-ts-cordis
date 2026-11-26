@@ -3,10 +3,13 @@ import { dual } from "effect/Function"
 import { concatNodes, makeGraph, type PluginGraph, type PluginNode } from "./graph.ts"
 import {
   type CoverFn,
+  type Dependencies,
   InvalidRequirement,
+  isDependencies,
   normalizeRequires,
   type PluginService,
   PluginServiceBrand,
+  type RequiresInput,
   tagsFromInput
 } from "./service.ts"
 
@@ -44,6 +47,23 @@ const buildEffect = <Shape, E, R>(
   return makeGraph([pluginNode])
 }
 
+type GeneratorSetup = (inject?: Dependencies) => Generator<Effect.Effect<any, any, any>, any, never>
+
+type GeneratorArgs =
+  | [setup: GeneratorSetup]
+  | [requires: ReadonlyArray<PluginService<any>> | Dependencies, setup: GeneratorSetup]
+
+const prepareGenerator = (args: GeneratorArgs) => {
+  if (args.length === 1) {
+    return { requirements: [], body: Effect.gen(args[0]) }
+  }
+  const [requires, setup] = args
+  return {
+    requirements: tagsFromInput(requires),
+    body: Effect.gen(isDependencies(requires) ? () => setup(requires) : setup)
+  }
+}
+
 /**
  * Build a single-node graph with `Provides = never` (anonymous).
  *
@@ -59,17 +79,15 @@ export const gen: {
     requires: Requires,
     fn: CoverFn<Requires, Eff, AEff>
   ): PluginGraph<never, Effect.Error<Eff>, Effect.Services<Eff>>
+  <const Inject extends Dependencies, Eff extends Effect.Effect<any, any, any>, AEff>(
+    inject: Inject,
+    fn: (inject: Inject) => Generator<Eff, AEff, never>
+  ): PluginGraph<never, Effect.Error<Eff>, Effect.Services<Eff>>
 } = ((
-  requiresOrFn: ReadonlyArray<PluginService<any>> | (() => Generator<any, any, never>),
-  maybeFn?: CoverFn<any, any, any>
+  ...args: GeneratorArgs
 ): PluginGraph<never, any, any> => {
-  if (typeof requiresOrFn === "function") {
-    return buildGen([], Effect.gen(requiresOrFn))
-  }
-  return buildGen(
-    requiresOrFn,
-    Effect.gen(maybeFn as () => Generator<any, any, never>)
-  )
+  const { requirements, body } = prepareGenerator(args)
+  return buildGen(requirements, body)
 }) as typeof gen
 
 /**
@@ -94,26 +112,18 @@ export const effect: {
     requires: Requires,
     fn: CoverFn<Requires, Eff, AEff>
   ): PluginGraph<Shape, Effect.Error<Eff>, Effect.Services<Eff>>
+  <Shape, const Inject extends Dependencies, Eff extends Effect.Effect<any, any, any>, AEff extends Shape>(
+    tag: PluginService<Shape>,
+    inject: Inject,
+    fn: (inject: Inject) => Generator<Eff, AEff, never>
+  ): PluginGraph<Shape, Effect.Error<Eff>, Effect.Services<Eff>>
 } = ((
   tag: PluginService<any>,
-  requiresOrFn: ReadonlyArray<PluginService<any>> | (() => Generator<any, any, never>),
-  maybeFn?: CoverFn<any, any, any>
+  ...args: GeneratorArgs
 ): PluginGraph<any, any, any> => {
-  if (typeof requiresOrFn === "function") {
-    return buildEffect(
-      tag,
-      [],
-      Effect.gen(requiresOrFn) as Effect.Effect<any, any, any>
-    )
-  }
-  return buildEffect(
-    tag,
-    requiresOrFn,
-    Effect.gen(maybeFn as () => Generator<any, any, never>) as Effect.Effect<any, any, any>
-  )
+  const { requirements, body } = prepareGenerator(args)
+  return buildEffect(tag, requirements, body)
 }) as typeof effect
-
-type RequiresInput = PluginService<any> | ReadonlyArray<PluginService<any>>
 
 const mergeRequiresIntoGraph = <P, E, R>(
   self: PluginGraph<P, E, R>,
@@ -141,14 +151,14 @@ export const requires: {
   <S>(
     tag: PluginService<S>
   ): <P, E, R>(self: PluginGraph<P, E, R>) => PluginGraph<P, E, R>
-  <const Tags extends ReadonlyArray<PluginService<any>>>(
+  <const Tags extends ReadonlyArray<PluginService<any>> | Dependencies>(
     tags: Tags
   ): <P, E, R>(self: PluginGraph<P, E, R>) => PluginGraph<P, E, R>
   <P, E, R, S>(
     self: PluginGraph<P, E, R>,
     tag: PluginService<S>
   ): PluginGraph<P, E, R>
-  <P, E, R, const Tags extends ReadonlyArray<PluginService<any>>>(
+  <P, E, R, const Tags extends ReadonlyArray<PluginService<any>> | Dependencies>(
     self: PluginGraph<P, E, R>,
     tags: Tags
   ): PluginGraph<P, E, R>

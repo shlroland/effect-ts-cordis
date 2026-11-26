@@ -9,6 +9,8 @@ export {
 export {
   type CoverFn,
   type CoverMismatch,
+  type Dependencies,
+  dependencies,
   type IdentifiersOf,
   type IdentifiersOfInput,
   InvalidRequirement,

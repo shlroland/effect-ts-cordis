@@ -57,13 +57,15 @@ describe("Plugin.gen", () => {
     expect(node.requirements.map((s) => s.pluginKey)).toEqual(["database", "logger"])
   })
 
-  test("real effect runs with provided services", () => {
-    const node = onlyNode(Plugin.gen([Database], function*() {
+  test("reads a provided service through the inject argument", () => {
+    const inject = Plugin.dependencies({ Database })
+    const node = onlyNode(Plugin.gen(inject, function*($) {
       yield* Effect.log("hello")
-      const db = yield* Database
+      const db = yield* $.Database
       return db.query("select 1")
     }))
 
+    expect(node.requirements).toEqual([Database])
     const result = run(
       node.effect.pipe(
         Effect.provideService(Database, {

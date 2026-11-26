@@ -91,11 +91,22 @@ const LoggerLive = Plugin.effect(Logger, function*() {
   return { info: (_msg: string) => undefined }
 })
 const Bot = Plugin.service<{ ready: true }>("bot")
-const BotLive = Plugin.effect(Bot, function*() {
-  yield* Database
-  yield* Logger
+const inject = Plugin.dependencies({ Database, Logger })
+true satisfies Eq<Plugin.IdentifiersOfInput<typeof inject>, Db | Log>
+const BotLive = Plugin.effect(Bot, inject, function*($) {
+  true satisfies Eq<typeof $.Database, typeof Database>
+  yield* $.Database
+  yield* $.Logger
   return { ready: true as const }
-}).pipe(Plugin.requires([Database, Logger]))
+})
+
+const injected = Plugin.gen(inject, function*($) {
+  true satisfies Eq<typeof $.Logger, typeof Logger>
+  yield* $.Logger
+  yield* Config
+})
+type InjectedR = typeof injected extends Plugin.PluginGraph<never, never, infer R> ? R : never
+true satisfies Eq<InjectedR, Log | Cfg>
 
 const AppLive = BotLive.pipe(
   Plugin.provide(DatabaseLive),
