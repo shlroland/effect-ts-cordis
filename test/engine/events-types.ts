@@ -3,10 +3,10 @@
  * Loaded by `tsc --noEmit`; not executed by bun test.
  */
 import { Effect, type Option, type Scope } from "effect"
-import * as Events from "../../src/engine/Events.ts"
+import * as Events from "../../packages/core/src/engine/Events.ts"
 
 /** Plugin/app extension — augment the defining module, not the barrel. */
-declare module "../../src/engine/Events/EventMap.ts" {
+declare module "../../packages/core/src/engine/Events/EventMap.ts" {
   interface EventMap {
     readonly ready: {
       readonly payload: { readonly ok: boolean }

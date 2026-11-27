@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Ref, Scope, Stream } from "effect"
-import * as Instance from "../../src/engine/Instance.ts"
+import * as Instance from "../../packages/core/src/engine/Instance.ts"
 import { run } from "../utils/run.ts"
 
 describe("Instance", () => {

@@ -3,7 +3,7 @@
  * Compat C1 — provide + traceable Counter; accessor variants still skipped.
  */
 import { describe, expect, test } from "bun:test"
-import { Service } from "../../../src/bridge/Service.ts"
+import { Service } from "../../../packages/core/src/bridge/Service.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 import { Counter } from "./utils.ts"
 

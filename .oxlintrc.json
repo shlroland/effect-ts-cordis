@@ -86,6 +86,13 @@
   },
   "overrides": [
     {
+      "files": ["packages/effect-ts-cordis/src/**/*.ts"],
+      "rules": {
+        "import/no-empty-named-blocks": "off",
+        "unicorn/require-module-specifiers": "off"
+      }
+    },
+    {
       "files": ["**/{test,*.test.ts,*.test.tsx}"],
       "rules": {
         "effect/no-bigint-literals": "off",

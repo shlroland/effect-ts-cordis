@@ -5,8 +5,8 @@ import { access, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import * as BridgeContext from "../../../src/bridge/Context.ts"
-import type { CordisComponent } from "../../../src/bridge/internal/pluginEntry.ts"
+import * as BridgeContext from "../../../packages/core/src/bridge/Context.ts"
+import type { CordisComponent } from "../../../packages/core/src/bridge/internal/pluginEntry.ts"
 
 const [checkout, target] = process.argv.slice(2)
 assert(checkout, "Usage: bun test/compat/dsh/smoke.ts <DSH checkout>")
@@ -458,7 +458,7 @@ if (target === "upstream" || target === "effect") {
         "@deepseek-ai/cordis": [
           host === "upstream"
             ? join(source, "vendor/cordis/src/index.ts")
-            : resolve(import.meta.dir, "../../../src/bridge/index.ts")
+            : resolve(import.meta.dir, "../../../packages/core/src/bridge/index.ts")
         ],
         "@deepseek-ai/cosmokit": [join(source, "vendor/cosmokit/src/index.ts")],
         "@deepseek-ai/schemastery": [join(source, "vendor/schemastery/src/index.ts")],

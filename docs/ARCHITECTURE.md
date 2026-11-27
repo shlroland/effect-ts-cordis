@@ -311,10 +311,10 @@ Registry 按 realm 持有服务值、提供者和绑定身份。Cordis 的 `ctx.
 
 ---
 
-## 目录结构（单包）
+## Bun workspace 目录结构
 
 ```text
-src/
+packages/core/src/
   index.ts                 # Phase1: export * as App / EngineContext / Events / Instance / Plugin / Registry / ServiceConfig
   engine/
     EngineContext.ts       # 公共门面：isolate + intercept maps
@@ -334,6 +334,8 @@ src/
     App.ts                 # 原生启动糖门面
     internal/launch.ts     # App.launch + LaunchTimeout / ChildFailed
   bridge/                  # Phase2 / S6：Cordis Proxy 等
+packages/effect-ts-cordis/  # 原 npm 包名及子路径的转发入口
+packages/effect-oxc/       # 私有 lint 工具
 examples/
   plugin-gen-demo.ts       # App.launch 端到端 demo
 test/
@@ -342,7 +344,7 @@ test/
   compat/                  # Phase2
 ```
 
-根导出对齐 Effect：消费方 `import { App, EngineContext, Events, Instance, Plugin, Registry, ServiceConfig } from "effect-ts-cordis"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `App.launch` / `Plugin.service` / `EngineContext.isolate|intercept` / `yield* ServiceConfig.ServiceConfig` / `yield* Events.Events` / `Instance.use` / `Registry.layer`（类型写作 `App.Launched`、`EngineContext.EngineContext`、`Events.Events`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`、`ServiceConfig.ServiceConfig`）。
+根导出对齐 Effect：消费方 `import { App, EngineContext, Events, Instance, Plugin, Registry, ServiceConfig } from "@etsc/core"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `App.launch` / `Plugin.service` / `EngineContext.isolate|intercept` / `yield* ServiceConfig.ServiceConfig` / `yield* Events.Events` / `Instance.use` / `Registry.layer`（类型写作 `App.Launched`、`EngineContext.EngineContext`、`Events.Events`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`、`ServiceConfig.ServiceConfig`）。
 
 **原生启动（已落地）**：`App.launch(graph, { name?, context?, events?, within? })` = 默认 `Registry.layer` + `Instance.use` + 等待每个 **子** Instance Active，返回 `{ root, registry }`；`Effect.addFinalizer` → `Instance.dispose(root)`（调用方 `Effect.scoped`）。超时 → `LaunchTimeout`；子节点 Failed → `ChildFailed`。应用边界仍自己 `Effect.runPromise` / `ManagedRuntime`（内核不 `run*`）。
 

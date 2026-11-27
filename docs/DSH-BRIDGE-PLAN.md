@@ -14,14 +14,14 @@
 
 ## 0. 恢复检查基线
 
-- 当时的热重载基线在 `fiberControl.ts` 缺少 `setFiberInertia` 导入，旧挂载模块则留下了未使用的同名导入。[当前更新入口](../src/bridge/internal/fiberControl.ts)
+- 当时的热重载基线在 `fiberControl.ts` 缺少 `setFiberInertia` 导入，旧挂载模块则留下了未使用的同名导入。[当前更新入口](../packages/core/src/bridge/internal/fiberControl.ts)
 - 先跑 `bun test test/compat/cordis/fiber.spec.ts`，再跑 `bun run check`。制定计划时全量测试是 256 通过、73 跳过、5 失败。五个失败都报告 `setFiberInertia is not defined`，`bun run check` 在 lint 报未使用导入时退出。记录修复后的基线，方便判断后续失败来自哪一步。
 
 ## 1. 让 Registry 独占服务绑定
 
 1. **修正绑定身份。** 同一个 Registry 内每次 `provide` 分配唯一身份。注销先记下要释放的绑定，等待该绑定的依赖者清理，再按身份收尾。已释放的句柄重复调用无副作用。同一个 realm 中连续替换时，按绑定身份保留各轮需要清理的旧值和依赖者。
 2. **统一查询和写入。** 增加按 `(realm, tag.key)` 查询绑定的内部接口，返回 `Option<Binding>`，同时提供值、所有者和身份。注册与撤回需要通知时，先提交值和元数据。`ctx.set` 校验提供者，并原位修改现有绑定，原注销句柄继续有效。对照 DSH 验证 `provide(name)` 后赋值、跨提供者写入和通知时机。[DSH 的 `set` 实现](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/vendor/cordis/src/reflect.ts#L282-L301)
-3. **迁移读路径并删除副本。** 把 `ctx.get`、Proxy、`hasProvided` 和 `Service.resolveIntercept` 一起迁到 Registry。保留 own provision、inject、定义侧和使用侧的访问规则。使用 realm 的原始 symbol 身份。让 committed view 记录注入时选中的绑定，消费者在卸载期间仍可读取该绑定。迁移后删除 `services`、`providerBySlot` 和字符串化 `slotKey`。[Registry 所有权](adr/0003-registry-owns-service-bindings.md) · [当前门面写入](../src/bridge/internal/core/provide.ts) · [当前读路径](../src/bridge/internal/core/proxy.ts) · [内核 committed view](../src/engine/Instance/internal/committed.ts)
+3. **迁移读路径并删除副本。** 把 `ctx.get`、Proxy、`hasProvided` 和 `Service.resolveIntercept` 一起迁到 Registry。保留 own provision、inject、定义侧和使用侧的访问规则。使用 realm 的原始 symbol 身份。让 committed view 记录注入时选中的绑定，消费者在卸载期间仍可读取该绑定。迁移后删除 `services`、`providerBySlot` 和字符串化 `slotKey`。[Registry 所有权](adr/0003-registry-owns-service-bindings.md) · [当前门面写入](../packages/core/src/bridge/internal/core/provide.ts) · [当前读路径](../packages/core/src/bridge/internal/core/proxy.ts) · [内核 committed view](../packages/core/src/engine/Instance/internal/committed.ts)
 
 **验收。** 被拒绝的注册在 `ctx.foo`、`ctx.get` 和原生查询中都不可见。旧句柄无法撤回同名的新绑定。两个运行时与两个同描述的 symbol realm 互不干扰。`set` 后旧句柄仍可撤回服务。连续替换期间，旧消费者读到各自的旧绑定，新消费者读到当前绑定。先跑 `bun test test/engine/registry.test.ts test/engine/registry-realm.test.ts test/bridge/provide-identity.test.ts`，再覆盖 `reflect`、`isolate`、`shadow`、`intercept` 和 `service-dispose`。
 
@@ -29,7 +29,7 @@
 
 1. **让上下文绑定本轮激活的 Scope。** 插件从入口收到的 `ctx` 在 `await` 后仍把 `ctx.effect`、`ctx.provide` 和监听器注册到同一轮激活。`extend`、`isolate` 和 `intercept` 继承这个归属。用它替换只在同步调用内有效的 `runWithProvideScope`，并把该轮资源注册路径与根上下文显式绑定。
 2. **每次 `ctx.effect()` 使用一个顺序 Scope。** 回调仍立即执行。将每个 disposer 注册为 finalizer，手动释放、setup 失败回滚和拥有者卸载共用同一次关闭。用 `Effect.cached` 共享完成结果，适配同步完成、异步等待和错误传播。拥有者的 finalizer 必须能等到手动启动的异步清理完成。
-3. **删掉重复的清理执行。** 移除门面 disposer 数组、`runLIFO` 和手动释放的重复遍历。对照 DSH 验证 Promise 和生成器结果、同步抛错和异步拒绝。继续验证异步 disposer 的 setup 等待与生成器停止行为，使用现有跳过项跟踪已知差异。[当前清理实现](../src/bridge/internal/core/effect.ts) · [DSH disposer 封装](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/vendor/cordis/src/fiber.ts#L430-L588)
+3. **删掉重复的清理执行。** 移除门面 disposer 数组、`runLIFO` 和手动释放的重复遍历。对照 DSH 验证 Promise 和生成器结果、同步抛错和异步拒绝。继续验证异步 disposer 的 setup 等待与生成器停止行为，使用现有跳过项跟踪已知差异。[当前清理实现](../packages/core/src/bridge/internal/core/effect.ts) · [DSH disposer 封装](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/vendor/cordis/src/fiber.ts#L430-L588)
 
 **验收。** 模拟手动释放与卸载重叠，卸载等待同一次异步清理，disposer 仅执行一次。同步 disposer 在调用返回前执行完。setup 中途失败仍清理已注册资源。第一个清理失败后剩余清理仍执行。`async apply` 在 `await` 后提供的服务和注册的资源随依赖撤回而释放。先跑 `bun test test/bridge/effect.test.ts test/bridge/mixin-effects.test.ts test/bridge/plugin-apply.test.ts test/compat/cordis/dispose.spec.ts test/compat/cordis/service-dispose.spec.ts`。
 
@@ -37,7 +37,7 @@
 
 1. **合并组件入口。** 将类构造、`Service.init`、函数和对象 `apply` 适配成统一的调用形式。子上下文、配置、Scope、返回值收集和异常处理只在一条 `Plugin.gen` 路径中完成。锁定类实例的 `this`、初始化等待和初始化失败的行为。
 2. **给 Instance 增加显式重载请求。** `supervise` 接受依赖变化和 `update`、`restart` 触发的重载。复用等待依赖者、结束本轮激活、关闭 Scope、创建新 Scope 和 `load` 的顺序。请求捕获本次配置，明确并发请求、依赖同时撤回、失败和 dispose 时各调用方如何结束等待。失败后的显式重试走同一个监督循环。
-3. **把 Cordis 行为留在入口。** `fiber.update(config, noSave)` 负责配置解析、提交事件和 `internal/update` 钩子。钩子可以接管本次更新。需要重载时，门面将 `inertia` 和 `await()` 映射到内核的完成信号。使用同一套状态通知替代热重载等待和失败重试中的轮询。删掉 `reloadCordisMount`、它保存的旧 Scope 和 `apply` 副本。将 ADR 0002 中的桥接重载归属标记为已被采用的新实现替代。[门面更新入口](../src/bridge/internal/fiberControl.ts) · [内核监督](../src/engine/Instance/internal/supervise.ts) · [现有重载 ADR](adr/0002-cordis-hot-reload-h1.md)
+3. **把 Cordis 行为留在入口。** `fiber.update(config, noSave)` 负责配置解析、提交事件和 `internal/update` 钩子。钩子可以接管本次更新。需要重载时，门面将 `inertia` 和 `await()` 映射到内核的完成信号。使用同一套状态通知替代热重载等待和失败重试中的轮询。删掉 `reloadCordisMount`、它保存的旧 Scope 和 `apply` 副本。将 ADR 0002 中的桥接重载归属标记为已被采用的新实现替代。[门面更新入口](../packages/core/src/bridge/internal/fiberControl.ts) · [内核监督](../packages/core/src/engine/Instance/internal/supervise.ts) · [现有重载 ADR](adr/0002-cordis-hot-reload-h1.md)
 
 **验收。** 重载前先执行旧清理，再执行新 `apply`。闭合旧 Scope 后，新配置关闭的服务从 Registry 消失。并发请求按目标行为完成，`apply` 峰值并发为 1。更新失败可观察，后续显式更新能恢复。更新期间撤去依赖时，实例能回到 `Pending`，依赖恢复后用正确的配置加载。dispose 能结束尚未启动的请求。用 `bun test test/compat/cordis/fiber.spec.ts test/compat/cordis/update.spec.ts test/engine/instance-use.test.ts test/bridge/gold-path.test.ts`，补用门控 Promise 固定关键并发时序。
 
@@ -52,7 +52,7 @@
 ## 5. 让事件门面复用 Events 的注册与分发
 
 - 给 `Events` 的监听器注册增加顺序选项，支持 `prepend` 和 `once` 的调用时机。将监听器直接注册到步骤 2 的 effect Scope，删掉事件桥为每个监听器额外创建的 Scope 和手动关闭函数。
-- 继续用同一份监听器和分发顺序。门面统一处理 Cordis 的多参数、symbol 事件、`this` 和同步或异步的 `next`，让一个分发只执行一次。当前强制 `runSync` 会使异步 `waterfall` 抛 `AsyncFiberError`。同步的 `internal/get` 和 `internal/set` 仍需当场返回。保留 Cordis `serial` 的短路返回和原生 `Events.serial` 的顺序全执行语义。按真实插件所需的过滤规则校验事件范围。[当前事件门面](../src/bridge/internal/core/eventsBridge.ts) · [内核 Events](../src/engine/Events/internal/core.ts)
+- 继续用同一份监听器和分发顺序。门面统一处理 Cordis 的多参数、symbol 事件、`this` 和同步或异步的 `next`，让一个分发只执行一次。当前强制 `runSync` 会使异步 `waterfall` 抛 `AsyncFiberError`。同步的 `internal/get` 和 `internal/set` 仍需当场返回。保留 Cordis `serial` 的短路返回和原生 `Events.serial` 的顺序全执行语义。按真实插件所需的过滤规则校验事件范围。[当前事件门面](../packages/core/src/bridge/internal/core/eventsBridge.ts) · [内核 Events](../packages/core/src/engine/Events/internal/core.ts)
 
 **验收。** `prepend` 监听器先运行。异步 `waterfall` 返回下游结果且无重复调用。同步属性访问立即得到结果。`once` 在重复触发下只运行一次。手动释放和插件卸载后均收不到事件。先跑 `bun test test/engine/events.test.ts test/bridge/s6-polish.test.ts test/compat/cordis/events.spec.ts`，再对照 DSH 的真实 `agent/pre-step` 路径。[DSH 的 `time-context` 插件](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/context/time-context/src/index.ts#L199-L242)
 

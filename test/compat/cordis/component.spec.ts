@@ -3,7 +3,7 @@
  * Compat C1 — apply fn/{apply}/plugin; skip inspect/registry/Service.init.
  */
 import { describe, expect, mock, test } from "bun:test"
-import { Service } from "../../../src/bridge/Service.ts"
+import { Service } from "../../../packages/core/src/bridge/Service.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 import { event } from "./utils.ts"
 

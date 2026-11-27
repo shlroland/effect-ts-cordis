@@ -21,3 +21,6 @@ jobs:
 
       - name: Lint, typecheck, test
         run: bun run check
+
+      - name: Verify npm packages
+        run: bun run pack:release

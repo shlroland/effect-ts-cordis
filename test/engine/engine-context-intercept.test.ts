@@ -5,7 +5,7 @@
  * resolveConfig shallow-merges fragments left-to-right for that name.
  */
 import { describe, expect, test } from "bun:test"
-import * as EngineContext from "../../src/engine/EngineContext.ts"
+import * as EngineContext from "../../packages/core/src/engine/EngineContext.ts"
 
 describe("EngineContext.intercept", () => {
   test("resolveConfig is empty object when nothing was intercepted", () => {

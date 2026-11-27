@@ -1,31 +1,7 @@
 {
-  "name": "effect-ts-cordis",
-  "version": "1.0.0",
-  "description": "Effect v4 library created by create-effect-t-stack.",
+  "name": "@etsc/monorepo",
+  "private": true,
   "type": "module",
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/shlroland/effect-ts-cordis.git"
-  },
-  "bugs": {
-    "url": "https://github.com/shlroland/effect-ts-cordis/issues"
-  },
-  "homepage": "https://github.com/shlroland/effect-ts-cordis#readme",
-  "publishConfig": {
-    "access": "public"
-  },
-  "engines": {
-    "bun": ">=1.4.0"
-  },
-  "exports": {
-    ".": "./src/index.ts",
-    "./*": "./src/*.ts"
-  },
-  "files": [
-    "src",
-    "README.md"
-  ],
   "workspaces": {
     "packages": [
       "packages/*"
@@ -34,21 +10,21 @@
   "scripts": {
     "check-types": "tsc --noEmit -p tsconfig.json",
     "test": "bun test",
-    "lint": "oxlint -c .oxlintrc.json -f unix src test packages && dprint check",
-    "lint-fix": "oxlint -c .oxlintrc.json --fix src test packages && dprint fmt",
+    "lint": "oxlint -c .oxlintrc.json -f unix packages test && dprint check",
+    "lint-fix": "oxlint -c .oxlintrc.json --fix packages test && dprint fmt",
     "check": "bun run lint && bun run check-types && bun run test",
+    "pack:release": "bash scripts/pack-release.sh",
     "effect:diagnostics": "effect-language-service diagnostics --format json",
     "prepare": "effect-language-service patch && (lefthook install || true)"
   },
-  "peerDependencies": {
-    "effect": "^4.1.4"
-  },
   "devDependencies": {
     "@effect/language-service": "0.87.5",
+    "@etsc/core": "workspace:*",
     "@oxlint/plugins": "^1.93.0",
     "@types/bun": "latest",
     "dprint": "^0.64.3",
     "effect": "^4.1.4",
+    "effect-ts-cordis": "workspace:*",
     "lefthook": "^2.2.2",
     "oxlint": "^1.93.0",
     "typescript": "^6.0.3"

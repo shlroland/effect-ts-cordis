@@ -3,8 +3,8 @@
  * Compat C2a.1 — context intercepts + fiber.inject config via resolveIntercept.
  */
 import { describe, expect, test } from "bun:test"
-import { Service } from "../../../src/bridge/Service.ts"
-import * as EngineContext from "../../../src/engine/EngineContext.ts"
+import { Service } from "../../../packages/core/src/bridge/Service.ts"
+import * as EngineContext from "../../../packages/core/src/engine/EngineContext.ts"
 import { type CompatContext, createRoot, destroyRoot } from "./harness.ts"
 
 interface Config {

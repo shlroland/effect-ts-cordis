@@ -1,5 +1,5 @@
 import { Effect, Option, Schema, Stream } from "effect"
-import * as Instance from "../src/engine/Instance.ts"
+import * as Instance from "../packages/core/src/engine/Instance.ts"
 
 class UnexpectedStatus extends Schema.TaggedError<UnexpectedStatus>()("UnexpectedStatus", {
   instance: Schema.String,

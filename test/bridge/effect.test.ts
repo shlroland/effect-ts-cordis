@@ -3,11 +3,11 @@
  */
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Exit, Scope } from "effect"
-import * as Context from "../../src/bridge/Context.ts"
-import { Service } from "../../src/bridge/Service.ts"
-import * as Instance from "../../src/engine/Instance.ts"
-import * as Plugin from "../../src/engine/Plugin.ts"
-import * as App from "../../src/runtime/App.ts"
+import * as Context from "../../packages/core/src/bridge/Context.ts"
+import { Service } from "../../packages/core/src/bridge/Service.ts"
+import * as Instance from "../../packages/core/src/engine/Instance.ts"
+import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
+import * as App from "../../packages/core/src/runtime/App.ts"
 
 const probeCleanup = { cleaned: false }
 

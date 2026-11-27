@@ -3,7 +3,7 @@
  * Compat C1 — on/emit/bail/serial/waterfall; skip once/dispatch/filter/logger.
  */
 import { describe, expect, mock, test } from "bun:test"
-import { type Context, filter } from "../../../src/bridge/Context.ts"
+import { type Context, filter } from "../../../packages/core/src/bridge/Context.ts"
 import { createRoot, destroyRoot } from "./harness.ts"
 import { event } from "./utils.ts"
 

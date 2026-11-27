@@ -3,7 +3,7 @@
  * Compat — H1 unlocks dispose status sequence; rest stays skipped.
  */
 import { describe, expect, mock, test } from "bun:test"
-import { FiberState } from "../../../src/bridge/FiberState.ts"
+import { FiberState } from "../../../packages/core/src/bridge/FiberState.ts"
 import { type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 
 describe("Fiber", () => {

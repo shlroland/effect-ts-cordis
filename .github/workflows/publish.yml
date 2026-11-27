@@ -1,14 +1,5 @@
 name: publish
 
-# Publishes effect-ts-cordis to npm via OIDC trusted publishing.
-# First version must be published manually (trusted publisher needs an existing package).
-# Afterwards: bump package.json version → commit → tag vX.Y.Z → push tag.
-#
-# npm Trusted Publisher (after first manual publish):
-#   Package → Settings → Trusted Publisher → GitHub Actions
-#   Owner: shlroland  Repo: effect-ts-cordis  Workflow: publish.yml
-#   Allow: npm publish (and optionally npm dist-tag)
-
 on:
   push:
     tags:
@@ -16,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Run check + pack only; do not npm publish"
+        description: "Check and pack without publishing"
         type: boolean
         default: true
 
@@ -54,25 +45,36 @@ jobs:
       - name: Check
         run: bun run check
 
-      - name: Verify tag matches package.json version
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Pack and verify both packages
         run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME#v}"
-          PKG="$(node -p "require('./package.json').version")"
-          if [ "$TAG" != "$PKG" ]; then
-            echo "Tag v${TAG} does not match package.json version ${PKG}"
-            exit 1
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            bun run pack:release "${GITHUB_REF_NAME#v}"
+          else
+            bun run pack:release
           fi
-          echo "Publishing effect-ts-cordis@${PKG}"
-
-      - name: Pack
-        run: npm pack --dry-run
 
       - name: Publish to npm
         if: >-
-          startsWith(github.ref, 'refs/tags/v') ||
-          (github.event_name == 'workflow_dispatch' && inputs.dry_run == 'false')
-        run: npm publish --access public
-        # No NODE_AUTH_TOKEN: OIDC trusted publishing authenticates.
-        # Provenance is generated automatically for public repos + trusted publish.
+          (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+          (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+        run: |
+          set -euo pipefail
+
+          version="$(bun -p 'require("./packages/core/package.json").version')"
+
+          publish() {
+            local package="$1" tarball="$2" result
+            if result="$(npm view "$package@$version" version --json --prefer-online)"; then
+              echo "$package@$version is already published."
+              return
+            fi
+            if ! jq -e '.error.code == "E404"' <<<"$result" >/dev/null; then
+              echo "Could not check $package@$version on npm." >&2
+              return 1
+            fi
+            npm publish "$tarball" --access public
+          }
+
+          publish @etsc/core ./dist/release/etsc-core.tgz
+          npm view "@etsc/core@$version" version --prefer-online
+          publish effect-ts-cordis ./dist/release/effect-ts-cordis.tgz

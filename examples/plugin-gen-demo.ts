@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import assert from "node:assert/strict"
-import * as Plugin from "../src/engine/Plugin.ts"
-import * as App from "../src/runtime/App.ts"
+import * as Plugin from "../packages/core/src/engine/Plugin.ts"
+import * as App from "../packages/core/src/runtime/App.ts"
 import { Bot, BotLive, DatabaseLive } from "./NativePlugins.ts"
 
 const AppLive = BotLive.pipe(Plugin.provide(DatabaseLive))

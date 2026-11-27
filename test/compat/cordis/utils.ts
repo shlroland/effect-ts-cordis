@@ -1,7 +1,7 @@
 /**
  * Upstream: cordiverse/cordis packages/core/tests/utils.ts (C0/C1 subset).
  */
-import { Service } from "../../../src/bridge/Service.ts"
+import { Service } from "../../../packages/core/src/bridge/Service.ts"
 import type { CompatContext } from "./harness.ts"
 import { withRoot } from "./harness.ts"
 

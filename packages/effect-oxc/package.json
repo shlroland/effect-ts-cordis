@@ -1,5 +1,5 @@
 {
-  "name": "@effect-ts-cordis/effect-oxc",
+  "name": "@etsc/effect-oxc",
   "version": "0.0.0",
   "private": true,
   "type": "module",

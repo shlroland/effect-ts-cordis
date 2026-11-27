@@ -2,7 +2,7 @@
  * Compat C2a.1 — `ctx.inject` wait + Service.init Active gate.
  */
 import { describe, expect, mock, test } from "bun:test"
-import { Service } from "../../../src/bridge/Service.ts"
+import { Service } from "../../../packages/core/src/bridge/Service.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 import { event, sleep } from "./utils.ts"
 

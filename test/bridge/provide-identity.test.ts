@@ -3,13 +3,13 @@
  */
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import * as Context from "../../src/bridge/Context.ts"
-import * as EngineContext from "../../src/engine/EngineContext.ts"
-import * as Events from "../../src/engine/Events.ts"
-import * as Instance from "../../src/engine/Instance.ts"
-import * as Plugin from "../../src/engine/Plugin.ts"
-import * as Registry from "../../src/engine/Registry.ts"
-import type * as App from "../../src/runtime/App.ts"
+import * as Context from "../../packages/core/src/bridge/Context.ts"
+import * as EngineContext from "../../packages/core/src/engine/EngineContext.ts"
+import * as Events from "../../packages/core/src/engine/Events.ts"
+import * as Instance from "../../packages/core/src/engine/Instance.ts"
+import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
+import * as Registry from "../../packages/core/src/engine/Registry.ts"
+import type * as App from "../../packages/core/src/runtime/App.ts"
 
 interface Db {
   readonly query: (sql: string) => string

@@ -3,23 +3,29 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "effect-ts-cordis",
+      "name": "@etsc/monorepo",
       "devDependencies": {
         "@effect/language-service": "0.87.5",
+        "@etsc/core": "workspace:*",
         "@oxlint/plugins": "^1.93.0",
         "@types/bun": "latest",
         "dprint": "^0.64.3",
         "effect": "^4.1.4",
+        "effect-ts-cordis": "workspace:*",
         "lefthook": "^2.2.2",
         "oxlint": "^1.93.0",
         "typescript": "^6.0.3",
       },
+    },
+    "packages/core": {
+      "name": "@etsc/core",
+      "version": "1.1.0",
       "peerDependencies": {
         "effect": "^4.1.4",
       },
     },
     "packages/effect-oxc": {
-      "name": "@effect-ts-cordis/effect-oxc",
+      "name": "@etsc/effect-oxc",
       "version": "0.0.0",
       "dependencies": {
         "@oxlint/plugins": "^1.93.0",
@@ -27,6 +33,16 @@
       },
       "devDependencies": {
         "@types/node": "^26.6.6",
+      },
+    },
+    "packages/effect-ts-cordis": {
+      "name": "effect-ts-cordis",
+      "version": "1.1.0",
+      "dependencies": {
+        "@etsc/core": "workspace:*",
+      },
+      "peerDependencies": {
+        "effect": "^4.1.4",
       },
     },
   },
@@ -69,9 +85,11 @@
 
     "@dprint/win32-x64": ["@dprint/win32-x64@0.64.3", "", { "os": "win32", "cpu": "x64" }, "sha512-i5yc2BcaLYX8MpvkfCSdIrbEic84AF1t7dKgJCB40m6ckxPUFygMkujfAGHLY4NNE+Q9i9RmRx6N0AiUBwcNVg=="],
 
-    "@effect-ts-cordis/effect-oxc": ["@effect-ts-cordis/effect-oxc@workspace:packages/effect-oxc"],
-
     "@effect/language-service": ["@effect/language-service@0.87.5", "", { "bin": { "effect-language-service": "cli.js" } }, "sha512-np/zJgk71/PyHxtoqyUKLYcpQhoRBI+L6+1Z0ILk35JSQ/lvXzwlwOwddYZLDkeC4bdF2ukKekqKlla/F88R5w=="],
+
+    "@etsc/core": ["@etsc/core@workspace:packages/core"],
+
+    "@etsc/effect-oxc": ["@etsc/effect-oxc@workspace:packages/effect-oxc"],
 
     "@oxlint/binding-android-arm-eabi": ["@oxlint/binding-android-arm-eabi@1.94.0", "", { "os": "android", "cpu": "arm" }, "sha512-730FKSBsKg/NawYnpI3gXRroXptOVqY32iYBPLUZaSx0vgYzOeiNtwojZL4gJdzo9wDvHUlstShmGRHrWcbRYg=="],
 
@@ -122,6 +140,8 @@
     "dprint": ["dprint@0.64.3", "", { "optionalDependencies": { "@dprint/android-arm64": "0.64.3", "@dprint/android-x64": "0.64.3", "@dprint/darwin-arm64": "0.64.3", "@dprint/darwin-x64": "0.64.3", "@dprint/freebsd-arm64": "0.64.3", "@dprint/freebsd-x64": "0.64.3", "@dprint/linux-arm64-glibc": "0.64.3", "@dprint/linux-arm64-musl": "0.64.3", "@dprint/linux-loong64-glibc": "0.64.3", "@dprint/linux-loong64-musl": "0.64.3", "@dprint/linux-ppc64-glibc": "0.64.3", "@dprint/linux-ppc64-musl": "0.64.3", "@dprint/linux-riscv64-glibc": "0.64.3", "@dprint/linux-riscv64-musl": "0.64.3", "@dprint/linux-s390x-glibc": "0.64.3", "@dprint/linux-x64-glibc": "0.64.3", "@dprint/linux-x64-musl": "0.64.3", "@dprint/win32-arm64": "0.64.3", "@dprint/win32-x64": "0.64.3" }, "hasInstallScript": true, "bin": { "dprint": "bin.cjs" } }, "sha512-/ENhr1iBM1ZfDBdLRCwSuOZ6SCv6cN6Tl3xvtJDHJbFJYjiYy6AHrzPtU/FSCvEG16YTcCNqkO/xDBxaDHIh8w=="],
 
     "effect": ["effect@4.1.4", "", {}, "sha512-Tgrv/9FN+TZYyOn8XSli+fVqAfwDrDAkiX5Uu9vztINb675VTQdhD0gWI5Kzvhlh9QqzjZvw72iugqw5pwoghQ=="],
+
+    "effect-ts-cordis": ["effect-ts-cordis@workspace:packages/effect-ts-cordis"],
 
     "lefthook": ["lefthook@2.2.2", "", { "optionalDependencies": { "lefthook-android-arm64": "2.2.2", "lefthook-darwin-arm64": "2.2.2", "lefthook-darwin-x64": "2.2.2", "lefthook-freebsd-arm64": "2.2.2", "lefthook-freebsd-x64": "2.2.2", "lefthook-linux-arm64": "2.2.2", "lefthook-linux-x64": "2.2.2", "lefthook-openbsd-arm64": "2.2.2", "lefthook-openbsd-x64": "2.2.2", "lefthook-windows-arm64": "2.2.2", "lefthook-windows-x64": "2.2.2" }, "hasInstallScript": true, "bin": { "lefthook": "bin/index.js" } }, "sha512-37fYHAhL12r1twaEV0PA5TwoIT491eTGGYjhhXxlYNMq3DSkiGZBQ++Jfk5maXj0vq52NRauLtMikBKtbNJs3Q=="],
 

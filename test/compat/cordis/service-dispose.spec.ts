@@ -4,9 +4,9 @@
  */
 import { describe, expect, mock, test } from "bun:test"
 import { Effect } from "effect"
-import { Service } from "../../../src/bridge/Service.ts"
-import * as Instance from "../../../src/engine/Instance.ts"
-import * as Registry from "../../../src/engine/Registry.ts"
+import { Service } from "../../../packages/core/src/bridge/Service.ts"
+import * as Instance from "../../../packages/core/src/engine/Instance.ts"
+import * as Registry from "../../../packages/core/src/engine/Registry.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 
 const setImmediate = () => new Promise<void>((r) => setTimeout(r, 0))

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Context, Effect } from "effect"
-import * as Plugin from "../../src/engine/Plugin.ts"
+import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import { run } from "../utils/run.ts"
 
 interface Db {

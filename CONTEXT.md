@@ -68,7 +68,7 @@ A plain object (`Readonly<Record<string, unknown>>`) used as one intercept layer
 _Avoid_: arrays, scalars, or class instances as fragments
 
 **EventMap**:
-Ambient empty interface for event name → `{ payload, error }` specs (Cordis-style declaration merging). Plugins/apps extend with `declare module "effect-ts-cordis/engine/Events/EventMap" { interface EventMap { ready: { payload: …; error: … } } }`. Default for `Events.make()` / `yield* Events.Events`. Helpers: `EventPayload` / `EventError` / `EventSpec`.
+Ambient empty interface for event name → `{ payload, error }` specs (Cordis-style declaration merging). Plugins/apps extend with `declare module "@etsc/core/event-map" { interface EventMap { ready: { payload: …; error: … } } }`. Default for `Events.make()` / `yield* Events.Events`. Helpers: `EventPayload` / `EventError` / `EventSpec`.
 _Avoid_: flat payload-only entries; putting sample events in library core; augmenting the barrel instead of `EventMap.ts`
 
 **Events**:

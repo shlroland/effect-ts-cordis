@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Option, Ref } from "effect"
-import * as Events from "../../src/engine/Events.ts"
+import * as Events from "../../packages/core/src/engine/Events.ts"
 
 interface AppEvents {
   readonly ready: {

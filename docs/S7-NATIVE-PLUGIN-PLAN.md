@@ -14,7 +14,7 @@
 | 应用入口    | 用 `Plugin.provide` 或 `Plugin.mergeAll` 组图。在应用 Scope 中用 `App.launch` 启动整图。需要独立挂载或卸载时，宿主用 `Instance.use` 和 `Instance.dispose` 管理实例。 |
 | Cordis 接入 | 宿主用 `Context.from(launched)` 附加门面。兼容服务的键与原生标识对齐，服务接口以真实插件提供的形状为准。                                                             |
 
-依赖数组和正文里的 `yield*` 使用同一组服务标识。类型检查会发现生成器使用了数组漏列的服务。普通 Effect Layer 适合提供应用级基础设施，参与动态依赖等待的服务由 Plugin 注册到 Registry。[现有依赖 API](../src/engine/Plugin/internal/core.ts) · [启动 API](../src/runtime/internal/launch.ts)
+依赖数组和正文里的 `yield*` 使用同一组服务标识。类型检查会发现生成器使用了数组漏列的服务。普通 Effect Layer 适合提供应用级基础设施，参与动态依赖等待的服务由 Plugin 注册到 Registry。[现有依赖 API](../packages/core/src/engine/Plugin/internal/core.ts) · [启动 API](../packages/core/src/runtime/internal/launch.ts)
 
 ## PR 1 验证纯原生插件的完整生命周期
 

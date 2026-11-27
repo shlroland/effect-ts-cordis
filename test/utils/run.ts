@@ -2,10 +2,10 @@ import { Effect, Stream } from "effect"
 
 export const run = <A, E>(effect: Effect.Effect<A, E>): A => Effect.runSync(effect)
 
-import type { Context } from "../../src/bridge/Context.ts"
-import * as Instance from "../../src/engine/Instance.ts"
-import type * as Plugin from "../../src/engine/Plugin.ts"
-import * as Registry from "../../src/engine/Registry.ts"
+import type { Context } from "../../packages/core/src/bridge/Context.ts"
+import * as Instance from "../../packages/core/src/engine/Instance.ts"
+import type * as Plugin from "../../packages/core/src/engine/Plugin.ts"
+import * as Registry from "../../packages/core/src/engine/Registry.ts"
 
 export const mountNative = (ctx: Context, graph: Plugin.PluginGraph<any, any, any>, name: string) =>
   Effect.gen(function*() {

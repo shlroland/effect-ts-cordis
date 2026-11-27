@@ -3,10 +3,10 @@
  */
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import * as Context from "../../src/bridge/Context.ts"
-import { Service } from "../../src/bridge/Service.ts"
-import * as EngineContext from "../../src/engine/EngineContext.ts"
-import * as Instance from "../../src/engine/Instance.ts"
+import * as Context from "../../packages/core/src/bridge/Context.ts"
+import { Service } from "../../packages/core/src/bridge/Service.ts"
+import * as EngineContext from "../../packages/core/src/engine/EngineContext.ts"
+import * as Instance from "../../packages/core/src/engine/Instance.ts"
 
 class RealmProbe extends Service {
   static override readonly provide = "probe"

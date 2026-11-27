@@ -3,10 +3,10 @@
  */
 import { describe, expect, test } from "bun:test"
 import { Effect, Exit } from "effect"
-import * as Context from "../../src/bridge/Context.ts"
-import * as Instance from "../../src/engine/Instance.ts"
-import * as Plugin from "../../src/engine/Plugin.ts"
-import * as App from "../../src/runtime/App.ts"
+import * as Context from "../../packages/core/src/bridge/Context.ts"
+import * as Instance from "../../packages/core/src/engine/Instance.ts"
+import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
+import * as App from "../../packages/core/src/runtime/App.ts"
 
 const Database = Plugin.service<{ readonly query: (s: string) => string }>("database")
 const DatabaseLive = Plugin.effect(Database, function*() {

@@ -3,8 +3,8 @@
  * Compat C2a — isolation realms + inject admission / wait.
  */
 import { describe, expect, mock, test } from "bun:test"
-import { Service } from "../../../src/bridge/Service.ts"
-import * as EngineContext from "../../../src/engine/EngineContext.ts"
+import { Service } from "../../../packages/core/src/bridge/Service.ts"
+import * as EngineContext from "../../../packages/core/src/engine/EngineContext.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 import { event, sleep } from "./utils.ts"
 

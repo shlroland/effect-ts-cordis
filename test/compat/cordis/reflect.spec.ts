@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import { types } from "node:util"
-import * as Context from "../../../src/bridge/Context.ts"
+import * as Context from "../../../packages/core/src/bridge/Context.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 
 describe("Reflect", () => {

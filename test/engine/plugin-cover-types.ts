@@ -3,7 +3,7 @@
  * Loaded by `tsc --noEmit`; not executed by bun test.
  */
 import { Context, Effect, Layer } from "effect"
-import * as Plugin from "../../src/engine/Plugin.ts"
+import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 
 interface Db {
   readonly query: (sql: string) => string

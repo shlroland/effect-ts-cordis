@@ -3,7 +3,7 @@
  * Compat C2b — imported for skip matrix; unlock when surface lands.
  */
 import { describe, expect, test } from "bun:test"
-import { FiberState } from "../../../src/bridge/FiberState.ts"
+import { FiberState } from "../../../packages/core/src/bridge/FiberState.ts"
 import { type CompatContext, createRoot, destroyRoot } from "./harness.ts"
 
 describe("Update", () => {

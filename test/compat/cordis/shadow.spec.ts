@@ -3,8 +3,8 @@
  * Compat C2b — use/def shadow Context pairing via getTraceable.
  */
 import { describe, expect, test } from "bun:test"
-import type { Context } from "../../../src/bridge/internal/core/types.ts"
-import { Service, symbols } from "../../../src/bridge/Service.ts"
+import type { Context } from "../../../packages/core/src/bridge/internal/core/types.ts"
+import { Service, symbols } from "../../../packages/core/src/bridge/Service.ts"
 import { type CompatContext, createRoot, destroyRoot } from "./harness.ts"
 
 describe("Traceable caller", () => {

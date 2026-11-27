@@ -21,4 +21,4 @@ At the pinned DSH revision, Cordis rejects a duplicate provision even from the s
 
 Explicit reload requests run in order. The DSH implementation can coalesce updates while an activation is unloading. The compatibility suite tracks that difference in `update.spec.ts`. [Update spec](../test/compat/cordis/update.spec.ts)
 
-The facade omits Cordis's `fiber.getEffects()` diagnostics. It accepts the optional label in `ctx.effect(execute, label)` for source compatibility. Effect Scope owns disposer execution. [Effect adapter](../src/bridge/internal/core/effect.ts)
+The facade omits Cordis's `fiber.getEffects()` diagnostics. It accepts the optional label in `ctx.effect(execute, label)` for source compatibility. Effect Scope owns disposer execution. [Effect adapter](../packages/core/src/bridge/internal/core/effect.ts)

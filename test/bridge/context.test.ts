@@ -4,10 +4,10 @@ import { mountNative } from "../utils/run.ts"
  */
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import * as Context from "../../src/bridge/Context.ts"
-import { getCordisUid } from "../../src/bridge/internal/lifecycleEvents.ts"
-import * as Instance from "../../src/engine/Instance.ts"
-import * as Plugin from "../../src/engine/Plugin.ts"
+import * as Context from "../../packages/core/src/bridge/Context.ts"
+import { getCordisUid } from "../../packages/core/src/bridge/internal/lifecycleEvents.ts"
+import * as Instance from "../../packages/core/src/engine/Instance.ts"
+import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 
 interface Db {
   readonly query: (sql: string) => string

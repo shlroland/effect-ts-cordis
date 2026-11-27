@@ -1,6 +1,6 @@
 import { Effect, Exit, Scope } from "effect"
-import * as Context from "../../../src/bridge/Context.ts"
-import type { CordisFiber } from "../../../src/bridge/internal/fiberControl.ts"
+import * as Context from "../../../packages/core/src/bridge/Context.ts"
+import type { CordisFiber } from "../../../packages/core/src/bridge/internal/fiberControl.ts"
 
 const rootScopes = new WeakMap<Context.Context, Scope.Closeable>()
 

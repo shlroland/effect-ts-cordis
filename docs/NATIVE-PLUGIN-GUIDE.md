@@ -16,9 +16,9 @@ bun examples/mixed-plugin-demo.ts
 
 ## 让 Scope 管理资源
 
-在插件的初始化 Effect 中用 `Effect.acquireRelease` 获取和释放资源，或用 `Effect.addFinalizer` 注册清理。实例卸载时会关闭本轮激活的 Scope。依赖撤回后，消费者先完成清理，再释放提供者的资源。需要该依赖的实例会等待它重新可用。[实例监督循环](../src/engine/Instance/internal/supervise.ts)
+在插件的初始化 Effect 中用 `Effect.acquireRelease` 获取和释放资源，或用 `Effect.addFinalizer` 注册清理。实例卸载时会关闭本轮激活的 Scope。依赖撤回后，消费者先完成清理，再释放提供者的资源。需要该依赖的实例会等待它重新可用。[实例监督循环](../packages/core/src/engine/Instance/internal/supervise.ts)
 
-在 `Effect.scoped` 内调用 `App.launch`。它等待图里的插件进入 `Active`，并返回该应用的 Registry。Scope 关闭时应用释放挂载树。启动失败时，检查 `ChildFailed` 或 `LaunchTimeout`。管理动态挂载时，可通过 Instance 的 `status` 和 `waitReason` 查看状态与缺失依赖。[启动 API](../src/runtime/internal/launch.ts)
+在 `Effect.scoped` 内调用 `App.launch`。它等待图里的插件进入 `Active`，并返回该应用的 Registry。Scope 关闭时应用释放挂载树。启动失败时，检查 `ChildFailed` 或 `LaunchTimeout`。管理动态挂载时，可通过 Instance 的 `status` 和 `waitReason` 查看状态与缺失依赖。[启动 API](../packages/core/src/runtime/internal/launch.ts)
 
 ## 在同一宿主中挂载两个 realm
 

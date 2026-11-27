@@ -3,7 +3,7 @@
  * Compat C2b — nested service projection via Service.tracker.associate.
  */
 import { describe, expect, test } from "bun:test"
-import { Service } from "../../../src/bridge/Service.ts"
+import { Service } from "../../../packages/core/src/bridge/Service.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 
 describe("Association", () => {

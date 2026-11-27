@@ -3,9 +3,9 @@
  */
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import type * as Instance from "../../src/engine/Instance.ts"
-import * as Plugin from "../../src/engine/Plugin.ts"
-import * as App from "../../src/runtime/App.ts"
+import type * as Instance from "../../packages/core/src/engine/Instance.ts"
+import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
+import * as App from "../../packages/core/src/runtime/App.ts"
 
 interface Db {
   readonly query: (sql: string) => string

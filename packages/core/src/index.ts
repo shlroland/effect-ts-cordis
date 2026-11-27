@@ -2,7 +2,7 @@
  * Public surface — Effect-style module namespaces.
  *
  * ```ts
- * import { App, EngineContext, Events, Instance, Plugin, Registry, ServiceConfig } from "effect-ts-cordis"
+ * import { App, EngineContext, Events, Instance, Plugin, Registry, ServiceConfig } from "@etsc/core"
  *
  * const Database = Plugin.service<Db>("database")
  * const ctx = EngineContext.intercept(

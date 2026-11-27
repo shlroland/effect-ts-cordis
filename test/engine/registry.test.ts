@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Context, Deferred, Effect, Fiber, Option, Ref, Stream } from "effect"
-import * as InstanceId from "../../src/engine/Instance/internal/id.ts"
-import * as Plugin from "../../src/engine/Plugin.ts"
-import * as Registry from "../../src/engine/Registry.ts"
+import * as InstanceId from "../../packages/core/src/engine/Instance/internal/id.ts"
+import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
+import * as Registry from "../../packages/core/src/engine/Registry.ts"
 import { run } from "../utils/run.ts"
 
 interface Db {

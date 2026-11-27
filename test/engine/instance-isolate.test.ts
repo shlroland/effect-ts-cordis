@@ -6,10 +6,10 @@
  */
 import { describe, expect, test } from "bun:test"
 import { type Duration, Effect } from "effect"
-import * as EngineContext from "../../src/engine/EngineContext.ts"
-import * as Instance from "../../src/engine/Instance.ts"
-import * as Plugin from "../../src/engine/Plugin.ts"
-import * as Registry from "../../src/engine/Registry.ts"
+import * as EngineContext from "../../packages/core/src/engine/EngineContext.ts"
+import * as Instance from "../../packages/core/src/engine/Instance.ts"
+import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
+import * as Registry from "../../packages/core/src/engine/Registry.ts"
 
 interface Db {
   readonly query: (sql: string) => string

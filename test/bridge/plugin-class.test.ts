@@ -4,12 +4,12 @@ import { mountNative } from "../utils/run.ts"
  */
 import { describe, expect, test } from "bun:test"
 import { Effect, Exit } from "effect"
-import * as Context from "../../src/bridge/Context.ts"
-import { Inject } from "../../src/bridge/internal/fiberInject.ts"
-import { Service, symbols } from "../../src/bridge/Service.ts"
-import * as Instance from "../../src/engine/Instance.ts"
-import * as Plugin from "../../src/engine/Plugin.ts"
-import * as App from "../../src/runtime/App.ts"
+import * as Context from "../../packages/core/src/bridge/Context.ts"
+import { Inject } from "../../packages/core/src/bridge/internal/fiberInject.ts"
+import { Service, symbols } from "../../packages/core/src/bridge/Service.ts"
+import * as Instance from "../../packages/core/src/engine/Instance.ts"
+import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
+import * as App from "../../packages/core/src/runtime/App.ts"
 
 interface Db {
   readonly query: (sql: string) => string

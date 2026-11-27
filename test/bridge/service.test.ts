@@ -3,9 +3,9 @@
  */
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import * as Context from "../../src/bridge/Context.ts"
-import { Service, symbols } from "../../src/bridge/Service.ts"
-import * as Instance from "../../src/engine/Instance.ts"
+import * as Context from "../../packages/core/src/bridge/Context.ts"
+import { Service, symbols } from "../../packages/core/src/bridge/Service.ts"
+import * as Instance from "../../packages/core/src/engine/Instance.ts"
 
 class Counter extends Service {
   static override readonly provide = "counter"

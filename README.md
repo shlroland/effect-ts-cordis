@@ -1,34 +1,34 @@
 # effect-ts-cordis
 
-Effect v4 library created by create-effect-t-stack (`--template library`).
-
-- Runtime: bun
-- Package manager: bun
-- Template: library (publishable single package)
-- Auth / database / frontend: none
+An Effect v4 plugin runtime with a Cordis compatibility bridge. The repository uses Bun workspaces.
 
 ## Install
 
+For new projects, install the core package with its Effect peer dependency.
+
 ```sh
-bun add effect-ts-cordis
-# peer: effect@^4
+bun add @etsc/core 'effect@^4.1.4'
 ```
 
-## Scripts
+Existing projects can keep importing from `effect-ts-cordis`. That package forwards the original entry points to the same version of `@etsc/core`.
 
-- `bun install` — install dependencies
-- `bun run check` — lint, typecheck, and test
-- `bun run test` — run `bun test`
+New plugins can declare events with `declare module "@etsc/core/event-map"`. Existing declarations at `effect-ts-cordis/engine/Events/EventMap` still contribute to `Events`.
 
-## Publish
+## Develop
 
-Releases are tag-driven via [`.github/workflows/publish.yml`](.github/workflows/publish.yml) (npm OIDC trusted publishing).
+- `bun install` installs the workspace dependencies.
+- `bun run check` runs lint, type checking, and tests.
+- `bun run pack:release` prepares both tarballs in `dist/release` and checks them in a separate Bun project.
 
-1. First publish is **manual** (`npm publish --access public`) so the npm package exists.
-2. On npm: Package → Settings → Trusted Publisher → GitHub Actions\
-   Owner `shlroland`, Repo `effect-ts-cordis`, Workflow `publish.yml`.
-3. Afterwards: bump `package.json` version → commit → `git tag vX.Y.Z` → `git push origin vX.Y.Z`.
+## Release
+
+The [publish workflow](.github/workflows/publish.yml) verifies both tarballs, publishes `@etsc/core`, then publishes `effect-ts-cordis` through npm trusted publishing.
+
+1. Set the same version in both public workspace manifests and run `bun install` to update the lockfile.
+2. For the first core release, run `bun run pack:release` and publish with `npm publish ./dist/release/etsc-core.tgz --access public` using an account with write access to `@etsc`.
+3. In both npm packages' settings, authorize the GitHub Actions trusted publisher for owner `shlroland`, repository `effect-ts-cordis`, and workflow `publish.yml`. Allow `npm publish`.
+4. Commit the release changes, then create and push the matching `vX.Y.Z` tag. The workflow skips versions already published.
 
 ## Nix (optional)
 
-- `nix develop` — Bun + Node LTS + pnpm/yarn via `flake.nix`
+Run `nix develop` to open the development shell.

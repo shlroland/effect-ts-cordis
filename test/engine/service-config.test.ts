@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import * as EngineContext from "../../src/engine/EngineContext.ts"
-import * as ServiceConfig from "../../src/engine/ServiceConfig.ts"
+import * as EngineContext from "../../packages/core/src/engine/EngineContext.ts"
+import * as ServiceConfig from "../../packages/core/src/engine/ServiceConfig.ts"
 import { run } from "../utils/run.ts"
 
 describe("ServiceConfig", () => {

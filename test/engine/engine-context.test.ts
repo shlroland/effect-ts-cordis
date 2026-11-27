@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import * as EngineContext from "../../src/engine/EngineContext.ts"
-import * as Plugin from "../../src/engine/Plugin.ts"
-import * as Registry from "../../src/engine/Registry.ts"
+import * as EngineContext from "../../packages/core/src/engine/EngineContext.ts"
+import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
+import * as Registry from "../../packages/core/src/engine/Registry.ts"
 import { run } from "../utils/run.ts"
 
 interface Db {

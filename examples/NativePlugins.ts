@@ -1,6 +1,6 @@
 import { Database as SQLite } from "bun:sqlite"
 import { Effect, Schema } from "effect"
-import * as Plugin from "../src/engine/Plugin.ts"
+import * as Plugin from "../packages/core/src/engine/Plugin.ts"
 
 export class DatabaseError extends Schema.TaggedError<DatabaseError>()("DatabaseError", {
   operation: Schema.Literals(["open", "query"]),

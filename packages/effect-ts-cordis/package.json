@@ -1,0 +1,35 @@
+{
+  "name": "effect-ts-cordis",
+  "version": "1.1.0",
+  "description": "Compatibility entry point for the @etsc/core Effect v4 library.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shlroland/effect-ts-cordis.git"
+  },
+  "bugs": {
+    "url": "https://github.com/shlroland/effect-ts-cordis/issues"
+  },
+  "homepage": "https://github.com/shlroland/effect-ts-cordis#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "effect": "^4.1.4"
+  },
+  "dependencies": {
+    "@etsc/core": "workspace:*"
+  }
+}
