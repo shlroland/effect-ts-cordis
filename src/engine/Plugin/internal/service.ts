@@ -1,4 +1,5 @@
 import { type Context, type Effect, Schema } from "effect"
+import { type Pipeable, Prototype as PipeablePrototype } from "effect/Pipeable"
 
 export const PluginServiceBrand: unique symbol = Symbol.for("effect-ts-cordis/PluginService")
 
@@ -12,12 +13,18 @@ export type PluginService<Shape> = Context.Service<Shape, Shape> & {
 
 type NamedTags = Readonly<Record<string, PluginService<any>>>
 
-export type Dependencies<Tags extends NamedTags = NamedTags> = Readonly<Tags> & {
+export type Dependencies<Tags extends NamedTags = Record<never, never>> = Readonly<Tags> & Pipeable & {
   readonly [DependenciesBrand]: true
 }
 
-export const dependencies = <const Tags extends NamedTags>(tags: Tags): Dependencies<Tags> => {
-  const grouped: Dependencies<Tags> = { ...tags, [DependenciesBrand]: true }
+export const dependencies = <const Tags extends NamedTags>(
+  tags: Tags & { readonly pipe?: never }
+): Dependencies<Tags> => {
+  if (Object.hasOwn(tags, "pipe")) {
+    throw new InvalidRequirement({ description: "Plugin dependency names reserve \"pipe\" for composition." })
+  }
+  const grouped: Dependencies<Tags> = { ...tags, pipe: PipeablePrototype.pipe, [DependenciesBrand]: true }
+  Object.defineProperty(grouped, "pipe", { enumerable: false })
   return Object.freeze(grouped)
 }
 

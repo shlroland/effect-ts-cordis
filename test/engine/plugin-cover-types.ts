@@ -91,7 +91,9 @@ const LoggerLive = Plugin.effect(Logger, function*() {
   return { info: (_msg: string) => undefined }
 })
 const Bot = Plugin.service<{ ready: true }>("bot")
-const inject = Plugin.dependencies({ Database, Logger })
+const inject = Plugin.dependencies({ Database }).pipe(
+  (deps) => Plugin.dependencies({ Database: deps.Database, Logger })
+)
 true satisfies Eq<Plugin.IdentifiersOfInput<typeof inject>, Db | Log>
 const BotLive = Plugin.effect(Bot, inject, function*($) {
   true satisfies Eq<typeof $.Database, typeof Database>

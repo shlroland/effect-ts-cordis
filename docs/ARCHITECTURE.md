@@ -381,9 +381,9 @@ S6 解决「别人的 Cordis 插件怎么跑进来」。S7 解决 **我们自己
 
 建议交付（实现时再拆 issue，此处只定方向）：
 
-1. **作者指南**（如 `docs/NATIVE-PLUGIN-GUIDE.md`）：`Plugin.service` / `effect|gen` / `requires` / `provide|merge*` → `App.launch`；何时用 `EngineContext` / `ServiceConfig` / `Events`；Scope 与 dispose；错误与等待调试。
+1. **作者指南**。现有指南覆盖服务、依赖、启动、Scope 清理，以及在同一宿主中挂载 Cordis 插件。[编写原生插件](NATIVE-PLUGIN-GUIDE.md)
 2. **与 Cordis 门面的边界**：原生路径不依赖 Proxy；何时必须走 L3（复用生态）vs 何时应写 L2（新代码、Effect 类型）。
-3. **可运行范例集**：最小 bot、isolate 双 realm、intercept 配置、跨插件事件；可选「同一能力的 Cordis 写法 vs 原生写法」对照。
+3. **可运行范例集**。基础 Bot 使用 Scope 管理数据库连接。双 realm 示例展示 isolate、intercept、跨插件事件和依赖恢复。混合宿主示例展示两种插件互用服务。[基础 Bot](../examples/plugin-gen-demo.ts) · [双 realm](../examples/native-plugin-lifecycle.ts) · [混合宿主](../examples/mixed-plugin-demo.ts)
 4. **（可选）DX 增强**：`$` 注入等见 [PLUGIN-DOLLAR-INJECT.md](PLUGIN-DOLLAR-INJECT.md)——属 S7 候选，不阻塞指南与范例。
 
 **前置**：S6 门面可用且差异表对门面补丁有结论；S7 不重开 L1 语义，只定 **推荐范式与文档/示例**。

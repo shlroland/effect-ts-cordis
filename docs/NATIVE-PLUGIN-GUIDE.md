@@ -1,0 +1,31 @@
+# 编写原生插件
+
+仓库内的新插件用 `Plugin` 声明服务和依赖，由应用入口用 `App.launch` 启动。以下命令在仓库根目录运行。
+
+```sh
+bun examples/plugin-gen-demo.ts
+bun examples/native-plugin-lifecycle.ts
+bun examples/mixed-plugin-demo.ts
+```
+
+## 声明服务和依赖
+
+1. 用 `Plugin.service<T>(name)` 定义服务标识和接口。提供者和消费者从同一个模块导入标识。
+2. 用 `Plugin.effect(Bot, [Database], setup)` 提供服务。数组声明运行时要等待的服务。在 `setup` 中直接用 `yield* Database` 读取服务，并返回 `Bot` 的实现。只有初始化行为的插件用 `Plugin.gen`。
+3. 在应用入口用 `BotLive.pipe(Plugin.provide(DatabaseLive))` 接入提供者。启动之后用 `registry.get(Bot)` 取得服务，再用 `yield* bot.ping()` 执行查询。基础示例用 Bun 的内存 SQLite，输出 `pong` 并验证 Scope 关闭后连接无法继续查询。[服务与插件实现](../examples/NativePlugins.ts) · [启动示例](../examples/plugin-gen-demo.ts)
+
+## 让 Scope 管理资源
+
+在插件的初始化 Effect 中用 `Effect.acquireRelease` 获取和释放资源，或用 `Effect.addFinalizer` 注册清理。实例卸载时会关闭本轮激活的 Scope。依赖撤回后，消费者先完成清理，再释放提供者的资源。需要该依赖的实例会等待它重新可用。[实例监督循环](../src/engine/Instance/internal/supervise.ts)
+
+在 `Effect.scoped` 内调用 `App.launch`。它等待图里的插件进入 `Active`，并返回该应用的 Registry。Scope 关闭时应用释放挂载树。启动失败时，检查 `ChildFailed` 或 `LaunchTimeout`。管理动态挂载时，可通过 Instance 的 `status` 和 `waitReason` 查看状态与缺失依赖。[启动 API](../src/runtime/internal/launch.ts)
+
+## 在同一宿主中挂载两个 realm
+
+1. 用 `EngineContext.isolate` 为 `Database` 和 `Bot` 选择 realm。用 `EngineContext.intercept` 给各 realm 的监听插件提供标签，用 `ServiceConfig.ServiceConfig` 读取并用 Schema 校验。
+2. 用 `Instance.use` 挂载两套插件。传入同一个宿主的 Registry、事件总线和父实例，再为每套插件传入自己的 EngineContext。监听插件通过 `Plugin.requires(Bot)` 声明动态等待，同时从引擎上下文获取配置和事件服务。
+3. 用 `events.parallel` 派发带 realm 的类型化事件并等待处理完成。卸载 East 的 Database 后，East 的 Bot 和监听插件进入 `Pending`，West 仍然响应。重新挂载 East 的 Database 后，East 对下一条事件只响应一次。[双 realm 示例](../examples/native-plugin-lifecycle.ts)
+
+## 挂载现有 Cordis 插件
+
+在宿主入口调用 `Context.from(launched)`，再用 `ctx.plugin` 挂载 Cordis 插件。按相同的服务键和服务接口接入 Registry。示例里的 Cordis 插件提供 Database，原生 Bot 通过 `yield* Database` 使用它。Cordis 消费者通过 `ctx.inject` 等待原生插件提供的查询结果。替换 Cordis Database 后，消费者会显示新结果。[混合宿主示例](../examples/mixed-plugin-demo.ts) · [混合宿主测试](../test/bridge/gold-path.test.ts)

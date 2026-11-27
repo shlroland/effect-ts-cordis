@@ -57,13 +57,15 @@ describe("Plugin.gen", () => {
     expect(node.requirements.map((s) => s.pluginKey)).toEqual(["database", "logger"])
   })
 
-  test("reads a provided service through the inject argument", () => {
-    const inject = Plugin.dependencies({ Database })
-    const node = onlyNode(Plugin.gen(inject, function*($) {
-      yield* Effect.log("hello")
-      const db = yield* $.Database
-      return db.query("select 1")
-    }))
+  test("pipes named dependencies into a plugin and reads the provided service", () => {
+    const graph = Plugin.dependencies({ Database }).pipe((inject) =>
+      Plugin.gen(inject, function*($) {
+        yield* Effect.log("hello")
+        const db = yield* $.Database
+        return db.query("select 1")
+      })
+    )
+    const node = onlyNode(graph)
 
     expect(node.requirements).toEqual([Database])
     const result = run(
