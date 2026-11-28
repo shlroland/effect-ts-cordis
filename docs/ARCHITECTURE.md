@@ -249,9 +249,9 @@ yield * Instance.use(AppLive).pipe(
 4. **图类型** `PluginGraph<Provides, E, R>`：
    - `Provides` — 装进 Registry 的服务并集（`provide` / `merge` 会加宽）
    - `R` — 正文残留 Effect Context（Plugin Tag ∪ ambient）；**不再单独有 Listed**
-5. **两种入口**：
-   - **立即**：数组形式 `gen(requires, fn)` / `effect(tag, requires, fn)` 检查 `R ⊆ IdentifiersOf<Requires>`。命名形式用 `const inject = Plugin.dependencies({ Database, Logger })` 声明等待列表，再用 `gen(inject, function*($) { … })` 或 `effect(tag, inject, function*($) { … })`。正文用 `yield* $.Database` 读取原始 Tag，Effect 推导包含宿主服务的 `R`。
-   - **后置**：`gen(fn)` / `effect(tag, fn)` 再 `Plugin.requires(...)` 只合并值级 requirements，可传入 Tag、Tag 数组或 `inject`。
+5. **原生插件的依赖写法**
+   - 依赖都来自插件服务时，用 `gen([Database], fn)` 或 `effect(tag, [Database], fn)`。正文直接 `yield* Database`，数组形式检查 `R ⊆ IdentifiersOf<Requires>`。
+   - 正文还需要宿主服务时，先用 `gen(fn)` 或 `effect(tag, fn)` 生成单节点图，再用 `.pipe(Plugin.requires(Database))` 声明运行时等待的插件服务。该操作只合并节点的 `requirements`，图的 `R` 继续由正文推导。[原生插件指南](NATIVE-PLUGIN-GUIDE.md#声明服务和依赖)
 6. **`Plugin.provide`**：`Provides = P \| P2`，`R = R2 \| Exclude<R, P2>`。`Effect.provide(Layer)` 只消节点 effect 上的 ambient `R`。
 7. Instance Loading：按值级 `requirements` 等待 → `provideService` → 跑正文；剩余图级 `R` 由宿主补齐。
 

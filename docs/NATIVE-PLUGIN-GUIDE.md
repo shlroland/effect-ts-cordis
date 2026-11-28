@@ -14,6 +14,8 @@ bun examples/mixed-plugin-demo.ts
 2. 用 `Plugin.effect(Bot, [Database], setup)` 提供服务。数组声明运行时要等待的服务。在 `setup` 中直接用 `yield* Database` 读取服务，并返回 `Bot` 的实现。只有初始化行为的插件用 `Plugin.gen`。
 3. 在应用入口用 `BotLive.pipe(Plugin.provide(DatabaseLive))` 接入提供者。启动之后用 `registry.get(Bot)` 取得服务，再用 `yield* bot.ping()` 执行查询。基础示例用 Bun 的内存 SQLite，输出 `pong` 并验证 Scope 关闭后连接无法继续查询。[服务与插件实现](../examples/NativePlugins.ts) · [启动示例](../examples/plugin-gen-demo.ts)
 
+依赖都来自插件服务时，用数组声明，TypeScript 会检查正文使用的服务是否都已列出。正文还需要宿主提供的 `Events`、`ServiceConfig` 或 `Scope` 时，先用 `Plugin.effect` 或 `Plugin.gen` 定义单节点图，再用 `.pipe(Plugin.requires(Database))` 声明运行时要等待的插件服务。调用 `Plugin.provide` 或 `Plugin.mergeAll` 前先声明等待依赖。管道中的 `Plugin.requires` 只追加等待清单，漏列检查由数组形式提供。[监听插件示例](../examples/native-plugin-lifecycle.ts#L28-L42)
+
 ## 让 Scope 管理资源
 
 在插件的初始化 Effect 中用 `Effect.acquireRelease` 获取和释放资源，或用 `Effect.addFinalizer` 注册清理。实例卸载时会关闭本轮激活的 Scope。依赖撤回后，消费者先完成清理，再释放提供者的资源。需要该依赖的实例会等待它重新可用。[实例监督循环](../packages/core/src/engine/Instance/internal/supervise.ts)
