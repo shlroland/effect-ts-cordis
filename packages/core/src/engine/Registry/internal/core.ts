@@ -1,6 +1,7 @@
-import { Context, Deferred, Effect, Layer, Option, PubSub, Schema, Stream } from "effect"
+import { Context, Deferred, Effect, Layer, Match, Option, Predicate, Schema, type Stream } from "effect"
 import type * as InstanceId from "../../Instance/internal/id.ts"
 import type { InstanceStatus } from "../../Instance/internal/lifecycle.ts"
+import * as Changes from "./Changes.ts"
 import * as Realm from "./realm.ts"
 
 export { DefaultRealm, type RealmLabel, resolveRealm } from "./realm.ts"
@@ -18,6 +19,10 @@ export class ServiceAlreadyRegistered
     ownerName: Schema.optionalKey(Schema.String)
   })
 {}
+
+export class ServiceOwnerMismatch extends Schema.TaggedError<ServiceOwnerMismatch>()("ServiceOwnerMismatch", {
+  key: Schema.String
+}) {}
 
 export interface Dependent {
   readonly id: InstanceId.InstanceId
@@ -52,10 +57,6 @@ interface Slot extends Binding<unknown> {
     { readonly unloaded: Deferred.Deferred<void>; readonly realm: Realm.RealmLabel }
   >
 }
-
-export class ServiceOwnerMismatch extends Schema.TaggedError<ServiceOwnerMismatch>()("ServiceOwnerMismatch", {
-  key: Schema.String
-}) {}
 
 /**
  * Realm-keyed service table.
@@ -166,16 +167,9 @@ export const Registry: Context.Service<Registry, Registry> = Context.Service(
   "effect-ts-cordis/Registry"
 )
 
-export const make: Effect.Effect<Registry> = Effect.gen(function*() {
-  const revisions = yield* PubSub.unbounded<number>({ replay: 1 })
-  let revision = 0
-  yield* PubSub.publish(revisions, revision)
-  // A notification can wake a plugin that synchronously registers another service.
-  const notify = () =>
-    Effect.sync(() => {
-      revision += 1
-      PubSub.publishUnsafe(revisions, revision)
-    })
+const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen(function*() {
+  const changes = yield* Changes.Changes
+  const notify = changes.notify
   const realms = new Map<Realm.RealmLabel, Map<string, Slot>>()
   const slotsByGeneration = new Map<number, { readonly key: string; readonly slot: Slot }>()
   let generation = 0
@@ -194,18 +188,22 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
       const id = yield* Effect.suspend(() => {
         let slots = realms.get(realm)
         const previous = slots?.get(tag.key)
-        if (previous !== undefined) {
-          if (owner === undefined || previous.owner?.id !== owner.id || value === undefined) {
+        if (Predicate.isNotNullish(previous)) {
+          if (
+            Predicate.isNullish(owner) ||
+            previous.owner?.id !== owner?.id ||
+            Predicate.isNullish(value)
+          ) {
             return Effect.fail(
               new ServiceAlreadyRegistered({
                 key: tag.key,
-                ...(previous.owner === undefined ? {} : { ownerName: previous.owner.name })
+                ...(Predicate.isNullish(previous.owner) ? {} : { ownerName: previous.owner.name })
               })
             )
           }
           if (previous.dependents.size === 0) slotsByGeneration.delete(previous.generation)
         }
-        if (slots === undefined) {
+        if (Predicate.isNullish(slots)) {
           slots = new Map()
           realms.set(realm, slots)
         }
@@ -229,12 +227,16 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
         return yield* new ServiceNotFound({ key: tag.key })
       }
       const { owner, value } = found.value
-      if (options?.strict === true && owner !== undefined) {
+
+      if (options?.strict === true && Predicate.isNotNullish(owner)) {
         const status = yield* owner.status
-        if (status === "Loading" || status === "Pending" || status === "Failed") {
-          return yield* new ServiceNotFound({ key: tag.key })
-        }
-        if (owner.check !== undefined) {
+
+        yield* Match.value(status).pipe(
+          Match.whenOr("Loading", "Pending", "Failed", () => Effect.fail(new ServiceNotFound({ key: tag.key }))),
+          Match.orElse(() => Effect.void)
+        )
+
+        if (Predicate.isNotNullish(owner.check)) {
           const available = yield* Effect.try({
             try: owner.check,
             catch: () => new ServiceNotFound({ key: tag.key })
@@ -248,7 +250,7 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
   const set: Registry["set"] = (tag, realm, ownerId, value) =>
     Effect.suspend((): Effect.Effect<void, ServiceNotFound | ServiceOwnerMismatch> => {
       const slot = current(realm, tag.key)
-      if (slot === undefined) {
+      if (Predicate.isNullish(slot)) {
         return Effect.fail(new ServiceNotFound({ key: tag.key }))
       }
       if (slot.owner?.id !== ownerId) {
@@ -317,7 +319,7 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
     set,
     withdrawAtGeneration: (tag, label, id) => withdraw(Realm.resolveRealm(label), tag.key, id),
     unregister: (tag, label) => withdraw(Realm.resolveRealm(label), tag.key),
-    changes: Stream.fromPubSub(revisions),
+    changes: changes.changes,
     isTearingDown: (tag, label) => Effect.sync(() => current(Realm.resolveRealm(label), tag.key)?.retiring === true),
     registerDependent: (tag, dependent, label) =>
       Effect.sync(() => {
@@ -371,5 +373,7 @@ export const make: Effect.Effect<Registry> = Effect.gen(function*() {
   } satisfies Registry
 })
 
+export const make: Effect.Effect<Registry> = makeRegistry.pipe(Effect.provide(Changes.layer))
+
 /** Default Layer: construct a Registry and bind it to {@link Registry}. */
-export const layer: Layer.Layer<Registry> = Layer.effect(Registry, make)
+export const layer: Layer.Layer<Registry> = Layer.effect(Registry, makeRegistry).pipe(Layer.provide(Changes.layer))
