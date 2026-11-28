@@ -1,0 +1,9 @@
+{
+  "name": "profile-demo",
+  "private": true,
+  "dsh": {
+    "profile": {
+      "bundles": ["profile-base"]
+    }
+  }
+}

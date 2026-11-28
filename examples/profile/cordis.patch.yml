@@ -1,0 +1,4 @@
+# Whole-config replace. Restate every storage setting that should remain.
+- id: storage
+  config:
+    root: second

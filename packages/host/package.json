@@ -1,0 +1,17 @@
+{
+  "name": "@etsc/host",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Profile host for native effect-ts-cordis plugins.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@etsc/core": "workspace:*",
+    "yaml": "^2.8.2"
+  },
+  "peerDependencies": {
+    "effect": "^4.1.4"
+  }
+}

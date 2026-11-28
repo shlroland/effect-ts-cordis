@@ -7,6 +7,7 @@
       "devDependencies": {
         "@effect/language-service": "0.87.5",
         "@etsc/core": "workspace:*",
+        "@etsc/host": "workspace:*",
         "@oxlint/plugins": "^1.93.0",
         "@types/bun": "latest",
         "dprint": "^0.64.3",
@@ -40,6 +41,17 @@
       "version": "1.1.0",
       "dependencies": {
         "@etsc/core": "workspace:*",
+      },
+      "peerDependencies": {
+        "effect": "^4.1.4",
+      },
+    },
+    "packages/host": {
+      "name": "@etsc/host",
+      "version": "0.0.0",
+      "dependencies": {
+        "@etsc/core": "workspace:*",
+        "yaml": "^2.8.2",
       },
       "peerDependencies": {
         "effect": "^4.1.4",
@@ -90,6 +102,8 @@
     "@etsc/core": ["@etsc/core@workspace:packages/core"],
 
     "@etsc/effect-oxc": ["@etsc/effect-oxc@workspace:packages/effect-oxc"],
+
+    "@etsc/host": ["@etsc/host@workspace:packages/host"],
 
     "@oxlint/binding-android-arm-eabi": ["@oxlint/binding-android-arm-eabi@1.94.0", "", { "os": "android", "cpu": "arm" }, "sha512-730FKSBsKg/NawYnpI3gXRroXptOVqY32iYBPLUZaSx0vgYzOeiNtwojZL4gJdzo9wDvHUlstShmGRHrWcbRYg=="],
 
@@ -172,5 +186,7 @@
     "typescript": ["typescript@6.0.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
+
+    "yaml": ["yaml@2.9.1", "", { "bin": { "yaml": "bin.mjs" } }, "sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw=="],
   }
 }

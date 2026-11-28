@@ -1,0 +1,12 @@
+# Catalog keys for the first native profile. Package specifiers are not resolved yet.
+- insert:
+    - id: timer
+      name: timer
+    - id: storage-json
+      name: storage-json
+      config:
+        backend: json
+    - id: storage
+      name: storage
+      config:
+        root: first

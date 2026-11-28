@@ -9,6 +9,7 @@
   "include": [
     "packages/core/src",
     "packages/effect-ts-cordis/src",
+    "packages/host/src",
     "test",
     "examples"
   ]
