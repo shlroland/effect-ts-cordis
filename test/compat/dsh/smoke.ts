@@ -111,6 +111,19 @@ async function verifyLoaderProfile(host: Host, dir: string) {
     assert.equal(selection.currentSelection().model, "second")
     assert.equal(loader.store.model.fiber, modelMount)
 
+    loader.builtins.patchProbe = {
+      apply(ctx: BridgeContext.Context, config: { mode: string } = { mode: "default" }) {
+        ctx.provide("patchProbe", config.mode)
+      }
+    }
+    const probe = { id: "patch-probe", name: "cordis:patchProbe" }
+    await loader.root.update([{ ...probe, config: { mode: "override" } }])
+    await loader.store[probe.id].fiber.await()
+    assert.equal(host.get("patchProbe"), "override")
+    await loader.root.update([probe])
+    await loader.store[probe.id].fiber.await()
+    assert.equal(host.get("patchProbe"), "default")
+
     const initialDir = join(dir, "loader-first")
     await loader.root.update(profile(initialDir))
     const storageEntry = loader.store.storage?.fiber
