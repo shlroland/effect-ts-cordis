@@ -1,4 +1,4 @@
-import { loadProfile, readProfileLayers } from "@etsc/host"
+import { layer, loadProfile, readProfileLayers } from "@etsc/host"
 import { Effect } from "effect"
 import assert from "node:assert/strict"
 import { join } from "node:path"
@@ -30,4 +30,4 @@ const demo = Effect.gen(function*() {
   yield* Effect.log(`timer ready, storage root ${storage.root}, write ${written}`)
 })
 
-await Effect.runPromise(Effect.scoped(demo))
+await Effect.runPromise(Effect.scoped(demo).pipe(Effect.provide(layer)))

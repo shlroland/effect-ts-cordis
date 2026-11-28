@@ -1,12 +1,16 @@
-import { Effect, Schema } from "effect"
-import { readFile } from "node:fs/promises"
-import { parse } from "yaml"
+import { Effect, FileSystem, Predicate, Schema } from "effect"
+import { parseDocument, type ScalarTag } from "yaml"
+import { JsExprSchema } from "./Expression.ts"
+import { messageOf } from "./internal/error.ts"
+
+// Only `config` and `disabled` take `!!js`. A JsExpr in any other field fails decoding.
+const Disabled = Schema.Union([Schema.Boolean, JsExprSchema])
 
 const EntrySchema = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   config: Schema.optionalKey(Schema.Unknown),
-  disabled: Schema.optionalKey(Schema.Boolean)
+  disabled: Schema.optionalKey(Disabled)
 })
 
 const InsertSchema = Schema.TaggedStruct("insert", {
@@ -18,7 +22,7 @@ const OverrideSchema = Schema.TaggedStruct("override", {
   id: Schema.String,
   name: Schema.optionalKey(Schema.String),
   config: Schema.optionalKey(Schema.Unknown),
-  disabled: Schema.optionalKey(Schema.Boolean)
+  disabled: Schema.optionalKey(Disabled)
 })
 
 const PatchList = Schema.Array(Schema.Union([InsertSchema, OverrideSchema]))
@@ -49,15 +53,10 @@ export interface PatchResult {
 const insertKeys = new Set(["insert", "id"])
 const overrideKeys = new Set(["id", "name", "config", "disabled"])
 
-const isRecord = (input: unknown): input is Record<string, unknown> =>
-  typeof input === "object" && input !== null && !Array.isArray(input)
-
-const extraKeys = (input: Record<string, unknown>, allowed: ReadonlySet<string>) =>
+const extraKeys = (input: Record<PropertyKey, unknown>, allowed: ReadonlySet<string>) =>
   Object.keys(input).filter((key) => !allowed.has(key))
 
-const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
-
-const tagPatch = (input: Record<string, unknown>) =>
+const tagPatch = (input: Record<PropertyKey, unknown>) =>
   "insert" in input ? { ...input, _tag: "insert" as const } : { ...input, _tag: "override" as const }
 
 export const decodePatches = (input: unknown) =>
@@ -67,7 +66,7 @@ export const decodePatches = (input: unknown) =>
     }
     const tagged = []
     for (const item of input) {
-      if (!isRecord(item)) {
+      if (!Predicate.isObject(item)) {
         return yield* new InvalidPatch({ message: "patch item must be an object" })
       }
       const extra = extraKeys(item, "insert" in item ? insertKeys : overrideKeys)
@@ -81,16 +80,31 @@ export const decodePatches = (input: unknown) =>
     )
   })
 
+const jsTag: ScalarTag = {
+  tag: "tag:yaml.org,2002:js",
+  resolve: (source: string) => ({ __jsExpr: source })
+}
+
+// The DSH dialect: YAML 1.2 core schema plus `!!js`. An unknown tag is an error, not a warning.
+const parseYaml = (text: string) => {
+  const document = parseDocument(text, { schema: "core", customTags: [jsTag] })
+  const [problem] = [...document.errors, ...document.warnings]
+  if (Predicate.isNotUndefined(problem)) {
+    throw problem
+  }
+  return Predicate.isNull(document.contents) ? undefined : document.toJS()
+}
+
 export const readPatchFile = Effect.fnUntraced(function*(path: string) {
-  const text = yield* Effect.tryPromise({
-    try: () => readFile(path, "utf8"),
-    catch: (cause) => new PatchFileError({ path, message: messageOf(cause) })
-  })
+  const fs = yield* FileSystem.FileSystem
+  const text = yield* fs.readFileString(path).pipe(
+    Effect.mapError((cause) => new PatchFileError({ path, message: messageOf(cause) }))
+  )
   const parsed = yield* Effect.try({
-    try: () => parse(text),
+    try: () => parseYaml(text),
     catch: (cause) => new PatchFileError({ path, message: messageOf(cause) })
   })
-  if (parsed == null) {
+  if (Predicate.isNullish(parsed)) {
     return yield* new PatchFileError({ path, message: "patch file is empty" })
   }
   return yield* decodePatches(parsed).pipe(
@@ -99,13 +113,13 @@ export const readPatchFile = Effect.fnUntraced(function*(path: string) {
 })
 
 const withOverride = (entry: Entry, patch: typeof OverrideSchema.Type): Entry => {
-  const config = patch.config === undefined ? entry.config : patch.config
-  const disabled = patch.disabled === undefined ? entry.disabled : patch.disabled
+  const config = Predicate.isUndefined(patch.config) ? entry.config : patch.config
+  const disabled = Predicate.isUndefined(patch.disabled) ? entry.disabled : patch.disabled
   return {
     id: entry.id,
     name: patch.name ?? entry.name,
-    ...(config === undefined ? {} : { config }),
-    ...(disabled === undefined ? {} : { disabled })
+    ...(Predicate.isUndefined(config) ? {} : { config }),
+    ...(Predicate.isUndefined(disabled) ? {} : { disabled })
   }
 }
 
@@ -115,7 +129,7 @@ export const applyPatches = (entries: ReadonlyArray<Entry>, patches: ReadonlyArr
 
   for (const patch of patches) {
     if (patch._tag === "insert") {
-      if (patch.id !== undefined) {
+      if (Predicate.isNotUndefined(patch.id)) {
         warnings.push({ _tag: "GroupInsertUnsupported", id: patch.id })
         continue
       }
@@ -131,11 +145,11 @@ export const applyPatches = (entries: ReadonlyArray<Entry>, patches: ReadonlyArr
 
     const index = next.findIndex((entry) => entry.id === patch.id)
     const target = next[index]
-    if (target === undefined) {
+    if (Predicate.isUndefined(target)) {
       warnings.push({ _tag: "MissingEntry", id: patch.id })
       continue
     }
-    if (patch.name !== undefined && patch.name !== target.name) {
+    if (Predicate.isNotUndefined(patch.name) && patch.name !== target.name) {
       warnings.push({
         _tag: "NameMismatch",
         id: patch.id,

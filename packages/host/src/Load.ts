@@ -1,5 +1,15 @@
 import { App, Plugin } from "@etsc/core"
-import { Effect, Schema } from "effect"
+import { Effect, Predicate, Schema } from "effect"
+import {
+  evaluate,
+  ExpressionError,
+  type ExpressionScope,
+  interpolate,
+  isJsExpr,
+  makeScope,
+  type ProfileContext
+} from "./Expression.ts"
+import { messageOf } from "./internal/error.ts"
 import { applyPatches, type Entry, type Patch, type PatchWarning } from "./Patch.ts"
 
 class ProfileGraphError extends Schema.TaggedError<ProfileGraphError>()("ProfileGraphError", {
@@ -13,11 +23,18 @@ const mergeError = (cause: unknown): MergeError => {
     return cause
   }
   return new ProfileGraphError({
-    message: cause instanceof Error ? cause.message : String(cause)
+    message: messageOf(cause)
   })
 }
 
-export type PluginFactory = (entry: Entry) => Plugin.PluginGraph<any, any, any>
+/** A mounted entry after `!!js` is resolved. `disabled` is gone because a disabled entry never reaches a factory. */
+export interface ResolvedEntry {
+  readonly id: string
+  readonly name: string
+  readonly config?: unknown
+}
+
+export type PluginFactory = (entry: ResolvedEntry) => Plugin.PluginGraph<any, any, any>
 
 export type UnknownPlugin = {
   readonly _tag: "UnknownPlugin"
@@ -27,6 +44,7 @@ export type UnknownPlugin = {
 
 export interface LoadedProfile {
   readonly launched: App.Launched
+  /** The composed entries with `!!js` unresolved, so a caller can write them back. */
   readonly entries: ReadonlyArray<Entry>
   readonly warnings: ReadonlyArray<PatchWarning>
   readonly unknown: ReadonlyArray<UnknownPlugin>
@@ -43,6 +61,19 @@ const compose = (layers: ReadonlyArray<ReadonlyArray<Patch>>) => {
   return { entries, warnings }
 }
 
+const resolveExpression = <A>(id: string, field: ExpressionError["field"], resolve: () => A) =>
+  Effect.try({
+    try: resolve,
+    catch: (cause) => new ExpressionError({ id, field, message: messageOf(cause) })
+  })
+
+const isDisabled = (scope: ExpressionScope, entry: Entry) => {
+  const { disabled } = entry
+  return isJsExpr(disabled)
+    ? resolveExpression(entry.id, "disabled", () => Boolean(evaluate(scope, disabled.__jsExpr)))
+    : Effect.succeed(disabled === true)
+}
+
 const mergeGraphs = (graphs: ReadonlyArray<Plugin.PluginGraph<any, any, any>>) => {
   if (graphs.length === 0) {
     return Plugin.mergeAll()
@@ -54,20 +85,31 @@ export const loadProfile = Effect.fnUntraced(function*(options: {
   readonly layers: ReadonlyArray<ReadonlyArray<Patch>>
   readonly catalog: ReadonlyMap<string, PluginFactory>
   readonly name?: string
+  /** What `ctx.get("profileContext")` returns in a `!!js` expression. Absent means the profile reports nothing. */
+  readonly profileContext?: ProfileContext
+  /** Base of `dshHomePath` in a `!!js` expression. Defaults to `$DSH_HOME`, then `~/.dsh`. */
+  readonly dshHome?: string
 }) {
   const composed = compose(options.layers)
+  const scope = makeScope({ profileContext: options.profileContext, dshHome: options.dshHome })
   const unknown: Array<UnknownPlugin> = []
   const graphs: Array<Plugin.PluginGraph<any, any, any>> = []
   for (const entry of composed.entries) {
-    if (entry.disabled === true) {
+    if (yield* isDisabled(scope, entry)) {
       continue
     }
     const factory = options.catalog.get(entry.name)
-    if (factory === undefined) {
+    if (Predicate.isUndefined(factory)) {
       unknown.push({ _tag: "UnknownPlugin", id: entry.id, name: entry.name })
       continue
     }
-    graphs.push(factory(entry))
+    const rawConfig = entry.config
+    const config = Predicate.isUndefined(rawConfig)
+      ? undefined
+      : yield* resolveExpression(entry.id, "config", () => interpolate(scope, rawConfig))
+    graphs.push(
+      factory({ id: entry.id, name: entry.name, ...(Predicate.isUndefined(config) ? {} : { config }) })
+    )
   }
   const graph = yield* Effect.try({
     try: () => mergeGraphs(graphs),

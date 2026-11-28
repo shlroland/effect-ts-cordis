@@ -1,8 +1,7 @@
-import { Effect, Schema } from "effect"
-import { existsSync } from "node:fs"
-import { readFile } from "node:fs/promises"
-import { join } from "node:path"
+import { Effect, FileSystem, Path, Predicate, Schema } from "effect"
+import { messageOf } from "./internal/error.ts"
 import { type Patch, type PatchFileError, readPatchFile } from "./Patch.ts"
+import { resolveBundleDir } from "./Resolve.ts"
 
 const PatchPath = Schema.Union([Schema.String, Schema.Array(Schema.String)])
 
@@ -35,15 +34,13 @@ export interface ProfileLayers {
 
 const USER_PATCH = "cordis.patch.yml"
 
-const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
-
-const patchFiles = (patch: string | ReadonlyArray<string>) => typeof patch === "string" ? [patch] : patch
+const patchFiles = (patch: string | ReadonlyArray<string>) => Predicate.isString(patch) ? [patch] : patch
 
 const readManifest = Effect.fnUntraced(function*(path: string) {
-  const text = yield* Effect.tryPromise({
-    try: () => readFile(path, "utf8"),
-    catch: (cause) => new ManifestError({ path, message: messageOf(cause) })
-  })
+  const fs = yield* FileSystem.FileSystem
+  const text = yield* fs.readFileString(path).pipe(
+    Effect.mapError((cause) => new ManifestError({ path, message: messageOf(cause) }))
+  )
   const parsed = yield* Effect.try({
     try: () => JSON.parse(text) as unknown,
     catch: (cause) => new ManifestError({ path, message: messageOf(cause) })
@@ -58,12 +55,13 @@ const readBundleLayer = (
   packageDir: string
 ) =>
   Effect.gen(function*() {
-    const manifestPath = join(packageDir, "package.json")
+    const path = yield* Path.Path
+    const manifestPath = path.join(packageDir, "package.json")
     const manifest = yield* readManifest(manifestPath).pipe(
       Effect.mapError((error) => ({ packageName, reason: error.message }))
     )
     const patch = manifest.dsh?.bundle?.patch
-    if (patch === undefined) {
+    if (Predicate.isUndefined(patch)) {
       return yield* Effect.fail({
         packageName,
         reason: `${packageName} declares no dsh.bundle.patch`
@@ -71,7 +69,7 @@ const readBundleLayer = (
     }
     const layers: Array<ReadonlyArray<Patch>> = []
     for (const file of patchFiles(patch)) {
-      const patches = yield* readPatchFile(join(packageDir, file)).pipe(
+      const patches = yield* readPatchFile(path.join(packageDir, file)).pipe(
         Effect.mapError((error) => ({ packageName, reason: error.message }))
       )
       layers.push(patches)
@@ -81,16 +79,39 @@ const readBundleLayer = (
 
 export const readProfileLayers = Effect.fnUntraced(function*(options: {
   readonly dir: string
-  readonly resolveBundle: (packageName: string) => string | undefined
-}): Effect.fn.Return<ProfileLayers, ManifestError | PatchFileError> {
-  const manifest = yield* readManifest(join(options.dir, "package.json"))
+  /** Absolute path of the installation `package.json`. Used when `resolveBundle` is omitted. */
+  readonly installAnchor?: string
+  /**
+   * Maps a bundle name to its directory. When set, `installAnchor` is not consulted, so a fixture can point at a
+   * package that is not installed under `node_modules`.
+   */
+  readonly resolveBundle?: (packageName: string) => string | undefined
+}): Effect.fn.Return<ProfileLayers, ManifestError | PatchFileError, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const manifest = yield* readManifest(path.join(options.dir, "package.json"))
   const bundles = manifest.dsh?.profile?.bundles ?? []
   const layers: Array<ReadonlyArray<Patch>> = []
   const skipped: Array<SkippedBundle> = []
+  const installAnchor = options.installAnchor
+  const resolveBundle = options.resolveBundle
+
+  if (Predicate.isUndefined(resolveBundle) && Predicate.isUndefined(installAnchor) && bundles.length > 0) {
+    return yield* new ManifestError({
+      path: path.join(options.dir, "package.json"),
+      message: "pass installAnchor or resolveBundle to resolve profile bundles"
+    })
+  }
 
   for (const packageName of bundles) {
-    const packageDir = options.resolveBundle(packageName)
-    if (packageDir === undefined) {
+    const packageDir = Predicate.isNotUndefined(resolveBundle)
+      ? resolveBundle(packageName)
+      : Predicate.isUndefined(installAnchor)
+      ? undefined
+      : yield* resolveBundleDir(packageName, installAnchor, options.dir).pipe(
+        Effect.mapError((cause) => new ManifestError({ path: installAnchor, message: messageOf(cause) }))
+      )
+    if (Predicate.isUndefined(packageDir)) {
       skipped.push({
         _tag: "SkippedBundle",
         packageName,
@@ -113,8 +134,11 @@ export const readProfileLayers = Effect.fnUntraced(function*(options: {
     skipped.push({ _tag: "SkippedBundle", ...bundle })
   }
 
-  const userPatch = join(options.dir, USER_PATCH)
-  if (existsSync(userPatch)) {
+  const userPatch = path.join(options.dir, USER_PATCH)
+  const userPatchExists = yield* fs.exists(userPatch).pipe(
+    Effect.mapError((cause) => new ManifestError({ path: userPatch, message: messageOf(cause) }))
+  )
+  if (userPatchExists) {
     layers.push(yield* readPatchFile(userPatch))
   }
   return { layers, skipped }

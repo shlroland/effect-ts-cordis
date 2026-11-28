@@ -1,4 +1,4 @@
-import { loadProfile, readProfileLayers } from "@etsc/host"
+import { layer, loadProfile, readProfileLayers } from "@etsc/host"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { join } from "node:path"
@@ -10,10 +10,12 @@ const resolveBundle = (packageName: string) => join(profileDir, "bundles", packa
 
 describe("readProfileLayers", () => {
   test("reads dsh.profile.bundles and applies the profile patch last", async () => {
-    const profile = await Effect.runPromise(readProfileLayers({
-      dir: profileDir,
-      resolveBundle
-    }))
+    const profile = await Effect.runPromise(
+      readProfileLayers({
+        dir: profileDir,
+        resolveBundle
+      }).pipe(Effect.provide(layer))
+    )
 
     expect(profile.skipped).toEqual([])
     expect(profile.layers).toHaveLength(2)
@@ -30,10 +32,12 @@ describe("readProfileLayers", () => {
   })
 
   test("skips a bundle the resolver cannot find", async () => {
-    const profile = await Effect.runPromise(readProfileLayers({
-      dir: profileDir,
-      resolveBundle: () => undefined
-    }))
+    const profile = await Effect.runPromise(
+      readProfileLayers({
+        dir: profileDir,
+        resolveBundle: () => undefined
+      }).pipe(Effect.provide(layer))
+    )
 
     expect(profile.skipped).toEqual([{
       _tag: "SkippedBundle",

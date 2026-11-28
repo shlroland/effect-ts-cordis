@@ -1,0 +1,11 @@
+{
+  "name": "fake-web",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Test fixture standing in for a web profile until a real one exists. It selects dsh-base and adds nothing.",
+  "dsh": {
+    "profile": {
+      "bundles": ["@deepseek-ai/dsh-base"]
+    }
+  }
+}

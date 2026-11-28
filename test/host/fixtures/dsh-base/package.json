@@ -1,0 +1,11 @@
+{
+  "name": "@deepseek-ai/dsh-base",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Test fixture. cordis.patch.yml is a verbatim copy of packages/bundle/base/cordis.patch.yml from deepseek-ai/deepseek-harness at 4b399c39a6d1479cd84ca591b4d7c88e24d38a96 (MIT). Do not edit it. Re-copy from upstream.",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

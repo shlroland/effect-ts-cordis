@@ -1,4 +1,6 @@
-export { type LoadedProfile, loadProfile, type PluginFactory, type UnknownPlugin } from "./Load.ts"
+export { ExpressionError, isJsExpr, type JsExpr, type ProfileContext } from "./Expression.ts"
+export { layer } from "./Live.ts"
+export { type LoadedProfile, loadProfile, type PluginFactory, type ResolvedEntry, type UnknownPlugin } from "./Load.ts"
 export { ManifestError, type ProfileLayers, readProfileLayers, type SkippedBundle } from "./Manifest.ts"
 export {
   applyPatches,
@@ -11,3 +13,4 @@ export {
   type PatchWarning,
   readPatchFile
 } from "./Patch.ts"
+export { resolveBundleDir } from "./Resolve.ts"
