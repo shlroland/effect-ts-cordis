@@ -1,4 +1,4 @@
-import { layer, ManifestError, readProfileLayers, resolveBundleDir } from "@etsc/host"
+import { layer, ManifestError, readProfileLayers, resolveBundleDir, resolvePackageDirs } from "@etsc/host"
 import { afterAll, describe, expect, test } from "bun:test"
 import { Effect, type FileSystem, type Path } from "effect"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
@@ -103,5 +103,58 @@ describe("readProfileLayers with an installation anchor", () => {
 
     expect(error).toBeInstanceOf(ManifestError)
     expect(error.message).toContain("installAnchor")
+  })
+})
+
+describe("resolvePackageDirs", () => {
+  const tableRoot = mkdtempSync(join(tmpdir(), "etsc-host-packages-"))
+  const install = join(tableRoot, "install")
+  const profile = join(tableRoot, "profile")
+  writeJson(install, {
+    name: "dsh-app",
+    dependencies: { shared: "1" },
+    peerDependencies: { "peer-pkg": "1" },
+    optionalDependencies: { "missing-optional": "1" },
+    devDependencies: { "only-dev": "1" }
+  })
+  writeJson(join(install, "node_modules", "shared"), {
+    name: "shared",
+    dependencies: { "shared-child": "1" }
+  })
+  writeJson(join(install, "node_modules", "shared-child"), { name: "shared-child" })
+  writeJson(join(install, "node_modules", "peer-pkg"), { name: "peer-pkg" })
+  writeJson(join(install, "node_modules", "only-dev"), { name: "only-dev" })
+  writeJson(profile, {
+    name: "profile",
+    dependencies: { shared: "1", "local-only": "1", "@etsc/extra": "1" }
+  })
+  writeJson(join(profile, "node_modules", "shared"), { name: "shared" })
+  writeJson(join(profile, "node_modules", "local-only"), {
+    name: "local-only",
+    dependencies: { transitive: "1" }
+  })
+  writeJson(join(profile, "node_modules", "transitive"), { name: "transitive" })
+  writeJson(join(profile, "node_modules", "@etsc", "extra"), { name: "@etsc/extra" })
+  writeJson(join(profile, "node_modules", "undeclared"), { name: "undeclared" })
+
+  afterAll(() => rmSync(tableRoot, { recursive: true, force: true }))
+
+  test("keeps the installation copy and adds profile packages it does not supply", async () => {
+    const dirs = await provide(resolvePackageDirs({
+      installAnchor: join(install, "package.json"),
+      profileDir: profile
+    }))
+
+    expect(dirs.get("dsh-app")).toBe(install)
+    expect(dirs.get("shared")).toBe(join(install, "node_modules", "shared"))
+    expect(dirs.get("shared-child")).toBe(join(install, "node_modules", "shared-child"))
+    expect(dirs.get("peer-pkg")).toBe(join(install, "node_modules", "peer-pkg"))
+    expect(dirs.get("profile")).toBe(profile)
+    expect(dirs.get("local-only")).toBe(join(profile, "node_modules", "local-only"))
+    expect(dirs.get("transitive")).toBe(join(profile, "node_modules", "transitive"))
+    expect(dirs.get("@etsc/extra")).toBe(join(profile, "node_modules", "@etsc", "extra"))
+    expect(dirs.has("missing-optional")).toBe(false)
+    expect(dirs.has("only-dev")).toBe(false)
+    expect(dirs.has("undeclared")).toBe(false)
   })
 })

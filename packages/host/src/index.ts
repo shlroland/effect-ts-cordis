@@ -13,4 +13,4 @@ export {
   type PatchWarning,
   readPatchFile
 } from "./Patch.ts"
-export { resolveBundleDir } from "./Resolve.ts"
+export { PackageResolveError, resolveBundleDir, resolvePackageDirs } from "./Resolve.ts"

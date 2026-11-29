@@ -1,5 +1,6 @@
-import { Effect, FileSystem, Path, Predicate } from "effect"
+import { Effect, FileSystem, Path, Predicate, Schema } from "effect"
 import { createRequire } from "node:module"
+import { messageOf } from "./internal/error.ts"
 
 /**
  * Directory of one bundle named in `dsh.profile.bundles`, or `undefined` when neither anchor has it.
@@ -38,4 +39,79 @@ const packageDirFromAnchor = Effect.fnUntraced(function*(anchor: string, package
     }
   }
   return undefined
+})
+
+export class PackageResolveError extends Schema.TaggedError<PackageResolveError>()("PackageResolveError", {
+  path: Schema.String,
+  message: Schema.String
+}) {}
+
+const dependencyFields = ["dependencies", "peerDependencies", "optionalDependencies"] as const
+
+const namesOf = (value: unknown): ReadonlyArray<string> => Predicate.isObject(value) ? Object.keys(value) : []
+
+const dependencyNames = (manifest: { readonly [key: string]: unknown }): ReadonlyArray<string> =>
+  dependencyFields.flatMap((field) => namesOf(manifest[field]))
+
+const readPackageManifest = Effect.fnUntraced(function*(file: string) {
+  const fs = yield* FileSystem.FileSystem
+  const text = yield* fs.readFileString(file).pipe(
+    Effect.mapError((cause) => new PackageResolveError({ path: file, message: messageOf(cause) }))
+  )
+  const parsed = yield* Effect.try({
+    try: () => JSON.parse(text) as unknown,
+    catch: (cause) => new PackageResolveError({ path: file, message: messageOf(cause) })
+  })
+  if (!Predicate.isObject(parsed)) {
+    return yield* new PackageResolveError({ path: file, message: "package.json must hold an object" })
+  }
+  return parsed
+})
+
+/**
+ * Package name to the directory that supplies it. The installation's dependency graph is recorded first, so a package
+ * the installation can resolve keeps that directory. The profile's own dependencies then fill in packages the
+ * installation does not supply. A declared dependency that is not installed is left out. This does not import the
+ * package.
+ */
+const walkDependencies = Effect.fnUntraced(function*(anchor: string, dirs: Map<string, string>) {
+  const path = yield* Path.Path
+  const root = yield* readPackageManifest(anchor)
+  const rootName = root.name
+  if (Predicate.isString(rootName) && !dirs.has(rootName)) {
+    dirs.set(rootName, path.dirname(anchor))
+  }
+  const queue = [{ anchor, manifest: root }]
+  let index = 0
+  while (index < queue.length) {
+    const next = queue[index]
+    index += 1
+    if (Predicate.isUndefined(next)) {
+      continue
+    }
+    for (const dep of dependencyNames(next.manifest)) {
+      if (dirs.has(dep)) {
+        continue
+      }
+      const dir = yield* packageDirFromAnchor(next.anchor, dep)
+      if (Predicate.isUndefined(dir)) {
+        continue
+      }
+      const manifestPath = path.join(dir, "package.json")
+      const manifest = yield* readPackageManifest(manifestPath)
+      dirs.set(dep, dir)
+      queue.push({ anchor: manifestPath, manifest })
+    }
+  }
+})
+
+export const resolvePackageDirs = Effect.fnUntraced(function*(options: {
+  readonly installAnchor: string
+  readonly profileDir: string
+}) {
+  const path = yield* Path.Path
+  const dirs = new Map<string, string>()
+  yield* walkDependencies(options.installAnchor, dirs)
+  yield* walkDependencies(path.join(options.profileDir, "package.json"), dirs)
+  return dirs
 })
