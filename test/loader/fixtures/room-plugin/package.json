@@ -1,0 +1,6 @@
+{
+  "name": "room-plugin",
+  "private": true,
+  "type": "module",
+  "main": "./plugin.ts"
+}

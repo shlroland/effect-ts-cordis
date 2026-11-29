@@ -1,8 +1,8 @@
 {
-  "name": "@etsc/host",
+  "name": "@etsc/loader",
   "version": "0.0.0",
   "private": true,
-  "description": "Profile host for native effect-ts-cordis plugins.",
+  "description": "Profile loader for native effect-ts-cordis plugins.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"

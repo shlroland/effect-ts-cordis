@@ -7,7 +7,7 @@
       "devDependencies": {
         "@effect/language-service": "0.87.5",
         "@etsc/core": "workspace:*",
-        "@etsc/host": "workspace:*",
+        "@etsc/loader": "workspace:*",
         "@oxlint/plugins": "^1.93.0",
         "@types/bun": "latest",
         "dprint": "^0.64.3",
@@ -46,8 +46,8 @@
         "effect": "^4.1.4",
       },
     },
-    "packages/host": {
-      "name": "@etsc/host",
+    "packages/loader": {
+      "name": "@etsc/loader",
       "version": "0.0.0",
       "dependencies": {
         "@effect/platform-bun": "4.1.4",
@@ -108,7 +108,7 @@
 
     "@etsc/effect-oxc": ["@etsc/effect-oxc@workspace:packages/effect-oxc"],
 
-    "@etsc/host": ["@etsc/host@workspace:packages/host"],
+    "@etsc/loader": ["@etsc/loader@workspace:packages/loader"],
 
     "@oxlint/binding-android-arm-eabi": ["@oxlint/binding-android-arm-eabi@1.94.0", "", { "os": "android", "cpu": "arm" }, "sha512-730FKSBsKg/NawYnpI3gXRroXptOVqY32iYBPLUZaSx0vgYzOeiNtwojZL4gJdzo9wDvHUlstShmGRHrWcbRYg=="],
 

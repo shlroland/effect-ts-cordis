@@ -1,5 +1,5 @@
 import { Plugin } from "@etsc/core"
-import type { PluginFactory } from "@etsc/host"
+import type { PluginFactory } from "@etsc/loader"
 import { Effect, Option, Schema } from "effect"
 
 const StorageConfig = Schema.Struct({

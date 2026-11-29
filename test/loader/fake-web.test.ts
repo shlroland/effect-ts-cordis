@@ -1,5 +1,5 @@
 import { Plugin } from "@etsc/core"
-import { layer, loadProfile, type PluginFactory, readProfileLayers, type ResolvedEntry } from "@etsc/host"
+import { layer, loadProfile, type PluginFactory, readProfileLayers, type ResolvedEntry } from "@etsc/loader"
 import { afterEach, describe, expect, test } from "bun:test"
 import { Effect, Predicate } from "effect"
 import { join } from "node:path"

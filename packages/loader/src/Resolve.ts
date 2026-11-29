@@ -7,7 +7,7 @@ import { messageOf } from "./internal/error.ts"
  *
  * `installAnchor` is the absolute path of the installation `package.json`. The profile directory is the second anchor,
  * through its own `package.json`. The installation is first, so an in-box bundle comes from the same installation as
- * the running host. The profile's `node_modules` is the fallback for everything else.
+ * the running loader. The profile's `node_modules` is the fallback for everything else.
  *
  * Both anchors use Node's `node_modules` walk and look for a directory that contains `package.json`, instead of
  * resolving that path through `exports`. A package that does not export it would otherwise look missing.

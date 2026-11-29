@@ -9,7 +9,7 @@ import {
   type PluginFactory,
   readPatchFile,
   type ResolvedEntry
-} from "@etsc/host"
+} from "@etsc/loader"
 import { afterAll, describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"

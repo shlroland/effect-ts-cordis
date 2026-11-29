@@ -1,0 +1,258 @@
+import { App, EngineContext, Events, Instance, Plugin, Registry } from "@etsc/core"
+import { Cause, Effect, Predicate, Stream } from "effect"
+import {
+  evaluate,
+  ExpressionError,
+  type ExpressionScope,
+  interpolate,
+  isJsExpr,
+  makeScope,
+  type ProfileContext
+} from "./Expression.ts"
+import { messageOf } from "./internal/error.ts"
+import { applyPatches, type Entry, type Patch, type PatchWarning } from "./Patch.ts"
+import { loadPlugin, type PluginModuleError } from "./PluginModule.ts"
+
+/** A mounted entry after `!!js` is resolved. `disabled` is gone because a disabled entry never reaches a factory. */
+export interface ResolvedEntry {
+  readonly id: string
+  readonly name: string
+  readonly config?: unknown
+}
+
+export type PluginFactory = (entry: ResolvedEntry) => Plugin.PluginGraph<any, any, any>
+
+export type UnknownPlugin = {
+  readonly _tag: "UnknownPlugin"
+  readonly id: string
+  readonly name: string
+}
+
+export interface LoadedProfile {
+  readonly launched: App.Launched
+  /** The composed entries with `!!js` unresolved, so a caller can write them back. */
+  readonly entries: ReadonlyArray<Entry>
+  readonly warnings: ReadonlyArray<PatchWarning>
+  readonly unknown: ReadonlyArray<UnknownPlugin>
+}
+
+const compose = (layers: ReadonlyArray<ReadonlyArray<Patch>>) => {
+  let entries: ReadonlyArray<Entry> = []
+  const warnings: Array<PatchWarning> = []
+  for (const layer of layers) {
+    const applied = applyPatches(entries, layer)
+    entries = applied.entries
+    warnings.push(...applied.warnings)
+  }
+  return { entries, warnings }
+}
+
+const resolveExpression = <A>(id: string, field: ExpressionError["field"], resolve: () => A) =>
+  Effect.try({
+    try: resolve,
+    catch: (cause) => new ExpressionError({ id, field, message: messageOf(cause) })
+  })
+
+const isDisabled = (scope: ExpressionScope, entry: Entry) => {
+  const { disabled } = entry
+  return isJsExpr(disabled)
+    ? resolveExpression(entry.id, "disabled", () => Boolean(evaluate(scope, disabled.__jsExpr)))
+    : Effect.succeed(disabled === true)
+}
+
+const recordOf = (value: unknown): Record<string, unknown> | undefined =>
+  Predicate.isObject(value) && !Array.isArray(value) ? value : undefined
+
+const injectNames = (inject: unknown): ReadonlyArray<string> => {
+  if (Array.isArray(inject)) {
+    return inject.filter(Predicate.isString)
+  }
+  const record = recordOf(inject)
+  return record === undefined ? [] : Object.keys(record)
+}
+
+const fragmentsOf = (value: unknown): ReadonlyArray<readonly [string, EngineContext.InterceptFragment]> => {
+  const record = recordOf(value)
+  if (record === undefined) {
+    return []
+  }
+  const fragments: Array<readonly [string, EngineContext.InterceptFragment]> = []
+  for (const [name, fragment] of Object.entries(record)) {
+    const fields = recordOf(fragment)
+    if (fields !== undefined) {
+      fragments.push([name, fields])
+    }
+  }
+  return fragments
+}
+
+/** `true` is this entry's private room. A string is a shared room. Anything else leaves the service outside. */
+const applyIsolate = (ctx: EngineContext.EngineContext, entry: Entry): EngineContext.EngineContext => {
+  let next = ctx
+  for (const [name, label] of Object.entries(recordOf(entry.isolate) ?? {})) {
+    if (label === true) {
+      next = EngineContext.isolate(next, name, Symbol.for(`etsc/profile/${entry.id}/${name}`))
+    } else if (Predicate.isString(label) && label.length > 0) {
+      next = EngineContext.isolate(next, name, label)
+    }
+  }
+  return next
+}
+
+const applyFragments = (
+  ctx: EngineContext.EngineContext,
+  fragments: ReadonlyArray<readonly [string, EngineContext.InterceptFragment]>
+): EngineContext.EngineContext => {
+  let next = ctx
+  for (const [name, fragment] of fragments) {
+    next = EngineContext.intercept(next, name, fragment)
+  }
+  return next
+}
+
+const deriveContext = (parent: EngineContext.EngineContext, entry: Entry): EngineContext.EngineContext =>
+  applyFragments(
+    applyFragments(applyIsolate(parent, entry), fragmentsOf(entry.intercept)),
+    fragmentsOf(entry.inject)
+  )
+
+const gateInject = (
+  graph: Plugin.PluginGraph<any, any, any>,
+  names: ReadonlyArray<string>
+): Plugin.PluginGraph<any, any, any> => {
+  const node = graph.nodes[0]
+  if (names.length === 0 || graph.nodes.length !== 1 || node === undefined) {
+    return graph
+  }
+  const covered = new Set([
+    ...node.requirements.map((tag) => tag.pluginKey),
+    ...node.provides.map((tag) => tag.pluginKey)
+  ])
+  const extra = names.filter((name) => !covered.has(name)).map((name) => Plugin.service<unknown>(name))
+  return extra.length === 0 ? graph : Plugin.requires(graph, extra)
+}
+
+const awaitActive = (instance: Instance.Instance) =>
+  Effect.gen(function*() {
+    const settled = yield* Stream.runHead(instance.states.pipe(
+      Stream.filter(({ status }) => status === "Active" || status === "Failed" || status === "Disposed")
+    ))
+    if (settled._tag === "None" || settled.value.status !== "Active") {
+      const status = settled._tag === "Some" ? settled.value.status : "Pending"
+      return yield* new App.ChildFailed({ name: instance.name, status })
+    }
+  }).pipe(
+    Effect.timeout("5 seconds"),
+    Effect.mapError((cause) =>
+      Cause.isTimeoutError(cause)
+        ? new App.LaunchTimeout({ name: instance.name, within: "5 seconds" })
+        : cause
+    )
+  )
+
+export const loadProfile = Effect.fnUntraced(function*(options: {
+  readonly layers: ReadonlyArray<ReadonlyArray<Patch>>
+  /** Explicit factories. A name found here is not loaded from its package. */
+  readonly catalog?: ReadonlyMap<string, PluginFactory>
+  /** Package name to directory, usually from `resolvePackageDirs`. */
+  readonly packageDirs?: ReadonlyMap<string, string>
+  readonly name?: string
+  /** What `ctx.get("profileContext")` returns in a `!!js` expression. Absent means the profile reports nothing. */
+  readonly profileContext?: ProfileContext
+  /** Base of `dshHomePath` in a `!!js` expression. Defaults to `$DSH_HOME`, then `~/.dsh`. */
+  readonly dshHome?: string
+}) {
+  const composed = compose(options.layers)
+  const scope = makeScope({ profileContext: options.profileContext, dshHome: options.dshHome })
+  const unknown: Array<UnknownPlugin> = []
+  const mounted: Array<{
+    readonly id: string
+    readonly graph: Plugin.PluginGraph<any, any, any>
+    readonly context: EngineContext.EngineContext
+  }> = []
+  const visit: (
+    entry: Entry,
+    parent: EngineContext.EngineContext,
+    parentInject: ReadonlyArray<string>
+  ) => Effect.Effect<void, ExpressionError | PluginModuleError> = Effect.fnUntraced(
+    function*(entry, parent, parentInject) {
+      if (yield* isDisabled(scope, entry)) {
+        return
+      }
+      const context = deriveContext(parent, entry)
+      const inject = [...parentInject, ...injectNames(entry.inject)]
+      if (entry.group === true) {
+        if (Array.isArray(entry.config)) {
+          for (const child of entry.config) {
+            if (Predicate.isObject(child) && Predicate.isString(child.id) && Predicate.isString(child.name)) {
+              yield* visit(child as Entry, context, inject)
+            }
+          }
+        }
+        return
+      }
+      const listed = options.catalog?.get(entry.name)
+      const dir = options.packageDirs?.get(entry.name)
+      const factory = listed ?? (dir === undefined ? undefined : yield* loadPlugin(dir))
+      if (Predicate.isUndefined(factory)) {
+        unknown.push({ _tag: "UnknownPlugin", id: entry.id, name: entry.name })
+        return
+      }
+      const rawConfig = entry.config
+      const config = Predicate.isUndefined(rawConfig)
+        ? undefined
+        : yield* resolveExpression(entry.id, "config", () => interpolate(scope, rawConfig))
+      mounted.push({
+        id: entry.id,
+        context,
+        graph: gateInject(
+          factory({ id: entry.id, name: entry.name, ...(Predicate.isUndefined(config) ? {} : { config }) }),
+          inject
+        )
+      })
+    }
+  )
+  const rootContext = EngineContext.make()
+  for (const entry of composed.entries) {
+    yield* visit(entry, rootContext, [])
+  }
+  const launched = yield* mountAll(mounted, options.name ?? "profile")
+  return {
+    launched,
+    entries: composed.entries,
+    warnings: composed.warnings,
+    unknown
+  } satisfies LoadedProfile
+})
+
+const mountAll = (
+  mounted: ReadonlyArray<{
+    readonly id: string
+    readonly graph: Plugin.PluginGraph<any, any, any>
+    readonly context: EngineContext.EngineContext
+  }>,
+  name: string
+) =>
+  Effect.gen(function*() {
+    const registry = yield* Registry.Registry
+    const events = yield* Events.make()
+    const root = yield* Instance.make({ name })
+    const engineContext = EngineContext.make()
+    for (const item of mounted) {
+      yield* Instance.use(item.graph, {
+        name: item.id,
+        parent: root,
+        context: item.context,
+        events
+      })
+    }
+    const children = yield* root.children
+    for (const child of children) {
+      const plugins = yield* child.children
+      for (const plugin of plugins) {
+        yield* awaitActive(plugin)
+      }
+    }
+    yield* Effect.addFinalizer(() => Instance.dispose(root).pipe(Effect.provideService(Registry.Registry, registry)))
+    return { root, registry, events, engineContext } satisfies App.Launched
+  }).pipe(Effect.provide(Registry.layer))

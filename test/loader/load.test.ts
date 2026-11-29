@@ -1,5 +1,5 @@
 import { Registry } from "@etsc/core"
-import { decodePatches, loadProfile } from "@etsc/host"
+import { decodePatches, loadProfile } from "@etsc/loader"
 import { describe, expect, test } from "bun:test"
 import { Effect, Option } from "effect"
 import { profileCatalog, Storage, StorageJson, Timer } from "../../examples/profile-plugins.ts"

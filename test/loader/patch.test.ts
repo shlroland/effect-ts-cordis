@@ -1,4 +1,4 @@
-import { applyPatches, decodePatches, InvalidPatch, type PatchResult } from "@etsc/host"
+import { applyPatches, decodePatches, InvalidPatch, type PatchResult } from "@etsc/loader"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 

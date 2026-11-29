@@ -20,7 +20,7 @@
   "devDependencies": {
     "@effect/language-service": "0.87.5",
     "@etsc/core": "workspace:*",
-    "@etsc/host": "workspace:*",
+    "@etsc/loader": "workspace:*",
     "@oxlint/plugins": "^1.93.0",
     "@types/bun": "latest",
     "dprint": "^0.64.3",

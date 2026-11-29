@@ -1,4 +1,4 @@
-import { layer, ManifestError, readProfileLayers, resolveBundleDir, resolvePackageDirs } from "@etsc/host"
+import { layer, ManifestError, readProfileLayers, resolveBundleDir, resolvePackageDirs } from "@etsc/loader"
 import { afterAll, describe, expect, test } from "bun:test"
 import { Effect, type FileSystem, type Path } from "effect"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"

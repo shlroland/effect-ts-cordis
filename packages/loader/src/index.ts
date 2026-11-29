@@ -13,4 +13,5 @@ export {
   type PatchWarning,
   readPatchFile
 } from "./Patch.ts"
+export { loadPlugin, PluginModuleError } from "./PluginModule.ts"
 export { PackageResolveError, resolveBundleDir, resolvePackageDirs } from "./Resolve.ts"

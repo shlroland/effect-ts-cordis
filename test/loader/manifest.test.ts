@@ -1,4 +1,4 @@
-import { layer, loadProfile, readProfileLayers } from "@etsc/host"
+import { layer, loadProfile, readProfileLayers } from "@etsc/loader"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { join } from "node:path"

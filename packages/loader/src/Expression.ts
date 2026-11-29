@@ -4,7 +4,7 @@ import { join, resolve } from "node:path"
 import { messageOf } from "./internal/error.ts"
 
 /**
- * A `!!js` scalar from a patch file. The YAML parser keeps the source text. It runs only when the host resolves an
+ * A `!!js` scalar from a patch file. The YAML parser keeps the source text. It runs only when the loader resolves an
  * entry, so the raw form stays available for writing a patch back.
  */
 export const JsExprSchema = Schema.Struct({ __jsExpr: Schema.String })
@@ -34,8 +34,8 @@ const resolveDshHome = (configured: string | undefined) => {
 }
 
 /**
- * Names an expression can read besides globals such as `process`. The host exposes the few names the DSH patches use.
- * Anything else is a ReferenceError, so a new dependency on the host shows up as a failing entry.
+ * Names an expression can read besides globals such as `process`. The loader exposes the few names the DSH patches use.
+ * Anything else is a ReferenceError, so a new dependency on the loader shows up as a failing entry.
  */
 export const makeScope = (options: ScopeOptions = {}) => {
   const home = resolveDshHome(options.dshHome)
