@@ -1,6 +1,6 @@
 import { Effect, FileSystem, Path, Predicate, Schema } from "effect"
 import { messageOf } from "./internal/error.ts"
-import { type Patch, type PatchFileError, readPatchFile } from "./Patch.ts"
+import { type Entry, type Patch, type PatchFileError, readEntryFile, readPatchFile } from "./Patch.ts"
 import { resolveBundleDir } from "./Resolve.ts"
 
 const PatchPath = Schema.Union([Schema.String, Schema.Array(Schema.String)])
@@ -28,10 +28,13 @@ export type SkippedBundle = {
 }
 
 export interface ProfileLayers {
+  /** Entries from `cordis.yml`. An absent file is an empty list. */
+  readonly base: ReadonlyArray<Entry>
   readonly layers: ReadonlyArray<ReadonlyArray<Patch>>
   readonly skipped: ReadonlyArray<SkippedBundle>
 }
 
+const BASE_CONFIG = "cordis.yml"
 const USER_PATCH = "cordis.patch.yml"
 
 const patchFiles = (patch: string | ReadonlyArray<string>) => Predicate.isString(patch) ? [patch] : patch
@@ -90,6 +93,11 @@ export const readProfileLayers = Effect.fnUntraced(function*(options: {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const manifest = yield* readManifest(path.join(options.dir, "package.json"))
+  const baseFile = path.join(options.dir, BASE_CONFIG)
+  const baseExists = yield* fs.exists(baseFile).pipe(
+    Effect.mapError((cause) => new ManifestError({ path: baseFile, message: messageOf(cause) }))
+  )
+  const base = baseExists ? yield* readEntryFile(baseFile) : []
   const bundles = manifest.dsh?.profile?.bundles ?? []
   const layers: Array<ReadonlyArray<Patch>> = []
   const skipped: Array<SkippedBundle> = []
@@ -141,5 +149,5 @@ export const readProfileLayers = Effect.fnUntraced(function*(options: {
   if (userPatchExists) {
     layers.push(yield* readPatchFile(userPatch))
   }
-  return { layers, skipped }
+  return { base, layers, skipped }
 })

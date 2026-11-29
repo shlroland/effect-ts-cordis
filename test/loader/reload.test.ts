@@ -86,4 +86,32 @@ describe("watchProfile", () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test("rereads cordis.yml and updates the running service", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "etsc-loader-watch-base-"))
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "hot" }))
+    writeFileSync(
+      join(dir, "cordis.yml"),
+      "- id: storage\n  name: storage\n  config:\n    root: first\n"
+    )
+    try {
+      const root = await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+        const current = yield* watchProfile({
+          dir,
+          layers: [],
+          catalog: profileCatalog()
+        })
+        expect((yield* (yield* Ref.get(current)).launched.registry.get(Storage)).root).toBe("first")
+        writeFileSync(
+          join(dir, "cordis.yml"),
+          "- id: storage\n  name: storage\n  config:\n    root: second\n"
+        )
+        yield* Effect.sleep("1 second")
+        return (yield* (yield* Ref.get(current)).launched.registry.get(Storage)).root
+      })))
+      expect(root).toBe("second")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

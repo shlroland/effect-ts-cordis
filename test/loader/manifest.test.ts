@@ -1,8 +1,10 @@
 import { layer, loadProfile, readProfileLayers } from "@etsc/loader"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { profileCatalog, Storage } from "../../examples/profile-plugins.ts"
+import { profileCatalog, Storage, Timer } from "../../examples/profile-plugins.ts"
 
 const profileDir = join(import.meta.dir, "../../examples/profile")
 
@@ -18,6 +20,7 @@ describe("readProfileLayers", () => {
     )
 
     expect(profile.skipped).toEqual([])
+    expect(profile.base).toEqual([])
     expect(profile.layers).toHaveLength(2)
     expect(profile.layers[0]?.[0]?._tag).toBe("insert")
     expect(profile.layers[1]?.[0]).toMatchObject({ _tag: "override", id: "storage" })
@@ -44,6 +47,71 @@ describe("readProfileLayers", () => {
       packageName: "profile-base",
       reason: "cannot resolve profile-base"
     }])
+    expect(profile.base).toEqual([])
     expect(profile.layers).toHaveLength(1)
+  })
+
+  test("reads cordis.yml first, then bundle patches, then the profile patch", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "etsc-loader-base-"))
+    const bundle = join(dir, "bundles", "desk")
+    mkdirSync(bundle, { recursive: true })
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ name: "desk", dsh: { profile: { bundles: ["desk"] } } })
+    )
+    writeFileSync(
+      join(dir, "cordis.yml"),
+      "- id: timer\n  name: timer\n- id: storage\n  name: storage\n  config:\n    root: base\n"
+    )
+    writeFileSync(
+      join(bundle, "package.json"),
+      JSON.stringify({ name: "desk", dsh: { bundle: { patch: "./cordis.patch.yml" } } })
+    )
+    writeFileSync(
+      join(bundle, "cordis.patch.yml"),
+      "- id: storage\n  config:\n    root: bundle\n"
+    )
+    writeFileSync(
+      join(dir, "cordis.patch.yml"),
+      "- id: storage\n  config:\n    root: profile\n"
+    )
+    try {
+      const profile = await Effect.runPromise(
+        readProfileLayers({
+          dir,
+          resolveBundle: () => bundle
+        }).pipe(Effect.provide(layer))
+      )
+      expect(profile.base.map((entry) => entry.id)).toEqual(["timer", "storage"])
+      expect(profile.base[1]?.config).toEqual({ root: "base" })
+      expect(profile.layers).toHaveLength(2)
+
+      await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+        const loaded = yield* loadProfile({
+          base: profile.base,
+          layers: profile.layers,
+          catalog: profileCatalog()
+        })
+        expect((yield* loaded.launched.registry.get(Timer)).ready).toBe(true)
+        expect((yield* loaded.launched.registry.get(Storage)).root).toBe("profile")
+      })))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("rejects a cordis.yml that is not an entry list", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "etsc-loader-base-bad-"))
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "desk" }))
+    writeFileSync(join(dir, "cordis.yml"), "name: storage\n")
+    try {
+      const error = await Effect.runPromise(
+        readProfileLayers({ dir }).pipe(Effect.flip, Effect.provide(layer))
+      )
+      expect(error._tag).toBe("PatchFileError")
+      expect(error.message).toBe("config file must be a list of entries")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

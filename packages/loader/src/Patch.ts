@@ -62,6 +62,7 @@ export interface PatchResult {
 
 const insertKeys = new Set(["insert", "id", "name"])
 const overrideKeys = new Set(["id", "name", "config", "disabled", "group", "inject", "intercept", "isolate"])
+const entryKeys = overrideKeys
 
 const extraKeys = (input: Record<PropertyKey, unknown>, allowed: ReadonlySet<string>) =>
   Object.keys(input).filter((key) => !allowed.has(key))
@@ -107,6 +108,46 @@ const parseYaml = (text: string) => {
   }
   return Predicate.isNull(document.contents) ? undefined : document.toJS()
 }
+
+/** `cordis.yml` is a list of entries, not a patch list. */
+export const decodeEntries = (input: unknown) =>
+  Effect.gen(function*() {
+    if (!Array.isArray(input)) {
+      return yield* new InvalidPatch({ message: "config file must be a list of entries" })
+    }
+    for (const item of input) {
+      if (!Predicate.isObject(item)) {
+        return yield* new InvalidPatch({ message: "entry must be an object" })
+      }
+      const extra = extraKeys(item, entryKeys)
+      if (extra.length > 0) {
+        return yield* new InvalidPatch({ message: `unsupported entry field: ${extra.join(", ")}` })
+      }
+      if (misplacedJs(item, false)) {
+        return yield* new InvalidPatch({ message: "!!js is only valid in config and disabled" })
+      }
+    }
+    return yield* Schema.decodeUnknownEffect(Schema.Array(EntrySchema))(input).pipe(
+      Effect.mapError((error) => new InvalidPatch({ message: messageOf(error) }))
+    )
+  })
+
+export const readEntryFile = Effect.fnUntraced(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  const text = yield* fs.readFileString(path).pipe(
+    Effect.mapError((cause) => new PatchFileError({ path, message: messageOf(cause) }))
+  )
+  const parsed = yield* Effect.try({
+    try: () => parseYaml(text),
+    catch: (cause) => new PatchFileError({ path, message: messageOf(cause) })
+  })
+  if (Predicate.isNullish(parsed)) {
+    return yield* new PatchFileError({ path, message: "config file is empty" })
+  }
+  return yield* decodeEntries(parsed).pipe(
+    Effect.mapError((error) => new PatchFileError({ path, message: error.message }))
+  )
+})
 
 export const readPatchFile = Effect.fnUntraced(function*(path: string) {
   const fs = yield* FileSystem.FileSystem

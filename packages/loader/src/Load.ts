@@ -40,8 +40,8 @@ export interface LoadedProfile {
   readonly fingerprints: ReadonlyMap<string, string>
 }
 
-const compose = (layers: ReadonlyArray<ReadonlyArray<Patch>>) => {
-  let entries: ReadonlyArray<Entry> = []
+const compose = (base: ReadonlyArray<Entry>, layers: ReadonlyArray<ReadonlyArray<Patch>>) => {
+  let entries = base
   const warnings: Array<PatchWarning> = []
   for (const layer of layers) {
     const applied = applyPatches(entries, layer)
@@ -155,6 +155,8 @@ const awaitActive = (instance: Instance.Instance) =>
   )
 
 type ProfileOptions = {
+  /** Entries from `cordis.yml`. Patches apply on top of this list. */
+  readonly base?: ReadonlyArray<Entry>
   readonly layers: ReadonlyArray<ReadonlyArray<Patch>>
   /** Explicit factories. A name found here is not loaded from its package. */
   readonly catalog?: ReadonlyMap<string, PluginFactory>
@@ -168,7 +170,7 @@ type ProfileOptions = {
 }
 
 const planSlots = Effect.fnUntraced(function*(options: ProfileOptions) {
-  const composed = compose(options.layers)
+  const composed = compose(options.base ?? [], options.layers)
   const scope = makeScope({ profileContext: options.profileContext, dshHome: options.dshHome })
   const unknown: Array<UnknownPlugin> = []
   const mounted: Array<MountSlot> = []
@@ -308,9 +310,15 @@ const watchBody = Effect.fnUntraced(function*(
     ...(options.resolveBundle === undefined ? {} : { resolveBundle: options.resolveBundle })
   })
   const first = yield* read
-  const current = yield* Ref.make(yield* loadProfile({ ...options, layers: first.layers }))
+  const current = yield* Ref.make(
+    yield* loadProfile({ ...options, base: first.base, layers: first.layers })
+  )
   const path = yield* Path.Path
-  const files = [path.join(options.dir, "package.json"), path.join(options.dir, "cordis.patch.yml")]
+  const files = [
+    path.join(options.dir, "package.json"),
+    path.join(options.dir, "cordis.yml"),
+    path.join(options.dir, "cordis.patch.yml")
+  ]
   const present: Array<string> = []
   for (const file of files) {
     if (yield* fs.exists(file)) {
@@ -324,7 +332,11 @@ const watchBody = Effect.fnUntraced(function*(
         Effect.gen(function*() {
           const next = yield* read
           const previous = yield* Ref.get(current)
-          const reloaded = yield* reloadProfile(previous, { ...options, layers: next.layers }).pipe(
+          const reloaded = yield* reloadProfile(previous, {
+            ...options,
+            base: next.base,
+            layers: next.layers
+          }).pipe(
             Effect.catch((cause) => Effect.logError(cause).pipe(Effect.as(previous)))
           )
           yield* Ref.set(current, reloaded)

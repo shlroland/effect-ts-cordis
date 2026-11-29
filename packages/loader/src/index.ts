@@ -12,6 +12,7 @@ export {
 export { ManifestError, type ProfileLayers, readProfileLayers, type SkippedBundle } from "./Manifest.ts"
 export {
   applyPatches,
+  decodeEntries,
   decodePatches,
   type Entry,
   InvalidPatch,
@@ -19,6 +20,7 @@ export {
   PatchFileError,
   type PatchResult,
   type PatchWarning,
+  readEntryFile,
   readPatchFile
 } from "./Patch.ts"
 export { loadPlugin, PluginModuleError } from "./PluginModule.ts"
