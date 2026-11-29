@@ -212,11 +212,12 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
       value: awaitFiber
     })
   }
-  const update = (config?: unknown, noSave?: boolean) => {
+  const update = (...args: [config?: unknown, noSave?: boolean]) => {
     const status = Effect.runSync(fiber.status)
     if (status === "Disposed") throw new Error("cannot update a disposed plugin")
     if (mount === undefined) return Promise.resolve(fiber)
-    const candidate = config === undefined ? mount.config.value : config
+    const [config, noSave] = args
+    const candidate = args.length === 0 ? mount.config.value : config
     const resolved = status === "Active" ? instance.resolveConfig(candidate) : candidate
     const reload = () =>
       runReload(fiber, () => {
