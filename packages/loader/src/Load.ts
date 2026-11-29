@@ -1,5 +1,5 @@
 import { App, EngineContext, Events, Instance, Plugin, Registry } from "@etsc/core"
-import { Cause, Effect, Predicate, Stream } from "effect"
+import { Cause, Effect, FileSystem, Path, Predicate, Ref, Stream } from "effect"
 import {
   evaluate,
   ExpressionError,
@@ -10,6 +10,8 @@ import {
   type ProfileContext
 } from "./Expression.ts"
 import { messageOf } from "./internal/error.ts"
+import { layer } from "./Live.ts"
+import { readProfileLayers } from "./Manifest.ts"
 import { applyPatches, type Entry, type Patch, type PatchWarning } from "./Patch.ts"
 import { loadPlugin, type PluginModuleError } from "./PluginModule.ts"
 
@@ -34,6 +36,8 @@ export interface LoadedProfile {
   readonly entries: ReadonlyArray<Entry>
   readonly warnings: ReadonlyArray<PatchWarning>
   readonly unknown: ReadonlyArray<UnknownPlugin>
+  /** What was mounted for each entry id. An equal fingerprint keeps that instance across a reload. */
+  readonly fingerprints: ReadonlyMap<string, string>
 }
 
 const compose = (layers: ReadonlyArray<ReadonlyArray<Patch>>) => {
@@ -150,7 +154,7 @@ const awaitActive = (instance: Instance.Instance) =>
     )
   )
 
-export const loadProfile = Effect.fnUntraced(function*(options: {
+type ProfileOptions = {
   readonly layers: ReadonlyArray<ReadonlyArray<Patch>>
   /** Explicit factories. A name found here is not loaded from its package. */
   readonly catalog?: ReadonlyMap<string, PluginFactory>
@@ -161,31 +165,31 @@ export const loadProfile = Effect.fnUntraced(function*(options: {
   readonly profileContext?: ProfileContext
   /** Base of `dshHomePath` in a `!!js` expression. Defaults to `$DSH_HOME`, then `~/.dsh`. */
   readonly dshHome?: string
-}) {
+}
+
+const planSlots = Effect.fnUntraced(function*(options: ProfileOptions) {
   const composed = compose(options.layers)
   const scope = makeScope({ profileContext: options.profileContext, dshHome: options.dshHome })
   const unknown: Array<UnknownPlugin> = []
-  const mounted: Array<{
-    readonly id: string
-    readonly graph: Plugin.PluginGraph<any, any, any>
-    readonly context: EngineContext.EngineContext
-  }> = []
+  const mounted: Array<MountSlot> = []
   const visit: (
     entry: Entry,
     parent: EngineContext.EngineContext,
-    parentInject: ReadonlyArray<string>
+    parentInject: ReadonlyArray<string>,
+    inherited: Inherited
   ) => Effect.Effect<void, ExpressionError | PluginModuleError> = Effect.fnUntraced(
-    function*(entry, parent, parentInject) {
+    function*(entry, parent, parentInject, inherited) {
       if (yield* isDisabled(scope, entry)) {
         return
       }
       const context = deriveContext(parent, entry)
       const inject = [...parentInject, ...injectNames(entry.inject)]
+      const nextInherited = [...inherited, specOf(entry)]
       if (entry.group === true) {
         if (Array.isArray(entry.config)) {
           for (const child of entry.config) {
             if (Predicate.isObject(child) && Predicate.isString(child.id) && Predicate.isString(child.name)) {
-              yield* visit(child as Entry, context, inject)
+              yield* visit(child as Entry, context, inject, nextInherited)
             }
           }
         }
@@ -204,6 +208,12 @@ export const loadProfile = Effect.fnUntraced(function*(options: {
         : yield* resolveExpression(entry.id, "config", () => interpolate(scope, rawConfig))
       mounted.push({
         id: entry.id,
+        fingerprint: JSON.stringify({
+          name: entry.name,
+          config: config ?? null,
+          inject,
+          inherited: nextInherited
+        }),
         context,
         graph: gateInject(
           factory({ id: entry.id, name: entry.name, ...(Predicate.isUndefined(config) ? {} : { config }) }),
@@ -214,23 +224,140 @@ export const loadProfile = Effect.fnUntraced(function*(options: {
   )
   const rootContext = EngineContext.make()
   for (const entry of composed.entries) {
-    yield* visit(entry, rootContext, [])
+    yield* visit(entry, rootContext, [], [])
   }
-  const launched = yield* mountAll(mounted, options.name ?? "profile")
-  return {
-    launched,
-    entries: composed.entries,
-    warnings: composed.warnings,
-    unknown
-  } satisfies LoadedProfile
+  return { composed, mounted, unknown }
+})
+
+export const loadProfile = Effect.fnUntraced(function*(options: ProfileOptions) {
+  const planned = yield* planSlots(options)
+  const launched = yield* mountAll(planned.mounted, options.name ?? "profile")
+  return profileFrom(planned, launched)
+})
+
+const profileFrom = (
+  planned: {
+    readonly composed: ReturnType<typeof compose>
+    readonly mounted: ReadonlyArray<MountSlot>
+    readonly unknown: ReadonlyArray<UnknownPlugin>
+  },
+  launched: App.Launched
+): LoadedProfile => ({
+  launched,
+  entries: planned.composed.entries,
+  warnings: planned.composed.warnings,
+  unknown: planned.unknown,
+  fingerprints: new Map(planned.mounted.map((slot) => [slot.id, slot.fingerprint]))
+})
+
+export const reloadProfile = Effect.fnUntraced(function*(current: LoadedProfile, options: ProfileOptions) {
+  const planned = yield* planSlots(options)
+  const registry = current.launched.registry
+  const root = current.launched.root
+  const events = current.launched.events
+  const children = yield* root.children
+  const stale = children.filter((child) => {
+    const slot = planned.mounted.find((item) => item.id === child.name)
+    return slot === undefined || slot.fingerprint !== current.fingerprints.get(child.name)
+  })
+  for (const child of stale) {
+    yield* Instance.dispose(child).pipe(Effect.provideService(Registry.Registry, registry))
+  }
+  const live = new Set((yield* root.children).map((child) => child.name))
+  for (const slot of planned.mounted) {
+    if (live.has(slot.id) && current.fingerprints.get(slot.id) === slot.fingerprint) {
+      continue
+    }
+    yield* Instance.use(slot.graph, {
+      name: slot.id,
+      parent: root,
+      context: slot.context,
+      events
+    }).pipe(Effect.provideService(Registry.Registry, registry))
+    const mounted = (yield* root.children).find((child) => child.name === slot.id)
+    if (mounted === undefined) {
+      continue
+    }
+    const plugins = yield* mounted.children
+    for (const plugin of plugins) {
+      yield* awaitActive(plugin)
+    }
+  }
+  return profileFrom(planned, current.launched)
+})
+
+export const watchProfile = (
+  options: ProfileOptions & {
+    readonly dir: string
+    readonly installAnchor?: string
+    readonly resolveBundle?: (packageName: string) => string | undefined
+  }
+) => watchBody(options).pipe(Effect.provide(layer))
+
+const watchBody = Effect.fnUntraced(function*(
+  options: ProfileOptions & {
+    readonly dir: string
+    readonly installAnchor?: string
+    readonly resolveBundle?: (packageName: string) => string | undefined
+  }
+) {
+  const fs = yield* FileSystem.FileSystem
+  const read = readProfileLayers({
+    dir: options.dir,
+    ...(options.installAnchor === undefined ? {} : { installAnchor: options.installAnchor }),
+    ...(options.resolveBundle === undefined ? {} : { resolveBundle: options.resolveBundle })
+  })
+  const first = yield* read
+  const current = yield* Ref.make(yield* loadProfile({ ...options, layers: first.layers }))
+  const path = yield* Path.Path
+  const files = [path.join(options.dir, "package.json"), path.join(options.dir, "cordis.patch.yml")]
+  const present: Array<string> = []
+  for (const file of files) {
+    if (yield* fs.exists(file)) {
+      present.push(file)
+    }
+  }
+  yield* Effect.forkScoped(
+    Stream.mergeAll(present.map((file) => fs.watch(file)), { concurrency: "unbounded" }).pipe(
+      Stream.debounce("30 millis"),
+      Stream.runForEach(() =>
+        Effect.gen(function*() {
+          const next = yield* read
+          const previous = yield* Ref.get(current)
+          const reloaded = yield* reloadProfile(previous, { ...options, layers: next.layers }).pipe(
+            Effect.catch((cause) => Effect.logError(cause).pipe(Effect.as(previous)))
+          )
+          yield* Ref.set(current, reloaded)
+        })
+      )
+    )
+  )
+  // Let the watch subscription attach before the caller can write.
+  yield* Effect.sleep("100 millis")
+  return current
+})
+
+type MountSlot = {
+  readonly id: string
+  readonly fingerprint: string
+  readonly graph: Plugin.PluginGraph<any, any, any>
+  readonly context: EngineContext.EngineContext
+}
+
+type Inherited = ReadonlyArray<{
+  readonly isolate: unknown
+  readonly intercept: unknown
+  readonly inject: unknown
+}>
+
+const specOf = (entry: Entry) => ({
+  isolate: entry.isolate ?? null,
+  intercept: entry.intercept ?? null,
+  inject: entry.inject ?? null
 })
 
 const mountAll = (
-  mounted: ReadonlyArray<{
-    readonly id: string
-    readonly graph: Plugin.PluginGraph<any, any, any>
-    readonly context: EngineContext.EngineContext
-  }>,
+  mounted: ReadonlyArray<MountSlot>,
   name: string
 ) =>
   Effect.gen(function*() {
