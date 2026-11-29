@@ -29,34 +29,57 @@ describe("applyPatches", () => {
     ])
   })
 
-  test("skips a missing id, a name mismatch, a duplicate, and a group insert", () => {
+  test("skips a missing id, a name mismatch, and an insert into a row that is not a group", () => {
     const composed = compose(
       insert(entry("storage", { config: { root: "first" } })),
       [
+        { disabled: true },
         { id: "missing", disabled: true },
         { id: "storage", name: "other", disabled: true },
         { insert: [entry("storage"), entry("extra")] },
-        { id: "group", insert: [entry("child")] }
+        { id: "storage", insert: [entry("child")] }
       ]
     )
 
     expect(composed.entries).toEqual([
       entry("storage", { config: { root: "first" } }),
+      entry("storage"),
       entry("extra")
     ])
     expect(composed.warnings.map((warning) => warning._tag)).toEqual([
+      "MissingId",
       "MissingEntry",
       "NameMismatch",
-      "DuplicateId",
-      "GroupInsertUnsupported"
+      "NotAGroup"
     ])
   })
 
-  test("rejects fields the loader does not apply yet", () => {
+  test("replaces inject wholesale and inserts into a group", () => {
+    const composed = compose(
+      insert(entry("tools", { group: true, config: [] })),
+      [
+        { id: "tools", inject: ["loader"] },
+        { id: "tools", insert: [entry("tool-bash")] },
+        { id: "tool-bash", disabled: true },
+        { id: "tools", inject: { loader: { a: 1 } } }
+      ]
+    )
+
+    expect(composed.warnings).toEqual([])
+    expect(composed.entries).toEqual([
+      entry("tools", {
+        group: true,
+        inject: { loader: { a: 1 } },
+        config: [entry("tool-bash", { disabled: true })]
+      })
+    ])
+  })
+
+  test("rejects !!js outside config and disabled", () => {
     const error = Effect.runSync(Effect.flip(decodePatches([
-      { id: "storage", inject: ["loader"] }
+      { id: "storage", inject: { __jsExpr: "1" } }
     ])))
     expect(error).toBeInstanceOf(InvalidPatch)
-    expect(error.message).toContain("inject")
+    expect(error.message).toContain("!!js")
   })
 })

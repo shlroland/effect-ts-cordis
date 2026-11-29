@@ -94,14 +94,24 @@ export const loadProfile = Effect.fnUntraced(function*(options: {
   const scope = makeScope({ profileContext: options.profileContext, dshHome: options.dshHome })
   const unknown: Array<UnknownPlugin> = []
   const graphs: Array<Plugin.PluginGraph<any, any, any>> = []
-  for (const entry of composed.entries) {
+  const mountEntry: (entry: Entry) => Effect.Effect<void, ExpressionError> = Effect.fnUntraced(function*(entry: Entry) {
     if (yield* isDisabled(scope, entry)) {
-      continue
+      return
+    }
+    if (entry.group === true) {
+      if (Array.isArray(entry.config)) {
+        for (const child of entry.config) {
+          if (Predicate.isObject(child) && Predicate.isString(child.id) && Predicate.isString(child.name)) {
+            yield* mountEntry(child as Entry)
+          }
+        }
+      }
+      return
     }
     const factory = options.catalog.get(entry.name)
     if (Predicate.isUndefined(factory)) {
       unknown.push({ _tag: "UnknownPlugin", id: entry.id, name: entry.name })
-      continue
+      return
     }
     const rawConfig = entry.config
     const config = Predicate.isUndefined(rawConfig)
@@ -110,6 +120,9 @@ export const loadProfile = Effect.fnUntraced(function*(options: {
     graphs.push(
       factory({ id: entry.id, name: entry.name, ...(Predicate.isUndefined(config) ? {} : { config }) })
     )
+  })
+  for (const entry of composed.entries) {
+    yield* mountEntry(entry)
   }
   const graph = yield* Effect.try({
     try: () => mergeGraphs(graphs),
