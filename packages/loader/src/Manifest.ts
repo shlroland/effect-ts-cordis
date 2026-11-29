@@ -32,6 +32,8 @@ export interface ProfileLayers {
   readonly base: ReadonlyArray<Entry>
   readonly layers: ReadonlyArray<ReadonlyArray<Patch>>
   readonly skipped: ReadonlyArray<SkippedBundle>
+  /** Absolute paths `watchProfile` subscribes to: the profile files plus each bundle patch that exists. */
+  readonly watched: ReadonlyArray<string>
 }
 
 const BASE_CONFIG = "cordis.yml"
@@ -53,31 +55,64 @@ const readManifest = Effect.fnUntraced(function*(path: string) {
   )
 })
 
+type BundleLayers = {
+  readonly layers: ReadonlyArray<ReadonlyArray<Patch>>
+  readonly patchFiles: ReadonlyArray<string>
+}
+
+type BundleFailure = {
+  readonly packageName: string
+  readonly reason: string
+  readonly patchFiles: ReadonlyArray<string>
+}
+
 const readBundleLayer = (
   packageName: string,
   packageDir: string
 ) =>
   Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const manifestPath = path.join(packageDir, "package.json")
     const manifest = yield* readManifest(manifestPath).pipe(
-      Effect.mapError((error) => ({ packageName, reason: error.message }))
+      Effect.mapError((error): BundleFailure => ({ packageName, reason: error.message, patchFiles: [] }))
     )
     const patch = manifest.dsh?.bundle?.patch
     if (Predicate.isUndefined(patch)) {
-      return yield* Effect.fail({
+      return yield* Effect.fail<BundleFailure>({
         packageName,
-        reason: `${packageName} declares no dsh.bundle.patch`
+        reason: `${packageName} declares no dsh.bundle.patch`,
+        patchFiles: []
       })
     }
+    const patchFilesFound: Array<string> = []
     const layers: Array<ReadonlyArray<Patch>> = []
     for (const file of patchFiles(patch)) {
-      const patches = yield* readPatchFile(path.join(packageDir, file)).pipe(
-        Effect.mapError((error) => ({ packageName, reason: error.message }))
+      const absolute = path.join(packageDir, file)
+      const patches = yield* readPatchFile(absolute).pipe(
+        Effect.matchEffect({
+          onFailure: (error) =>
+            Effect.gen(function*() {
+              const exists = yield* fs.exists(absolute).pipe(Effect.orElseSucceed(() => false))
+              if (exists) {
+                patchFilesFound.push(absolute)
+              }
+              return yield* Effect.fail<BundleFailure>({
+                packageName,
+                reason: error.message,
+                patchFiles: patchFilesFound
+              })
+            }),
+          onSuccess: (parsed) =>
+            Effect.sync(() => {
+              patchFilesFound.push(absolute)
+              return parsed
+            })
+        })
       )
       layers.push(patches)
     }
-    return layers
+    return { layers, patchFiles: patchFilesFound } satisfies BundleLayers
   })
 
 export const readProfileLayers = Effect.fnUntraced(function*(options: {
@@ -101,6 +136,10 @@ export const readProfileLayers = Effect.fnUntraced(function*(options: {
   const bundles = manifest.dsh?.profile?.bundles ?? []
   const layers: Array<ReadonlyArray<Patch>> = []
   const skipped: Array<SkippedBundle> = []
+  const watched: Array<string> = [path.join(options.dir, "package.json")]
+  if (baseExists) {
+    watched.push(baseFile)
+  }
   const installAnchor = options.installAnchor
   const resolveBundle = options.resolveBundle
 
@@ -133,13 +172,18 @@ export const readProfileLayers = Effect.fnUntraced(function*(options: {
         onSuccess: (bundleLayers) => bundleLayers
       })
     )
-    if (Array.isArray(bundle)) {
-      for (const layer of bundle) {
+    for (const file of bundle.patchFiles) {
+      if (!watched.includes(file)) {
+        watched.push(file)
+      }
+    }
+    if ("layers" in bundle) {
+      for (const layer of bundle.layers) {
         layers.push(layer)
       }
       continue
     }
-    skipped.push({ _tag: "SkippedBundle", ...bundle })
+    skipped.push({ _tag: "SkippedBundle", packageName: bundle.packageName, reason: bundle.reason })
   }
 
   const userPatch = path.join(options.dir, USER_PATCH)
@@ -147,7 +191,10 @@ export const readProfileLayers = Effect.fnUntraced(function*(options: {
     Effect.mapError((cause) => new ManifestError({ path: userPatch, message: messageOf(cause) }))
   )
   if (userPatchExists) {
+    if (!watched.includes(userPatch)) {
+      watched.push(userPatch)
+    }
     layers.push(yield* readPatchFile(userPatch))
   }
-  return { base, layers, skipped }
+  return { base, layers, skipped, watched }
 })

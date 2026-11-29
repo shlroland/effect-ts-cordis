@@ -85,6 +85,12 @@ describe("readProfileLayers", () => {
       expect(profile.base.map((entry) => entry.id)).toEqual(["timer", "storage"])
       expect(profile.base[1]?.config).toEqual({ root: "base" })
       expect(profile.layers).toHaveLength(2)
+      expect(profile.watched).toEqual([
+        join(dir, "package.json"),
+        join(dir, "cordis.yml"),
+        join(bundle, "cordis.patch.yml"),
+        join(dir, "cordis.patch.yml")
+      ])
 
       await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
         const loaded = yield* loadProfile({

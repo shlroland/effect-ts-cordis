@@ -1,5 +1,5 @@
 import { App, EngineContext, Events, Instance, Plugin, Registry } from "@etsc/core"
-import { Cause, Effect, FileSystem, Path, Predicate, Ref, Stream } from "effect"
+import { Cause, Effect, FileSystem, Predicate, Ref, Stream, SubscriptionRef } from "effect"
 import {
   evaluate,
   ExpressionError,
@@ -296,6 +296,9 @@ export const watchProfile = (
   }
 ) => watchBody(options).pipe(Effect.provide(layer))
 
+const samePaths = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
+  left.length === right.length && left.every((path, index) => path === right[index])
+
 const watchBody = Effect.fnUntraced(function*(
   options: ProfileOptions & {
     readonly dir: string
@@ -313,21 +316,14 @@ const watchBody = Effect.fnUntraced(function*(
   const current = yield* Ref.make(
     yield* loadProfile({ ...options, base: first.base, layers: first.layers })
   )
-  const path = yield* Path.Path
-  const files = [
-    path.join(options.dir, "package.json"),
-    path.join(options.dir, "cordis.yml"),
-    path.join(options.dir, "cordis.patch.yml")
-  ]
-  const present: Array<string> = []
-  for (const file of files) {
-    if (yield* fs.exists(file)) {
-      present.push(file)
-    }
-  }
+  const watched = yield* SubscriptionRef.make(first.watched)
   yield* Effect.forkScoped(
-    Stream.mergeAll(present.map((file) => fs.watch(file)), { concurrency: "unbounded" }).pipe(
-      Stream.debounce("30 millis"),
+    SubscriptionRef.changes(watched).pipe(
+      Stream.switchMap((paths) =>
+        Stream.mergeAll(paths.map((file) => fs.watch(file)), { concurrency: "unbounded" }).pipe(
+          Stream.debounce("30 millis")
+        )
+      ),
       Stream.runForEach(() =>
         Effect.gen(function*() {
           const next = yield* read
@@ -340,7 +336,11 @@ const watchBody = Effect.fnUntraced(function*(
             Effect.catch((cause) => Effect.logError(cause).pipe(Effect.as(previous)))
           )
           yield* Ref.set(current, reloaded)
-        })
+          const previousPaths = yield* SubscriptionRef.get(watched)
+          if (!samePaths(previousPaths, next.watched)) {
+            yield* SubscriptionRef.set(watched, next.watched)
+          }
+        }).pipe(Effect.catch((cause) => Effect.logError(cause)))
       )
     )
   )

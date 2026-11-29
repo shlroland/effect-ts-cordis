@@ -2,7 +2,7 @@ import { type Instance, Registry } from "@etsc/core"
 import { decodePatches, loadProfile, reloadProfile, watchProfile } from "@etsc/loader"
 import { describe, expect, test } from "bun:test"
 import { Effect, Ref } from "effect"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { profileCatalog, Storage, Timer } from "../../examples/profile-plugins.ts"
@@ -110,6 +110,71 @@ describe("watchProfile", () => {
         return (yield* (yield* Ref.get(current)).launched.registry.get(Storage)).root
       })))
       expect(root).toBe("second")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("rereads every bundle patch, including a patch added with the bundle list", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "etsc-loader-watch-bundle-"))
+    const one = join(dir, "bundles", "one")
+    const two = join(dir, "bundles", "two")
+    mkdirSync(one, { recursive: true })
+    mkdirSync(two, { recursive: true })
+    const bundlePackage = (patch: string | ReadonlyArray<string>) =>
+      JSON.stringify({ name: "bundle", dsh: { bundle: { patch } } })
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ name: "hot", dsh: { profile: { bundles: ["one"] } } })
+    )
+    writeFileSync(join(one, "package.json"), bundlePackage(["./a.yml", "./b.yml"]))
+    writeFileSync(
+      join(one, "a.yml"),
+      "- insert:\n    - id: storage\n      name: storage\n      config:\n        root: from-a\n"
+    )
+    writeFileSync(
+      join(one, "b.yml"),
+      "- id: storage\n  config:\n    root: from-b\n"
+    )
+    writeFileSync(join(two, "package.json"), bundlePackage("./cordis.patch.yml"))
+    writeFileSync(
+      join(two, "cordis.patch.yml"),
+      "- id: storage\n  config:\n    root: from-two\n"
+    )
+    const resolveBundle = (packageName: string) => join(dir, "bundles", packageName)
+    try {
+      const root = await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+        const current = yield* watchProfile({
+          dir,
+          layers: [],
+          catalog: profileCatalog(),
+          resolveBundle
+        })
+        const storage = () =>
+          Effect.gen(function*() {
+            return (yield* (yield* Ref.get(current)).launched.registry.get(Storage)).root
+          })
+        expect(yield* storage()).toBe("from-b")
+        writeFileSync(
+          join(one, "b.yml"),
+          "- id: storage\n  config:\n    root: second\n"
+        )
+        yield* Effect.sleep("1 second")
+        expect(yield* storage()).toBe("second")
+        writeFileSync(
+          join(dir, "package.json"),
+          JSON.stringify({ name: "hot", dsh: { profile: { bundles: ["one", "two"] } } })
+        )
+        yield* Effect.sleep("1 second")
+        expect(yield* storage()).toBe("from-two")
+        writeFileSync(
+          join(two, "cordis.patch.yml"),
+          "- id: storage\n  config:\n    root: third\n"
+        )
+        yield* Effect.sleep("1 second")
+        return yield* storage()
+      })))
+      expect(root).toBe("third")
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
