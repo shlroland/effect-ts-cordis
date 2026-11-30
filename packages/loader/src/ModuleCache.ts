@@ -247,13 +247,17 @@ export const makeNode: Effect.Effect<ModuleCache, ModuleCacheRuntimeMismatch, Sc
 })
 
 /** Create a ModuleCache matching the active runtime (Bun or Node). */
-export const make: Effect.Effect<ModuleCache, ModuleCacheRuntimeMismatch, Scope.Scope> = Effect.suspend(() =>
+/**
+ * The implementation for the running runtime. It cannot mismatch, because it picks by `detectRuntime`, so a
+ * mismatch here would be a bug and is a defect rather than a typed error.
+ */
+export const make: Effect.Effect<ModuleCache, never, Scope.Scope> = Effect.suspend(() =>
   detectRuntime() === "bun" ? makeBun : makeNode
-)
+).pipe(Effect.orDie)
 
 /** Bun-only layer. Building it under Node fails with `ModuleCacheRuntimeMismatch`. */
 export const bunLayer: Layer.Layer<ModuleCache, ModuleCacheRuntimeMismatch> = Layer.effect(ModuleCache, makeBun)
 /** Node-only layer. Building it under Bun fails with `ModuleCacheRuntimeMismatch`. */
 export const nodeLayer: Layer.Layer<ModuleCache, ModuleCacheRuntimeMismatch> = Layer.effect(ModuleCache, makeNode)
 /** Runtime-selecting layer. Use this unless a test needs a specific implementation. */
-export const layer: Layer.Layer<ModuleCache, ModuleCacheRuntimeMismatch> = Layer.effect(ModuleCache, make)
+export const layer: Layer.Layer<ModuleCache> = Layer.effect(ModuleCache, make)

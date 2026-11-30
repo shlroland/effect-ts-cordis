@@ -2,6 +2,7 @@ import { Effect, FileSystem, Path, Predicate, Schema } from "effect"
 import { messageOf } from "./internal/error.ts"
 import { layer } from "./Live.ts"
 import type { PluginFactory } from "./Load.ts"
+import { ModuleCache } from "./ModuleCache.ts"
 
 export class PluginModuleError extends Schema.TaggedError<PluginModuleError>()("PluginModuleError", {
   path: Schema.String,
@@ -29,17 +30,16 @@ const moduleFile = Effect.fnUntraced(function*(dir: string) {
   return path.isAbsolute(main) ? main : path.join(dir, main)
 })
 
-/** Load `plugin` from a package directory. Missing export means the package is not an Effect plugin. */
+/**
+ * Load `plugin` from a package directory through the ModuleCache, so a reload after `invalidate` gets the new code.
+ * A missing export means the package is not an Effect plugin.
+ */
 const readPlugin = Effect.fnUntraced(function*(dir: string) {
-  const path = yield* Path.Path
   const file = yield* moduleFile(dir)
-  const url = yield* path.toFileUrl(file).pipe(
-    Effect.mapError((cause) => new PluginModuleError({ path: file, message: messageOf(cause) }))
+  const cache = yield* ModuleCache
+  const mod = yield* cache.load(file).pipe(
+    Effect.mapError((cause) => new PluginModuleError({ path: file, message: cause.message }))
   )
-  const mod = yield* Effect.tryPromise({
-    try: () => import(url.href),
-    catch: (cause) => new PluginModuleError({ path: file, message: messageOf(cause) })
-  })
   return Predicate.isObject(mod) && typeof mod.plugin === "function" ? mod.plugin as PluginFactory : undefined
 })
 
