@@ -1,7 +1,7 @@
 import { type Instance, Registry } from "@etsc/core"
-import { decodePatches, loadProfile, reloadProfile, watchProfile } from "@etsc/loader"
+import { decodePatches, type LoadedProfile, loadProfile, reloadProfile, watchProfile } from "@etsc/loader"
 import { describe, expect, test } from "bun:test"
-import { Effect, Ref } from "effect"
+import { Effect, Option, Ref } from "effect"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -103,6 +103,31 @@ describe("reloadProfile", () => {
   })
 })
 
+/**
+ * Reads again until `done` holds, for at most 5 seconds. The watcher is asynchronous, so a fixed sleep is either too short
+ * on a slow run or too long on a fast one. Polling returns as soon as the change lands.
+ */
+const eventually = <A>(read: Effect.Effect<A>, done: (value: A) => boolean) =>
+  Effect.gen(function*() {
+    let value = yield* read
+    for (let attempt = 0; attempt < 100 && !done(value); attempt++) {
+      yield* Effect.sleep("50 millis")
+      value = yield* read
+    }
+    return value
+  })
+
+/**
+ * The running Storage root, or `undefined` while a reload has it unmounted. A reload unmounts a changed service before it
+ * mounts the new one, so a read in that window must not fail the poll.
+ */
+const rootIfMounted = (current: Ref.Ref<LoadedProfile>) =>
+  Effect.gen(function*() {
+    const loaded = yield* Ref.get(current)
+    const found = yield* Effect.option(loaded.launched.registry.get(Storage))
+    return Option.isSome(found) ? found.value.root : undefined
+  })
+
 describe("watchProfile", () => {
   test("rereads cordis.patch.yml and updates the running service", async () => {
     const dir = mkdtempSync(join(tmpdir(), "etsc-loader-watch-"))
@@ -123,8 +148,7 @@ describe("watchProfile", () => {
           join(dir, "cordis.patch.yml"),
           "- insert:\n    - id: storage\n      name: storage\n      config:\n        root: second\n"
         )
-        yield* Effect.sleep("1 second")
-        return (yield* (yield* Ref.get(current)).launched.registry.get(Storage)).root
+        return yield* eventually(rootIfMounted(current), (value) => value === "second")
       })))
       expect(root).toBe("second")
     } finally {
@@ -151,8 +175,7 @@ describe("watchProfile", () => {
           join(dir, "cordis.yml"),
           "- id: storage\n  name: storage\n  config:\n    root: second\n"
         )
-        yield* Effect.sleep("1 second")
-        return (yield* (yield* Ref.get(current)).launched.registry.get(Storage)).root
+        return yield* eventually(rootIfMounted(current), (value) => value === "second")
       })))
       expect(root).toBe("second")
     } finally {
@@ -195,29 +218,23 @@ describe("watchProfile", () => {
           catalog: profileCatalog(),
           resolveBundle
         })
-        const storage = () =>
-          Effect.gen(function*() {
-            return (yield* (yield* Ref.get(current)).launched.registry.get(Storage)).root
-          })
+        const storage = () => rootIfMounted(current)
         expect(yield* storage()).toBe("from-b")
         writeFileSync(
           join(one, "b.yml"),
           "- id: storage\n  config:\n    root: second\n"
         )
-        yield* Effect.sleep("1 second")
-        expect(yield* storage()).toBe("second")
+        expect(yield* eventually(storage(), (value) => value === "second")).toBe("second")
         writeFileSync(
           join(dir, "package.json"),
           JSON.stringify({ name: "hot", dsh: { profile: { bundles: ["one", "two"] } } })
         )
-        yield* Effect.sleep("1 second")
-        expect(yield* storage()).toBe("from-two")
+        expect(yield* eventually(storage(), (value) => value === "from-two")).toBe("from-two")
         writeFileSync(
           join(two, "cordis.patch.yml"),
           "- id: storage\n  config:\n    root: third\n"
         )
-        yield* Effect.sleep("1 second")
-        return yield* storage()
+        return yield* eventually(storage(), (value) => value === "third")
       })))
       expect(root).toBe("third")
     } finally {
