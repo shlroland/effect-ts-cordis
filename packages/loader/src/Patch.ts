@@ -18,10 +18,16 @@ const EntrySchema = Schema.Struct({
   isolate: Schema.optionalKey(Schema.Unknown)
 })
 
+// An inserted entry may omit `id`. `applyPatches` gives it a stable one, as the DSH patch composer does.
+const InsertEntrySchema = Schema.Struct({
+  ...EntrySchema.fields,
+  id: Schema.optionalKey(Schema.String)
+})
+
 const InsertSchema = Schema.TaggedStruct("insert", {
   id: Schema.optionalKey(Schema.String),
   name: Schema.optionalKey(Schema.String),
-  insert: Schema.Array(EntrySchema)
+  insert: Schema.Array(InsertEntrySchema)
 })
 
 const OverrideSchema = Schema.TaggedStruct("override", {
@@ -210,6 +216,59 @@ const buildMap = (entries: ReadonlyArray<unknown>, entryMap: Map<string, Working
   }
 }
 
+/** The entries under `entries` leave the index, including the ones nested in groups. */
+const unmount = (entries: ReadonlyArray<unknown>, entryMap: Map<string, WorkingEntry>) => {
+  for (const entry of entries) {
+    if (!isEntry(entry)) {
+      continue
+    }
+    entryMap.delete(entry.id)
+    if (entry.group === true && Array.isArray(entry.config)) {
+      unmount(entry.config, entryMap)
+    }
+  }
+}
+
+/**
+ * An id derived from where the entry lands, so one set of patches names the same entry on every composition. DSH draws
+ * a random id and writes it back into the patch file. A reload here would otherwise remount every anonymous entry.
+ */
+const freshId = (parent: string, name: string, position: number, taken: (id: string) => boolean) => {
+  const base = `${parent}/${name}#${position}`
+  let id = base
+  let attempt = 1
+  while (taken(id)) {
+    id = `${base}~${attempt}`
+    attempt += 1
+  }
+  return id
+}
+
+/** Gives every entry in `list` that lacks an id one, nested groups included. `list` is mutated, so pass a copy. */
+const ensureIds = (
+  list: ReadonlyArray<unknown>,
+  parent: string,
+  start: number,
+  entryMap: ReadonlyMap<string, WorkingEntry>,
+  assigned: Set<string>
+) => {
+  list.forEach((item, position) => {
+    if (!Predicate.isObject(item) || Array.isArray(item) || !Predicate.isString(item.name)) {
+      return
+    }
+    const draft = item as { id?: unknown; name: string; group?: unknown; config?: unknown }
+    let id = Predicate.isString(draft.id) ? draft.id : ""
+    if (id.length === 0) {
+      id = freshId(parent, draft.name, start + position, (taken) => entryMap.has(taken) || assigned.has(taken))
+      draft.id = id
+      assigned.add(id)
+    }
+    if (draft.group === true && Array.isArray(draft.config)) {
+      ensureIds(draft.config, id, 0, entryMap, assigned)
+    }
+  })
+}
+
 const assignOverride = (target: WorkingEntry, patch: typeof OverrideSchema.Type): WorkingEntry => {
   const { _tag, id: _id, name, ...overrides } = patch
   void _tag
@@ -219,7 +278,8 @@ const assignOverride = (target: WorkingEntry, patch: typeof OverrideSchema.Type)
     if (Predicate.isUndefined(value)) {
       continue
     }
-    next[key] = value
+    // The result owns what it mounts, so a later patch cannot reach back into this one.
+    next[key] = structuredClone(value)
   }
   if (Predicate.isNotUndefined(name)) {
     next.name = name
@@ -235,7 +295,6 @@ export const applyPatches = (entries: ReadonlyArray<Entry>, patches: ReadonlyArr
 
   for (const patch of patches) {
     if (patch._tag === "insert") {
-      const added = patch.insert.map(cloneEntry)
       if (Predicate.isNotUndefined(patch.id)) {
         const target = entryMap.get(patch.id)
         if (Predicate.isUndefined(target)) {
@@ -247,11 +306,18 @@ export const applyPatches = (entries: ReadonlyArray<Entry>, patches: ReadonlyArr
           continue
         }
         const children = Array.isArray(target.config) ? [...target.config] : []
-        target.config = [...children, ...added]
+        const added = structuredClone(patch.insert)
+        ensureIds(added, patch.id, children.length, entryMap, new Set())
+        const mounted = added.filter(isEntry)
+        target.config = [...children, ...mounted]
+        buildMap(mounted, entryMap)
       } else {
-        next.push(...added)
+        const added = structuredClone(patch.insert)
+        ensureIds(added, "root", next.length, entryMap, new Set())
+        const mounted = added.filter(isEntry)
+        next.push(...mounted)
+        buildMap(mounted, entryMap)
       }
-      buildMap(added, entryMap)
       continue
     }
 
@@ -275,6 +341,16 @@ export const applyPatches = (entries: ReadonlyArray<Entry>, patches: ReadonlyArr
       continue
     }
     const updated = assignOverride(target, patch)
+    if (Predicate.isNotUndefined(patch.config)) {
+      // The children this config replaces go away with it. The ones it supplies can be patched in turn.
+      if (target.group === true && Array.isArray(target.config)) {
+        unmount(target.config, entryMap)
+      }
+      if (updated.group === true && Array.isArray(updated.config)) {
+        ensureIds(updated.config, patch.id, 0, entryMap, new Set())
+        buildMap(updated.config, entryMap)
+      }
+    }
     const index = next.findIndex((entry) => entry === target)
     if (index >= 0) {
       next[index] = updated

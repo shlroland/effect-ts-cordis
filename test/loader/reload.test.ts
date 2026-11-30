@@ -41,6 +41,51 @@ describe("reloadProfile", () => {
     })))
   })
 
+  // The DSH Loader reads `disabled` on every tree update, so a row flips when a reload sees a different answer.
+  test("mounts and unmounts an entry whose disabled expression changes between reloads", async () => {
+    const patches = Effect.runSync(decodePatches([{
+      insert: [
+        { id: "storage", name: "storage", config: { root: "first" } },
+        { id: "timer", name: "timer", disabled: { __jsExpr: "ctx.get('profileContext')?.name === 'desktop'" } }
+      ]
+    }]))
+    const options = (name: string) => ({
+      layers: [patches],
+      catalog: profileCatalog(),
+      profileContext: { name, dir: "/profile" }
+    })
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const loaded = yield* loadProfile(options("web"))
+      expect((yield* loaded.launched.registry.get(Timer)).ready).toBe(true)
+      const storage = yield* childId(loaded.launched.root, "storage")
+
+      const desktop = yield* reloadProfile(loaded, options("desktop"))
+      expect(yield* Effect.flip(desktop.launched.registry.get(Timer))).toBeInstanceOf(Registry.ServiceNotFound)
+      expect(yield* childId(desktop.launched.root, "storage")).toBe(storage)
+
+      const web = yield* reloadProfile(desktop, options("web"))
+      expect((yield* web.launched.registry.get(Timer)).ready).toBe(true)
+      expect(yield* childId(web.launched.root, "storage")).toBe(storage)
+    })))
+  })
+
+  test("unmounts the children of a group once it is disabled, and mounts them when it is enabled again", async () => {
+    const base = Effect.runSync(decodePatches([{
+      insert: [{ id: "room", name: "room", group: true, config: [{ id: "timer", name: "timer" }] }]
+    }]))
+    const off = Effect.runSync(decodePatches([{ id: "room", disabled: true }]))
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const loaded = yield* loadProfile({ layers: [base], catalog: profileCatalog() })
+      expect((yield* loaded.launched.registry.get(Timer)).ready).toBe(true)
+
+      const disabled = yield* reloadProfile(loaded, { layers: [base, off], catalog: profileCatalog() })
+      expect(yield* Effect.flip(disabled.launched.registry.get(Timer))).toBeInstanceOf(Registry.ServiceNotFound)
+
+      const enabled = yield* reloadProfile(disabled, { layers: [base], catalog: profileCatalog() })
+      expect((yield* enabled.launched.registry.get(Timer)).ready).toBe(true)
+    })))
+  })
+
   test("unloads an entry the new patch removed", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const loaded = yield* loadProfile({
