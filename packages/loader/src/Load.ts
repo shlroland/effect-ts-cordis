@@ -158,27 +158,45 @@ const gateInject = (
   return extra.length === 0 ? graph : Plugin.requires(graph, extra)
 }
 
-const awaitActive = (instance: Instance.Instance) =>
+/** An instance that did not become active: the status it settled in, and the reason as a message. */
+type Inactive = { readonly status: Instance.InstanceStatus; readonly reason: string }
+
+/**
+ * Wait for `instance` to settle. `None` means it became active. Otherwise the result says why it did not: the cause it
+ * failed with, when it failed with one, and the status otherwise. The full cause is logged as well.
+ */
+const activationReason = (instance: Instance.Instance) =>
   Effect.gen(function*() {
     const settled = yield* Stream.runHead(instance.states.pipe(
       Stream.filter(({ status }) => status === "Active" || status === "Failed" || status === "Disposed")
-    ))
-    if (settled._tag === "None" || settled.value.status !== "Active") {
-      const status = settled._tag === "Some" ? settled.value.status : "Pending"
-      // `ChildFailed` carries no reason, so record the plugin's own failure where it can be read.
-      if (settled._tag === "Some" && Option.isSome(settled.value.failure)) {
-        yield* Effect.logWarning(settled.value.failure.value)
-      }
-      return yield* new App.ChildFailed({ name: instance.name, status })
-    }
-  }).pipe(
-    Effect.timeout("5 seconds"),
-    Effect.mapError((cause) =>
-      Cause.isTimeoutError(cause)
-        ? new App.LaunchTimeout({ name: instance.name, within: "5 seconds" })
-        : cause
+    )).pipe(
+      Effect.timeout("5 seconds"),
+      Effect.mapError((cause) =>
+        Cause.isTimeoutError(cause)
+          ? new App.LaunchTimeout({ name: instance.name, within: "5 seconds" })
+          : cause
+      )
     )
-  )
+    if (settled._tag === "Some" && settled.value.status === "Active") {
+      return Option.none<Inactive>()
+    }
+    const status = settled._tag === "Some" ? settled.value.status : "Pending"
+    if (settled._tag === "Some" && Option.isSome(settled.value.failure)) {
+      const cause = settled.value.failure.value
+      yield* Effect.logWarning(cause)
+      return Option.some({ status, reason: messageOf(Cause.squash(cause)) })
+    }
+    return Option.some({ status, reason: `${instance.name} ended ${status}` })
+  })
+
+/** Fail with `ChildFailed` unless `instance` becomes active. Used where a failure should end the whole load. */
+const awaitActive = (instance: Instance.Instance) =>
+  Effect.gen(function*() {
+    const failed = yield* activationReason(instance)
+    if (Option.isSome(failed)) {
+      return yield* new App.ChildFailed({ name: instance.name, status: failed.value.status })
+    }
+  })
 
 type ProfileOptions = {
   /** Entries from `cordis.yml`. Patches apply on top of this list. */
@@ -299,7 +317,10 @@ const profileFrom = (
   rolledBack
 })
 
-/** Mount `slot` under the profile root and wait until its plugins are active. */
+/**
+ * Mount `slot` under the profile root and wait until its plugins are active. `Some` carries the reason the first
+ * inactive plugin gave; `None` means every plugin became active. Mounting itself can still fail with an error.
+ */
 const mountSlot = (launched: App.Launched, slot: MountSlot) =>
   Effect.gen(function*() {
     yield* Instance.use(slot.graph, {
@@ -310,12 +331,20 @@ const mountSlot = (launched: App.Launched, slot: MountSlot) =>
     }).pipe(Effect.provideService(Registry.Registry, launched.registry))
     const mounted = (yield* launched.root.children).find((child) => child.name === slot.id)
     if (mounted === undefined) {
-      return
+      return Option.none<string>()
     }
     for (const plugin of yield* mounted.children) {
-      yield* awaitActive(plugin)
+      const inactive = yield* activationReason(plugin)
+      if (Option.isSome(inactive)) {
+        return Option.some(inactive.value.reason)
+      }
     }
+    return Option.none<string>()
   })
+
+/** A message for an error from mounting, where a plugin's own reason is not in hand. */
+const describeError = (error: unknown): string =>
+  error instanceof App.LaunchTimeout ? `${error.name} did not become active within ${error.within}` : messageOf(error)
 
 const disposeSlot = (launched: App.Launched, id: string) =>
   Effect.gen(function*() {
@@ -362,27 +391,28 @@ export const reloadProfile = Effect.fnUntraced(function*(
       continue
     }
     const failure = yield* mountSlot(launched, slot).pipe(
-      Effect.as(undefined),
-      Effect.catch((error) => Effect.succeed(error))
+      Effect.catch((error) => Effect.succeed(Option.some(describeError(error))))
     )
-    if (failure === undefined) {
+    if (Option.isNone(failure)) {
       running.push(slot)
       continue
     }
     // Like DSH, a replacement that fails to start is removed and the previous implementation starts again.
     yield* disposeSlot(launched, slot.id)
     const previous = current.mounts.get(slot.id)
-    const restored = previous !== undefined && (yield* mountSlot(launched, previous).pipe(
-      Effect.as(true),
-      Effect.catch(() => disposeSlot(launched, slot.id).pipe(Effect.as(false)))
-    ))
-    if (previous !== undefined && restored) {
-      running.push(previous)
+    let restored = false
+    if (previous !== undefined) {
+      const again = yield* mountSlot(launched, previous).pipe(
+        Effect.catch((error) => Effect.succeed(Option.some(describeError(error))))
+      )
+      restored = Option.isNone(again)
+      if (restored) {
+        running.push(previous)
+      } else {
+        yield* disposeSlot(launched, slot.id)
+      }
     }
-    const message = failure instanceof App.ChildFailed
-      ? `${failure.name} ended ${failure.status}`
-      : messageOf(failure)
-    rolledBack.push({ id: slot.id, name: slot.name, message, restored })
+    rolledBack.push({ id: slot.id, name: slot.name, message: failure.value, restored })
   }
   return profileFrom(planned, running, launched, current.moduleCache, rolledBack)
 })

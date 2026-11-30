@@ -72,14 +72,20 @@ describe("reloadProfile with a changed plugin package", () => {
         const recovered = yield* reloadProfile(rolledBack, options, [pkg.entry])
         return {
           restored,
-          failures: rolledBack.rolledBack.map(({ id, name, restored }) => ({ id, name, restored })),
+          failures: rolledBack.rolledBack.map(({ id, name, restored, message }) => ({
+            id,
+            name,
+            restored,
+            message
+          })),
           recovered: (yield* recovered.launched.registry.get(HotRoom)).version,
           failuresAfterRecovery: recovered.rolledBack.length
         }
       }))
     expect(result).toEqual({
       restored: "v1",
-      failures: [{ id: "desk", name: "hot-room", restored: true }],
+      // The plugin's own error, not a generic "ended Failed" line.
+      failures: [{ id: "desk", name: "hot-room", restored: true, message: "activation failed" }],
       recovered: "v3",
       failuresAfterRecovery: 0
     })
