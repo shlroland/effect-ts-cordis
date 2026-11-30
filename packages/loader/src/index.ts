@@ -11,6 +11,16 @@ export {
 } from "./Load.ts"
 export { ManifestError, type ProfileLayers, readProfileLayers, type SkippedBundle } from "./Manifest.ts"
 export {
+  bunLayer as bunModuleCacheLayer,
+  detectRuntime,
+  layer as moduleCacheLayer,
+  ModuleCache,
+  ModuleCacheRuntimeMismatch,
+  ModuleLoadError,
+  nodeLayer as nodeModuleCacheLayer,
+  type RuntimeKind
+} from "./ModuleCache.ts"
+export {
   applyPatches,
   decodeEntries,
   decodePatches,
