@@ -9,3 +9,6 @@ dist
 coverage
 .lefthook
 .alma-snapshots
+
+# Plugin packages the hot-reload tests create; a timed-out test can leave one behind.
+test/loader/fixtures/.hot-room-*/

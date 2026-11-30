@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { profileCatalog, Storage, Timer } from "../../examples/profile-plugins.ts"
+import { eventually } from "./fixtures/eventually.ts"
 
 const layers = (root: string, timer = true) =>
   Effect.runSync(decodePatches([{
@@ -102,20 +103,6 @@ describe("reloadProfile", () => {
     })))
   })
 })
-
-/**
- * Reads again until `done` holds, for at most 5 seconds. The watcher is asynchronous, so a fixed sleep is either too short
- * on a slow run or too long on a fast one. Polling returns as soon as the change lands.
- */
-const eventually = <A>(read: Effect.Effect<A>, done: (value: A) => boolean) =>
-  Effect.gen(function*() {
-    let value = yield* read
-    for (let attempt = 0; attempt < 100 && !done(value); attempt++) {
-      yield* Effect.sleep("50 millis")
-      value = yield* read
-    }
-    return value
-  })
 
 /**
  * The running Storage root, or `undefined` while a reload has it unmounted. A reload unmounts a changed service before it

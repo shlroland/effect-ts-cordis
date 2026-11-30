@@ -1,8 +1,10 @@
 export { ExpressionError, isJsExpr, type JsExpr, type ProfileContext } from "./Expression.ts"
 export { layer } from "./Live.ts"
 export {
+  type ActivationFailure,
   type LoadedProfile,
   loadProfile,
+  type MountSlot,
   type PluginFactory,
   reloadProfile,
   type ResolvedEntry,

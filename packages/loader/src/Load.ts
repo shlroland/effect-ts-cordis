@@ -1,6 +1,6 @@
 import { App, EngineContext, Events, Instance, Plugin, Registry } from "@etsc/core"
-import { Cause, Effect, FileSystem, Predicate, Ref, Stream, SubscriptionRef } from "effect"
-import { sep } from "node:path"
+import { Cause, Effect, FileSystem, Option, Predicate, Ref, Stream, SubscriptionRef } from "effect"
+import { join, sep } from "node:path"
 import {
   evaluate,
   ExpressionError,
@@ -47,6 +47,19 @@ export interface LoadedProfile {
   readonly fingerprints: ReadonlyMap<string, string>
   /** The module cache that loaded this profile's plugins. `reloadProfile` invalidates through it. */
   readonly moduleCache: ModuleCache
+  /** What is mounted for each entry id. A reload mounts one of these again when its replacement fails to activate. */
+  readonly mounts: ReadonlyMap<string, MountSlot>
+  /** Replacements the last reload could not activate. Each one was rolled back, so the profile is still usable. */
+  readonly rolledBack: ReadonlyArray<ActivationFailure>
+}
+
+export interface ActivationFailure {
+  readonly id: string
+  readonly name: string
+  /** Why the replacement did not become active. */
+  readonly message: string
+  /** `true` when the previous plugin was mounted again. `false` when there was none, or it failed to mount as well. */
+  readonly restored: boolean
 }
 
 const compose = (base: ReadonlyArray<Entry>, layers: ReadonlyArray<ReadonlyArray<Patch>>) => {
@@ -152,6 +165,10 @@ const awaitActive = (instance: Instance.Instance) =>
     ))
     if (settled._tag === "None" || settled.value.status !== "Active") {
       const status = settled._tag === "Some" ? settled.value.status : "Pending"
+      // `ChildFailed` carries no reason, so record the plugin's own failure where it can be read.
+      if (settled._tag === "Some" && Option.isSome(settled.value.failure)) {
+        yield* Effect.logWarning(settled.value.failure.value)
+      }
       return yield* new App.ChildFailed({ name: instance.name, status })
     }
   }).pipe(
@@ -229,6 +246,7 @@ const planSlots = Effect.fnUntraced(function*(options: ProfileOptions) {
         : yield* resolveExpression(entry.id, "config", () => interpolate(scope, rawConfig))
       mounted.push({
         id: entry.id,
+        name: entry.name,
         dir,
         fingerprint: JSON.stringify({
           name: entry.name,
@@ -255,27 +273,57 @@ export const loadProfile = Effect.fnUntraced(function*(options: ProfileOptions) 
   const moduleCache = yield* makeModuleCache
   const planned = yield* planSlots(options).pipe(Effect.provideService(ModuleCache, moduleCache))
   const launched = yield* mountAll(planned.mounted, options.name ?? "profile")
-  return profileFrom(planned, launched, moduleCache)
+  return profileFrom(planned, planned.mounted, launched, moduleCache, [])
 })
 
+/** `mounted` is what is running, which differs from `planned.mounted` where a reload rolled a replacement back. */
 const profileFrom = (
   planned: {
     readonly composed: ReturnType<typeof compose>
-    readonly mounted: ReadonlyArray<MountSlot>
     readonly unknown: ReadonlyArray<UnknownPlugin>
     readonly failed: ReadonlyArray<ExpressionError>
   },
+  mounted: ReadonlyArray<MountSlot>,
   launched: App.Launched,
-  moduleCache: ModuleCache
+  moduleCache: ModuleCache,
+  rolledBack: ReadonlyArray<ActivationFailure>
 ): LoadedProfile => ({
   launched,
   entries: planned.composed.entries,
   warnings: planned.composed.warnings,
   unknown: planned.unknown,
   failed: planned.failed,
-  fingerprints: new Map(planned.mounted.map((slot) => [slot.id, slot.fingerprint])),
-  moduleCache
+  fingerprints: new Map(mounted.map((slot) => [slot.id, slot.fingerprint])),
+  moduleCache,
+  mounts: new Map(mounted.map((slot) => [slot.id, slot])),
+  rolledBack
 })
+
+/** Mount `slot` under the profile root and wait until its plugins are active. */
+const mountSlot = (launched: App.Launched, slot: MountSlot) =>
+  Effect.gen(function*() {
+    yield* Instance.use(slot.graph, {
+      name: slot.id,
+      parent: launched.root,
+      context: slot.context,
+      events: launched.events
+    }).pipe(Effect.provideService(Registry.Registry, launched.registry))
+    const mounted = (yield* launched.root.children).find((child) => child.name === slot.id)
+    if (mounted === undefined) {
+      return
+    }
+    for (const plugin of yield* mounted.children) {
+      yield* awaitActive(plugin)
+    }
+  })
+
+const disposeSlot = (launched: App.Launched, id: string) =>
+  Effect.gen(function*() {
+    const child = (yield* launched.root.children).find((item) => item.name === id)
+    if (child !== undefined) {
+      yield* Instance.dispose(child).pipe(Effect.provideService(Registry.Registry, launched.registry))
+    }
+  })
 
 /** `true` when `file` is `dir` itself or lies under it. */
 const within = (file: string, dir: string) => file === dir || file.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`)
@@ -293,39 +341,50 @@ export const reloadProfile = Effect.fnUntraced(function*(
   const changedPackage = (dir: string | undefined) => dir !== undefined && changed.some((file) => within(file, dir))
   const changedDirs = [...(options.packageDirs?.values() ?? [])].filter(changedPackage)
   yield* current.moduleCache.invalidate([...changed, ...changedDirs])
+  // A plugin that cannot be imported fails here, before anything is unmounted, so the running plugins stay as they are.
   const planned = yield* planSlots(options).pipe(Effect.provideService(ModuleCache, current.moduleCache))
-  const registry = current.launched.registry
-  const root = current.launched.root
-  const events = current.launched.events
-  const children = yield* root.children
+  const launched = current.launched
+  const children = yield* launched.root.children
   const stale = children.filter((child) => {
     const slot = planned.mounted.find((item) => item.id === child.name)
     return slot === undefined || slot.fingerprint !== current.fingerprints.get(child.name) || changedPackage(slot.dir)
   })
   for (const child of stale) {
-    yield* Instance.dispose(child).pipe(Effect.provideService(Registry.Registry, registry))
+    yield* Instance.dispose(child).pipe(Effect.provideService(Registry.Registry, launched.registry))
   }
-  const live = new Set((yield* root.children).map((child) => child.name))
+  const live = new Set((yield* launched.root.children).map((child) => child.name))
+  // What is running once this reload is done: the replacements that activated, and the previous plugin where one did not.
+  const running: Array<MountSlot> = []
+  const rolledBack: Array<ActivationFailure> = []
   for (const slot of planned.mounted) {
     if (live.has(slot.id) && current.fingerprints.get(slot.id) === slot.fingerprint && !changedPackage(slot.dir)) {
+      running.push(current.mounts.get(slot.id) ?? slot)
       continue
     }
-    yield* Instance.use(slot.graph, {
-      name: slot.id,
-      parent: root,
-      context: slot.context,
-      events
-    }).pipe(Effect.provideService(Registry.Registry, registry))
-    const mounted = (yield* root.children).find((child) => child.name === slot.id)
-    if (mounted === undefined) {
+    const failure = yield* mountSlot(launched, slot).pipe(
+      Effect.as(undefined),
+      Effect.catch((error) => Effect.succeed(error))
+    )
+    if (failure === undefined) {
+      running.push(slot)
       continue
     }
-    const plugins = yield* mounted.children
-    for (const plugin of plugins) {
-      yield* awaitActive(plugin)
+    // Like DSH, a replacement that fails to start is removed and the previous implementation starts again.
+    yield* disposeSlot(launched, slot.id)
+    const previous = current.mounts.get(slot.id)
+    const restored = previous !== undefined && (yield* mountSlot(launched, previous).pipe(
+      Effect.as(true),
+      Effect.catch(() => disposeSlot(launched, slot.id).pipe(Effect.as(false)))
+    ))
+    if (previous !== undefined && restored) {
+      running.push(previous)
     }
+    const message = failure instanceof App.ChildFailed
+      ? `${failure.name} ended ${failure.status}`
+      : messageOf(failure)
+    rolledBack.push({ id: slot.id, name: slot.name, message, restored })
   }
-  return profileFrom(planned, current.launched, current.moduleCache)
+  return profileFrom(planned, running, launched, current.moduleCache, rolledBack)
 })
 
 export const watchProfile = (
@@ -338,6 +397,24 @@ export const watchProfile = (
 
 const samePaths = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
   left.length === right.length && left.every((path, index) => path === right[index])
+
+const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|json)$/
+const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git"])
+
+/** `relative` is a module or manifest file below a plugin package, and not inside `node_modules` or `.git`. */
+const isPluginSource = (relative: string) =>
+  SOURCE_FILE.test(relative) && !relative.split(/[\\/]/).some((segment) => SKIPPED_DIRECTORIES.has(segment))
+
+/**
+ * Source files that change anywhere below a plugin package, as absolute paths. This covers the entry and the files it
+ * imports. A package that cannot be watched is skipped, so it cannot end the watcher for the rest of the profile.
+ */
+const watchPackage = (fs: FileSystem.FileSystem, dir: string) =>
+  fs.watch(dir, { recursive: true }).pipe(
+    Stream.filter((event) => isPluginSource(event.path)),
+    Stream.map((event) => join(dir, event.path)),
+    Stream.catchCause(() => Stream.empty)
+  )
 
 const watchBody = Effect.fnUntraced(function*(
   options: ProfileOptions & {
@@ -357,12 +434,16 @@ const watchBody = Effect.fnUntraced(function*(
     yield* loadProfile({ ...options, base: first.base, layers: first.layers })
   )
   const watched = yield* SubscriptionRef.make(first.watched)
+  const pluginDirs = [...new Set(options.packageDirs?.values() ?? [])]
   // Files that changed since the last reload. Events inside one debounce window are batched, so none is lost.
   const pending = yield* Ref.make<ReadonlyArray<string>>([])
   yield* Effect.forkScoped(
     SubscriptionRef.changes(watched).pipe(
       Stream.switchMap((paths) =>
-        Stream.mergeAll(paths.map((file) => fs.watch(file).pipe(Stream.map(() => file))), {
+        Stream.mergeAll([
+          ...paths.map((file) => fs.watch(file).pipe(Stream.map(() => file))),
+          ...pluginDirs.map((dir) => watchPackage(fs, dir))
+        ], {
           concurrency: "unbounded"
         }).pipe(
           Stream.tap((file) => Ref.update(pending, (files) => files.includes(file) ? files : [...files, file])),
@@ -382,6 +463,13 @@ const watchBody = Effect.fnUntraced(function*(
             Effect.catch((cause) => Effect.logError(cause).pipe(Effect.as(previous)))
           )
           yield* Ref.set(current, reloaded)
+          for (const failure of reloaded.rolledBack) {
+            yield* Effect.logWarning(
+              `plugin ${failure.name} (${failure.id}) failed to activate; ${
+                failure.restored ? "the previous version is running again" : "it is not running"
+              }: ${failure.message}`
+            )
+          }
           const previousPaths = yield* SubscriptionRef.get(watched)
           if (!samePaths(previousPaths, next.watched)) {
             yield* SubscriptionRef.set(watched, next.watched)
@@ -395,8 +483,9 @@ const watchBody = Effect.fnUntraced(function*(
   return current
 })
 
-type MountSlot = {
+export type MountSlot = {
   readonly id: string
+  readonly name: string
   readonly fingerprint: string
   readonly graph: Plugin.PluginGraph<any, any, any>
   readonly context: EngineContext.EngineContext
