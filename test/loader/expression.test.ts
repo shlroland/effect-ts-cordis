@@ -99,25 +99,57 @@ describe("!!js in loadProfile", () => {
     expect(seen.get("a")?.config).toEqual({ path: "/h/sessions/x" })
   })
 
-  test("names the entry and field when an expression throws", async () => {
-    const run = (row: unknown) =>
-      Effect.runPromise(Effect.scoped(
-        Effect.flip(loadProfile({ layers: [insert(row)], catalog: probe().catalog }))
-      ))
+  // The DSH Loader fails only the entry whose expression throws. The rest of the profile still mounts.
+  test("isolates an expression that throws to its entry, and mounts the rest", async () => {
+    const { seen, catalog } = probe()
+    const profile = await Effect.runPromise(Effect.scoped(loadProfile({
+      layers: [insert(
+        { id: "bad-config", name: "probe", config: { v: js("missing.thing") } },
+        { id: "bad-disabled", name: "probe", disabled: js("(() => { throw new Error('boom') })()") },
+        { id: "good", name: "probe", config: { v: 1 } }
+      )],
+      catalog
+    })))
 
-    const config = await run({ id: "bad-config", name: "probe", config: { v: js("missing.thing") } })
-    expect(config).toBeInstanceOf(ExpressionError)
-    expect(config).toMatchObject({ id: "bad-config", field: "config" })
-    expect(config.message).toContain("missing")
+    expect(profile.failed.every((failure) => failure instanceof ExpressionError)).toBe(true)
+    expect(profile.failed.map(({ id, field }) => [id, field])).toEqual([
+      ["bad-config", "config"],
+      ["bad-disabled", "disabled"]
+    ])
+    expect(profile.failed[0]?.message).toContain("missing")
+    expect(profile.failed[1]?.message).toContain("boom")
+    expect([...seen.keys()]).toEqual(["good"])
+  })
 
-    const disabled = await run({
-      id: "bad-disabled",
-      name: "probe",
-      disabled: js("(() => { throw new Error('boom') })()")
-    })
-    expect(disabled).toBeInstanceOf(ExpressionError)
-    expect(disabled).toMatchObject({ id: "bad-disabled", field: "disabled" })
-    expect(disabled.message).toContain("boom")
+  test("a group whose disabled expression throws takes its children with it, and a bad child fails alone", async () => {
+    const { seen, catalog } = probe()
+    const profile = await Effect.runPromise(Effect.scoped(loadProfile({
+      layers: [insert(
+        {
+          id: "bad-group",
+          name: "group",
+          group: true,
+          disabled: js("(() => { throw new Error('group') })()"),
+          config: [{ id: "under-bad-group", name: "probe" }]
+        },
+        {
+          id: "ok-group",
+          name: "group",
+          group: true,
+          config: [
+            { id: "bad-child", name: "probe", config: { v: js("missing.thing") } },
+            { id: "good-child", name: "probe" }
+          ]
+        }
+      )],
+      catalog
+    })))
+
+    expect(profile.failed.map(({ id, field }) => [id, field])).toEqual([
+      ["bad-group", "disabled"],
+      ["bad-child", "config"]
+    ])
+    expect([...seen.keys()]).toEqual(["good-child"])
   })
 
   test("evaluates nothing for a disabled entry or an unknown plugin", async () => {

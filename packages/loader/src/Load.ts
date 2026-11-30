@@ -36,6 +36,11 @@ export interface LoadedProfile {
   readonly entries: ReadonlyArray<Entry>
   readonly warnings: ReadonlyArray<PatchWarning>
   readonly unknown: ReadonlyArray<UnknownPlugin>
+  /**
+   * Entries that were not mounted because an expression in them threw. Each one fails alone; the rest of the profile
+   * mounts. A group that fails takes its children with it.
+   */
+  readonly failed: ReadonlyArray<ExpressionError>
   /** What was mounted for each entry id. An equal fingerprint keeps that instance across a reload. */
   readonly fingerprints: ReadonlyMap<string, string>
 }
@@ -173,7 +178,17 @@ const planSlots = Effect.fnUntraced(function*(options: ProfileOptions) {
   const composed = compose(options.base ?? [], options.layers)
   const scope = makeScope({ profileContext: options.profileContext, dshHome: options.dshHome })
   const unknown: Array<UnknownPlugin> = []
+  const failed: Array<ExpressionError> = []
   const mounted: Array<MountSlot> = []
+  // An expression that throws ends that entry alone. Any other error still fails the whole plan.
+  const isolate = <A>(effect: Effect.Effect<A, ExpressionError | PluginModuleError>) =>
+    effect.pipe(Effect.catch((error) =>
+      error instanceof ExpressionError
+        ? Effect.sync(() => {
+          failed.push(error)
+        })
+        : Effect.fail(error)
+    ))
   const visit: (
     entry: Entry,
     parent: EngineContext.EngineContext,
@@ -191,7 +206,7 @@ const planSlots = Effect.fnUntraced(function*(options: ProfileOptions) {
         if (Array.isArray(entry.config)) {
           for (const child of entry.config) {
             if (Predicate.isObject(child) && Predicate.isString(child.id) && Predicate.isString(child.name)) {
-              yield* visit(child as Entry, context, inject, nextInherited)
+              yield* isolate(visit(child as Entry, context, inject, nextInherited))
             }
           }
         }
@@ -226,9 +241,9 @@ const planSlots = Effect.fnUntraced(function*(options: ProfileOptions) {
   )
   const rootContext = EngineContext.make()
   for (const entry of composed.entries) {
-    yield* visit(entry, rootContext, [], [])
+    yield* isolate(visit(entry, rootContext, [], []))
   }
-  return { composed, mounted, unknown }
+  return { composed, mounted, unknown, failed }
 })
 
 export const loadProfile = Effect.fnUntraced(function*(options: ProfileOptions) {
@@ -242,6 +257,7 @@ const profileFrom = (
     readonly composed: ReturnType<typeof compose>
     readonly mounted: ReadonlyArray<MountSlot>
     readonly unknown: ReadonlyArray<UnknownPlugin>
+    readonly failed: ReadonlyArray<ExpressionError>
   },
   launched: App.Launched
 ): LoadedProfile => ({
@@ -249,6 +265,7 @@ const profileFrom = (
   entries: planned.composed.entries,
   warnings: planned.composed.warnings,
   unknown: planned.unknown,
+  failed: planned.failed,
   fingerprints: new Map(planned.mounted.map((slot) => [slot.id, slot.fingerprint]))
 })
 
