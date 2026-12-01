@@ -1,5 +1,5 @@
 import { App, EngineContext, Events, Instance, Plugin, Registry } from "@etsc/core"
-import { Cause, Effect, FileSystem, Option, Predicate, Ref, Stream, SubscriptionRef } from "effect"
+import { Cause, Deferred, Effect, FileSystem, Option, Predicate, Queue, Ref, Stream, SubscriptionRef } from "effect"
 import { join, sep } from "node:path"
 import {
   evaluate,
@@ -435,16 +435,59 @@ const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git"])
 const isPluginSource = (relative: string) =>
   SOURCE_FILE.test(relative) && !relative.split(/[\\/]/).some((segment) => SKIPPED_DIRECTORIES.has(segment))
 
+/** Completed once every watcher in one generation has been installed, or has failed to install. */
+type WatchLatch = {
+  left: number
+  readonly gate: Deferred.Deferred<void>
+}
+
+const watchFile = (
+  fs: FileSystem.FileSystem,
+  file: string,
+  generation: WatchLatch,
+  signal: (generation: WatchLatch) => void
+) => {
+  let opened = false
+  return fs.watch(file, {
+    onReady() {
+      opened = true
+      signal(generation)
+    }
+  }).pipe(
+    Stream.map(() => file),
+    Stream.catchCause(() => {
+      if (!opened) signal(generation)
+      return Stream.empty
+    })
+  )
+}
+
 /**
  * Source files that change anywhere below a plugin package, as absolute paths. This covers the entry and the files it
  * imports. A package that cannot be watched is skipped, so it cannot end the watcher for the rest of the profile.
  */
-const watchPackage = (fs: FileSystem.FileSystem, dir: string) =>
-  fs.watch(dir, { recursive: true }).pipe(
+const watchPackage = (
+  fs: FileSystem.FileSystem,
+  dir: string,
+  generation: WatchLatch,
+  signal: (generation: WatchLatch) => void
+) => {
+  let opened = false
+  return fs.watch(dir, {
+    recursive: true,
+    onReady() {
+      opened = true
+      signal(generation)
+    }
+  }).pipe(
     Stream.filter((event) => isPluginSource(event.path)),
     Stream.map((event) => join(dir, event.path)),
-    Stream.catchCause(() => Stream.empty)
+    Stream.catchCause(() => {
+      if (!opened) signal(generation)
+      return Stream.empty
+    })
   )
+}
 
 const watchBody = Effect.fnUntraced(function*(
   options: ProfileOptions & {
@@ -467,23 +510,53 @@ const watchBody = Effect.fnUntraced(function*(
   const pluginDirs = [...new Set(options.packageDirs?.values() ?? [])]
   // Files that changed since the last reload. Events inside one debounce window are batched, so none is lost.
   const pending = yield* Ref.make<ReadonlyArray<string>>([])
+  const ticks = yield* Queue.unbounded<void>()
+  // The reload runs on its own fiber, so switching `watched` (which interrupts the file watchers) cannot cancel it.
+  let latch: WatchLatch | undefined
+  const signal = (generation: WatchLatch) => {
+    if (latch !== generation) return
+    generation.left -= 1
+    if (generation.left === 0) Deferred.doneUnsafe(generation.gate, Effect.void)
+  }
+  const arm = (count: number) =>
+    Effect.sync(() => {
+      const gate = Deferred.makeUnsafe<void>()
+      const generation: WatchLatch = { left: count, gate }
+      latch = generation
+      if (count === 0) Deferred.doneUnsafe(gate, Effect.void)
+      return gate
+    })
+  const ready = yield* arm(first.watched.length + pluginDirs.length)
   yield* Effect.forkScoped(
     SubscriptionRef.changes(watched).pipe(
-      Stream.switchMap((paths) =>
-        Stream.mergeAll([
-          ...paths.map((file) => fs.watch(file).pipe(Stream.map(() => file))),
-          ...pluginDirs.map((dir) => watchPackage(fs, dir))
-        ], {
-          concurrency: "unbounded"
-        }).pipe(
-          Stream.tap((file) => Ref.update(pending, (files) => files.includes(file) ? files : [...files, file])),
-          Stream.debounce("30 millis")
-        )
-      ),
+      Stream.switchMap((paths) => {
+        const generation = latch
+        if (generation === undefined) return Stream.empty
+        return Stream.mergeAll([
+          ...paths.map((file) => watchFile(fs, file, generation, signal)),
+          ...pluginDirs.map((dir) => watchPackage(fs, dir, generation, signal))
+        ], { concurrency: "unbounded" })
+      }),
+      Stream.tap((file) => Ref.update(pending, (files) => files.includes(file) ? files : [...files, file])),
+      Stream.debounce("30 millis"),
+      Stream.runForEach(() => Queue.offer(ticks, undefined))
+    )
+  )
+  yield* Effect.forkScoped(
+    Stream.fromQueue(ticks).pipe(
       Stream.runForEach(() =>
         Effect.gen(function*() {
           const changed = yield* Ref.getAndSet(pending, [])
-          const next = yield* read
+          let next = yield* read
+          const previousPaths = yield* SubscriptionRef.get(watched)
+          // Attach the new paths before the reloaded profile is visible, then read again so a write that landed
+          // while the watchers were switching is still applied.
+          if (!samePaths(previousPaths, next.watched)) {
+            const gate = yield* arm(next.watched.length + pluginDirs.length)
+            yield* SubscriptionRef.set(watched, next.watched)
+            yield* Deferred.await(gate)
+            next = yield* read
+          }
           const previous = yield* Ref.get(current)
           const reloaded = yield* reloadProfile(previous, {
             ...options,
@@ -500,16 +573,13 @@ const watchBody = Effect.fnUntraced(function*(
               }: ${failure.message}`
             )
           }
-          const previousPaths = yield* SubscriptionRef.get(watched)
-          if (!samePaths(previousPaths, next.watched)) {
-            yield* SubscriptionRef.set(watched, next.watched)
-          }
+          if ((yield* Ref.get(pending)).length > 0) yield* Queue.offer(ticks, undefined)
         }).pipe(Effect.catch((cause) => Effect.logError(cause)))
       )
     )
   )
-  // Let the watch subscription attach before the caller can write.
-  yield* Effect.sleep("100 millis")
+  // Return only once the first watchers are installed, so a write cannot land before anything is listening.
+  yield* Deferred.await(ready)
   return current
 })
 
