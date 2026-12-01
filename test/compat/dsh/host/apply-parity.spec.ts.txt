@@ -1,0 +1,84 @@
+/**
+ * The DSH side of test/compat/dsh/apply-parity.test.ts. Copied into the DSH checkout and run there with vitest.
+ * It boots a real profile, edits the bundle's plugin file on disk, and writes the trace of each step to APPLY_PARITY_OUT.
+ *
+ * DSH's HMR ignores `node_modules` and only reconciles a profile when its patch or manifest changes. So after a plugin
+ * file is written, the patch is written again with a new entry, which is the trigger DSH itself watches.
+ *
+ * The failing step only records what DSH does: it waits for the failed start, then watches for two seconds and keeps
+ * whatever trace follows. It does not assert a restore, because the comparison test decides what the outcome means.
+ */
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import Timer from '@deepseek-ai/cordis-plugin-timer'
+import { boot, initProfile, readProfilePatches, type ProfileContext } from '@deepseek-ai/dsh-app-boot'
+import { it, onTestFinished, vi } from 'vitest'
+import Hmr from '../src/index.ts'
+
+const templates = {
+  running: readFileSync(process.env.APPLY_RUNNING_TEMPLATE!, 'utf8'),
+  failing: readFileSync(process.env.APPLY_FAILING_TEMPLATE!, 'utf8'),
+}
+const render = (template: string, version: string) => template.replaceAll('__VERSION__', version)
+const write = (path: string, contents: string) => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, contents)
+}
+
+it('replays the apply trace through real file edits', async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'apply-parity-')))
+  const dir = join(home, 'profiles', 'test')
+  initProfile(dir, ['addon'])
+  write(join(dir, 'cordis.yml'), '[]\n')
+  const bundle = join(dir, 'node_modules', 'addon')
+  write(join(bundle, 'package.json'), JSON.stringify({
+    name: 'addon', version: '1.0.0', type: 'module', exports: './index.mjs', dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }))
+  write(join(bundle, 'cordis.patch.yml'), '- insert:\n    - id: addon\n      name: addon\n')
+  const plugin = join(bundle, 'index.mjs')
+  write(plugin, render(templates.running, 'v1'))
+  const profile: ProfileContext = {
+    name: 'test', dir, patchPath: join(dir, 'cordis.patch.yml'), home, cwd: home,
+    installAnchor: join(home, 'package.json'), startedBundles: ['addon'], overlayPaths: [], telemetryDisabledEnv: undefined,
+  }
+  write(profile.patchPath, JSON.stringify([{ insert: [
+    { id: 'timer', name: 'cordis:timer' },
+    { id: 'hmr', name: 'cordis:hmr', config: { root: [] } },
+  ] }]))
+  const trace: string[] = []
+  Object.assign(globalThis, { __applyTrace: trace })
+  let commit: (() => void) | undefined
+  const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), (host) => {
+    host.provide('profileContext', profile)
+    host.provide('appReady', { onReady(listener: () => void) { commit = listener; return () => { commit = undefined } } })
+    host.loader.builtins.timer = Timer
+    host.loader.builtins.hmr = Hmr
+  })
+  onTestFinished(async () => { await ctx.fiber.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await ctx.loader.await()
+  commit?.()
+  let touches = 0
+  // A new entry changes the patch contents, so DSH's watcher reconciles. Identical contents would be skipped.
+  const touchPatch = () => write(profile.patchPath, JSON.stringify([{ insert: [
+    { id: 'timer', name: 'cordis:timer' },
+    { id: 'hmr', name: 'cordis:hmr', config: { root: [] } },
+    { id: `touch-${++touches}`, name: 'cordis:timer' },
+  ] }]))
+  const steps: Record<string, string[]> = {}
+  const settle = (name: string, done: (trace: string[]) => boolean) =>
+    vi.waitFor(() => {
+      if (!done(trace)) throw new Error(`${name}: ${JSON.stringify(trace)}`)
+      steps[name] = [...trace]
+    }, { timeout: 5000, interval: 50 })
+  await settle('mounted', (t) => t.includes('start:v1'))
+  write(plugin, render(templates.running, 'v2'))
+  touchPatch()
+  await settle('replaced', (t) => t.includes('start:v2'))
+  write(plugin, render(templates.failing, 'bad'))
+  touchPatch()
+  await settle('failed', (t) => t.includes('start:bad'))
+  await new Promise((resolve) => setTimeout(resolve, 2000))
+  steps.failed = [...trace]
+  writeFileSync(process.env.APPLY_PARITY_OUT!, JSON.stringify({ host: 'dsh', steps, trace }, null, 2))
+})
