@@ -1,6 +1,6 @@
 /**
  * The DSH side of test/compat/dsh/apply-parity.test.ts. Copied into the DSH checkout and run there with vitest.
- * It boots a real profile, edits the bundle's plugin file on disk, and writes the trace of each step to APPLY_PARITY_OUT.
+ * It boots a real profile, edits the bundle's plugin file on disk, and writes the trace of each step to PARITY_OUT.
  *
  * DSH's HMR ignores `node_modules` and only reconciles a profile when its patch or manifest changes. So after a plugin
  * file is written, the patch is written again with a new entry, which is the trigger DSH itself watches.
@@ -80,5 +80,5 @@ it('replays the apply trace through real file edits', async () => {
   await settle('failed', (t) => t.includes('start:bad'))
   await new Promise((resolve) => setTimeout(resolve, 2000))
   steps.failed = [...trace]
-  writeFileSync(process.env.APPLY_PARITY_OUT!, JSON.stringify({ host: 'dsh', steps, trace }, null, 2))
+  writeFileSync(process.env.PARITY_OUT!, JSON.stringify({ host: 'dsh', steps, trace }, null, 2))
 })
