@@ -2,25 +2,28 @@ import { Cordis } from "@etsc/core"
 import { watchProfile } from "@etsc/loader"
 import { describe, expect, test } from "bun:test"
 import { Effect, Ref, Schema } from "effect"
-
-class StepError extends Schema.TaggedError<StepError>()("StepError", { message: Schema.String }) {}
-import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { dshSkipReason, runDshSpec } from "./dsh-host.ts"
 
 /**
- * PR 2: the same profile on the pinned DSH host (4b399c39) and on this loader, changed on disk in the same order.
+ * The profile on the pinned DSH host and on this loader, changed on disk in the same order. Each change must settle
+ * within 5 seconds, and both hosts must report the same events and service values.
  *
- * The profile has three bundles, `bundle-a`, `bundle-b`, `bundle-c`, each providing a service `probe-<id>`. The steps:
+ * The profile has three bundles, `bundle-a`, `bundle-b`, `bundle-c`, each providing `probe-<id>`:
  *
  * - `mount`: the manifest lists `a` and `b`.
- * - `manifest`: the manifest lists `a` and `c`. `c` starts, `b` stops and its service goes away, and `a` keeps its instance.
+ * - `manifest`: the manifest lists `a` and `c`. `c` starts, `b` stops and its service goes away, `a` keeps its instance.
  * - `patch`: the profile patch overrides `a`'s value. `a` restarts and its service reads the new value.
  * - `revert`: the override is removed. `a` restarts with its bundle value.
- * - `remove`: the manifest drops `a`. Its service is gone, so no value is left behind.
+ * - `remove`: the manifest drops `a`. Its service is gone, so nothing is left behind.
+ * - `yaml-add`, `yaml-update`, `yaml-remove`: `cordis.yml` adds an entry `x` from bundle `c`, changes its value, and
+ *   removes it.
+ * - `dependency`: a file `c` imports changes. `c` restarts with the new value.
  *
- * Each change must settle within 5 seconds. Both hosts record the same events and service values, and the step times.
+ * On DSH the dependency change needs a profile reconcile to be picked up. The DSH spec writes the profile patch for it.
+ * That is DSH's own behavior, recorded in docs/SEMANTIC-DIVERGENCES.md, and the loader needs no trigger.
  */
 
 type Expectation = {
@@ -34,7 +37,9 @@ type Steps = Record<
 >
 type Observed = { readonly events: ReadonlyArray<string>; readonly services: Record<string, string | null> }
 
-const SERVICES = ["a", "b", "c"] as const
+class StepError extends Schema.TaggedError<StepError>()("StepError", { message: Schema.String }) {}
+
+const SERVICES = ["a", "b", "c", "x"] as const
 const TIMEOUT_MS = 5000
 const SCENARIO: ReadonlyArray<Expectation> = [
   {
@@ -53,17 +58,17 @@ const SCENARIO: ReadonlyArray<Expectation> = [
     services: { a: "patched", b: null, c: "base-c" }
   },
   { name: "revert", events: ["start:probe-a=base-a", "stop:probe-a"], services: { a: "base-a", b: null, c: "base-c" } },
-  { name: "remove", events: ["stop:probe-a"], services: { a: null, b: null, c: "base-c" } }
+  { name: "remove", events: ["stop:probe-a"], services: { a: null, b: null, c: "base-c" } },
+  { name: "yaml-add", events: ["start:probe-x=yaml-x"], services: { c: "base-c", x: "yaml-x" } },
+  { name: "yaml-update", events: ["start:probe-x=yaml-y", "stop:probe-x"], services: { c: "base-c", x: "yaml-y" } },
+  { name: "yaml-remove", events: ["stop:probe-x"], services: { c: "base-c", x: null } },
+  { name: "dependency", events: ["start:probe-c=base-c-dep", "stop:probe-c"], services: { c: "base-c-dep" } }
 ]
 
-const root = process.env.DSH_SRC ?? "/tmp/dsh-src"
-const nodeHome = spawnSync("mise", ["where", "node@24.22.3"], { encoding: "utf8" }).stdout.trim()
-const ready = existsSync(join(root, "packages/boot/hmr/tests/package-reload.spec.ts"))
-  && existsSync(join(root, "node_modules/.bin/vitest"))
-  && nodeHome.length > 0
+const skip = dshSkipReason()
+if (skip !== undefined) console.warn(`[profile-reconcile] DSH side skipped: ${skip}`)
 
 const TEMPLATE = new URL("./fixtures/pr2-bundle.tpl", import.meta.url).pathname
-const HOST = new URL("./host/profile-reconcile.spec.ts.txt", import.meta.url).pathname
 const write = (path: string, contents: string) => {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, contents)
@@ -85,13 +90,15 @@ const addBundle = (dir: string, name: string, key: string, value: string) => {
   )
   write(join(bundle, "cordis.patch.yml"), json([{ insert: [{ id: name, name, config: { key, value } }] }]))
   write(join(bundle, "index.mjs"), readFileSync(TEMPLATE, "utf8"))
+  write(join(bundle, "suffix.mjs"), "export const SUFFIX = \"\"\n")
 }
 
-/** Same operations as the DSH spec, against the loader's profile layout: manifest, profile patch, bundles. */
+/** Same operations as the DSH spec, against the loader's layout: manifest, profile patch, cordis.yml, bundles. */
 const loaderSteps = async (): Promise<Steps> => {
   const home = mkdtempSync(join(tmpdir(), "profile-reconcile-loader-"))
   const dir = join(home, "profile")
-  write(join(dir, "cordis.yml"), "[]\n")
+  const baseFile = join(dir, "cordis.yml")
+  write(baseFile, "[]\n")
   addBundle(dir, "bundle-a", "probe-a", "base-a")
   addBundle(dir, "bundle-b", "probe-b", "base-b")
   addBundle(dir, "bundle-c", "probe-c", "base-c")
@@ -117,7 +124,13 @@ const loaderSteps = async (): Promise<Steps> => {
       overrides = []
       writePatch()
     },
-    remove: () => writeManifest(["bundle-c"])
+    remove: () => writeManifest(["bundle-c"]),
+    "yaml-add": () =>
+      write(baseFile, json([{ id: "extra", name: "bundle-c", config: { key: "probe-x", value: "yaml-x" } }])),
+    "yaml-update": () =>
+      write(baseFile, json([{ id: "extra", name: "bundle-c", config: { key: "probe-x", value: "yaml-y" } }])),
+    "yaml-remove": () => write(baseFile, json([])),
+    dependency: () => write(join(dir, "node_modules", "bundle-c", "suffix.mjs"), "export const SUFFIX = \"-dep\"\n")
   }
   try {
     return await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
@@ -130,7 +143,9 @@ const loaderSteps = async (): Promise<Steps> => {
           ["bundle-a", "bundle-b", "bundle-c"].map((name) => [name, join(dir, "node_modules", name)])
         )
       })
-      // The services are read from the profile that is current now, since every reload replaces its launch.
+      // macOS FSEvents can drop a write that lands right after the watcher is ready. Give the first write a clear window.
+      yield* Effect.sleep("500 millis")
+      // Services are read from the profile that is current now, since every reload replaces its launch.
       const observe = (cursor: number) =>
         Effect.gen(function*() {
           const loaded = yield* Ref.get(current)
@@ -159,10 +174,7 @@ const runSteps = <E, R>(
   observe: (cursor: number) => Effect.Effect<Observed, E, R>
 ): Effect.Effect<Steps, E | StepError, R> =>
   Effect.gen(function*() {
-    const steps: Record<
-      string,
-      { events: ReadonlyArray<string>; services: Record<string, string | null>; ms: number }
-    > = {}
+    const steps: Steps = {}
     let cursor = 0
     for (const expected of SCENARIO) {
       const began = performance.now()
@@ -172,7 +184,7 @@ const runSteps = <E, R>(
       while (!matches(observed, expected)) {
         if (performance.now() - began > TIMEOUT_MS) {
           return yield* new StepError({
-            message: `${expected.name}: ${JSON.stringify(observed)} is not ${JSON.stringify(expected)}`
+            message: `[loader] ${expected.name}: ${JSON.stringify(observed)} is not ${JSON.stringify(expected)}`
           })
         }
         yield* Effect.sleep("50 millis")
@@ -184,7 +196,7 @@ const runSteps = <E, R>(
       observed = yield* observe(start)
       if (!matches(observed, expected)) {
         return yield* new StepError({
-          message: `${expected.name}: state moved after settling ${JSON.stringify(observed)}`
+          message: `[loader] ${expected.name}: state moved after settling ${JSON.stringify(observed)}`
         })
       }
       steps[expected.name] = { ...observed, ms }
@@ -199,44 +211,21 @@ const matches = (observed: Observed, expected: Expectation) =>
       SERVICES.map((id) => [id, expected.services[id] ?? null])
     ))
 
-/** The DSH side: the spec runs in the pinned checkout and writes the same steps to a JSON file. */
-const dshSteps = (): Steps => {
-  const home = mkdtempSync(join(tmpdir(), "profile-reconcile-dsh-"))
-  const out = join(home, "steps.json")
-  const config = `import tsconfigPaths from "vite-tsconfig-paths"
-import { defineConfig } from "vitest/config"
-import { standardDecoratorPlugin } from "./vitest.shared.ts"
-export default defineConfig({
-  plugins: [standardDecoratorPlugin(), tsconfigPaths({ projects: ["./tsconfig.base.json"] })],
-  test: { include: ["packages/boot/hmr/tests/profile-reconcile.spec.ts"], testTimeout: 30000 }
-})
-`
-  write(join(root, "vitest.profile-reconcile.config.ts"), config)
-  write(join(root, "packages/boot/hmr/tests/profile-reconcile.spec.ts"), readFileSync(HOST, "utf8"))
-  try {
-    const run = spawnSync(
-      join(root, "node_modules/.bin/vitest"),
-      ["run", "--config", "vitest.profile-reconcile.config.ts"],
-      {
-        cwd: root,
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          PATH: `${join(nodeHome, "bin")}:${process.env.PATH ?? ""}`,
-          PR2_BUNDLE_TEMPLATE: TEMPLATE,
-          PR2_SCENARIO: JSON.stringify(SCENARIO),
-          PR2_PARITY_OUT: out
-        }
-      }
-    )
-    if (run.status !== 0) throw new Error(run.stdout + run.stderr)
-    return (JSON.parse(readFileSync(out, "utf8")) as { steps: Steps }).steps
-  } finally {
-    rmSync(join(root, "vitest.profile-reconcile.config.ts"), { force: true })
-    rmSync(join(root, "packages/boot/hmr/tests/profile-reconcile.spec.ts"), { force: true })
-    rmSync(home, { recursive: true, force: true })
-  }
-}
+/**
+ * Steps DSH does not reach at this revision. It reads `cordis.yml` once at boot: its HMR watches only the manifest and
+ * the patch files, and the include plugin has no file watcher. So an entry edit changes nothing on DSH. This is recorded
+ * in docs/SEMANTIC-DIVERGENCES.md, and the test pins it, so a DSH change that starts reacting fails here.
+ */
+const DSH_IGNORES_BASE_CONFIG: ReadonlySet<string> = new Set(["yaml-add", "yaml-update", "yaml-remove"])
+
+type DshStep = Steps[string] & { readonly matched: boolean }
+
+/** The DSH side: the spec runs in the pinned checkout and writes what each step observed to a result file. */
+const dshSteps = (): Record<string, DshStep> =>
+  runDshSpec<{ steps: Record<string, DshStep> }>("profile-reconcile", {
+    PROFILE_BUNDLE_TEMPLATE: TEMPLATE,
+    PROFILE_SCENARIO: JSON.stringify(SCENARIO)
+  }).steps
 
 const expectScenario = (host: string, steps: Steps) => {
   for (const expected of SCENARIO) {
@@ -251,21 +240,44 @@ const expectScenario = (host: string, steps: Steps) => {
   }
 }
 
-describe("profile manifest and patch reconciliation, DSH host and loader", () => {
+describe("profile manifest, patch, config, and bundle imports, DSH host and loader", () => {
   test("the loader reaches every expected state within 5 seconds per change", async () => {
     expectScenario("loader", await loaderSteps())
   }, 60_000)
 
-  test.skipIf(!ready)("the DSH host reaches every expected state within 5 seconds per change", () => {
-    expectScenario("dsh", dshSteps())
-  }, 120_000)
-
-  test.skipIf(!ready)("the two hosts report the same events and services at every step", async () => {
-    const loader = await loaderSteps()
+  test.skipIf(skip !== undefined)("the DSH host reaches every step except the cordis.yml edits it ignores", () => {
     const dsh = dshSteps()
     for (const expected of SCENARIO) {
-      expect([...dsh[expected.name]!.events].sort(), expected.name).toEqual([...loader[expected.name]!.events].sort())
-      expect(dsh[expected.name]!.services, expected.name).toEqual(loader[expected.name]!.services)
+      const step = dsh[expected.name]
+      console.info(`[profile-reconcile] dsh ${expected.name}: ${step?.matched ? `${step.ms} ms` : "not reached"}`)
+      expect(step, expected.name).toBeDefined()
+      if (DSH_IGNORES_BASE_CONFIG.has(expected.name)) {
+        expect(step!.matched, expected.name).toBe(false)
+        expect(step!.events, expected.name).toEqual([])
+        expect(step!.services.x, expected.name).toBeNull()
+        expect(step!.services.c, expected.name).toBe("base-c")
+        continue
+      }
+      expect(step!.matched, expected.name).toBe(true)
+      expect([...step!.events].sort(), expected.name).toEqual([...expected.events].sort())
+      expect(step!.services, expected.name).toEqual(
+        Object.fromEntries(SERVICES.map((id) => [id, expected.services[id] ?? null]))
+      )
+      expect(step!.ms, `${expected.name} took ${step!.ms} ms`).toBeLessThan(TIMEOUT_MS)
     }
-  }, 180_000)
+  }, 240_000)
+
+  test.skipIf(skip !== undefined)(
+    "the two hosts report the same events and services at every step DSH reaches",
+    async () => {
+      const loader = await loaderSteps()
+      const dsh = dshSteps()
+      for (const expected of SCENARIO) {
+        if (!dsh[expected.name]!.matched) continue
+        expect([...dsh[expected.name]!.events].sort(), expected.name).toEqual([...loader[expected.name]!.events].sort())
+        expect(dsh[expected.name]!.services, expected.name).toEqual(loader[expected.name]!.services)
+      }
+    },
+    300_000
+  )
 })

@@ -1,12 +1,14 @@
 /**
  * The DSH side of test/compat/dsh/profile-reconcile.test.ts. Copied into the DSH checkout and run there with vitest.
  *
- * It boots a real profile with three bundles, then runs the scenario in PR2_SCENARIO: change the manifest's bundle list,
- * change the profile patch, revert it, and remove a bundle. Each step waits until its expected trace and service values
- * hold, for at most 5 seconds. It writes the observed trace, service values, and time per step to PR2_PARITY_OUT.
+ * It boots a real profile with three bundles, then runs the scenario in PROFILE_SCENARIO: change the manifest's bundle
+ * list, change the profile patch, revert it, remove a bundle, add, update and remove an entry in cordis.yml, and change
+ * a file a bundle imports. Each step waits until its expected trace and service values hold, for at most 5 seconds. It
+ * writes the observed trace, service values, and time per step to PARITY_OUT.
  *
- * DSH's HMR reconciles a profile when its manifest or patch changes, so the files are written as they are. The profile
- * patch also carries the `cordis:timer` and `cordis:hmr` entries DSH needs to run HMR. The loader has no such entries.
+ * DSH's HMR reconciles a profile when its manifest, patch, or config changes. It ignores `node_modules`, so a change to a
+ * bundle's imported file does not reconcile on its own. The dependency step therefore also writes the profile patch
+ * with an extra no-op entry, which is the trigger DSH itself watches. The loader needs no such trigger.
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,9 +21,9 @@ import Hmr from '../src/index.ts'
 type Expectation = { readonly name: string; readonly events: ReadonlyArray<string>; readonly services: Record<string, string | null> }
 type Observed = { events: Array<string>; services: Record<string, string | null> }
 
-const template = readFileSync(process.env.PR2_BUNDLE_TEMPLATE!, 'utf8')
-const scenario: ReadonlyArray<Expectation> = JSON.parse(process.env.PR2_SCENARIO!)
-const SERVICES = ['a', 'b', 'c'] as const
+const template = readFileSync(process.env.PROFILE_BUNDLE_TEMPLATE!, 'utf8')
+const scenario: ReadonlyArray<Expectation> = JSON.parse(process.env.PROFILE_SCENARIO!)
+const SERVICES = ['a', 'b', 'c', 'x'] as const
 const TIMEOUT = 5000
 const write = (path: string, contents: string) => {
   mkdirSync(dirname(path), { recursive: true })
@@ -30,11 +32,13 @@ const write = (path: string, contents: string) => {
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n'
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-it('reconciles the profile manifest and patch on disk through the DSH HMR path', async () => {
+it('reconciles the profile manifest, patch, config, and bundle imports through the DSH HMR path', async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'profile-reconcile-')))
   const dir = join(home, 'profiles', 'test')
   initProfile(dir, [])
-  write(join(dir, 'cordis.yml'), '[]\n')
+  const baseFile = join(dir, 'cordis.yml')
+  const writeBase = (entries: ReadonlyArray<object>) => write(baseFile, json(entries))
+  writeBase([])
   const addBundle = (name: string, key: string, value: string) => {
     const bundle = join(dir, 'node_modules', name)
     write(join(bundle, 'package.json'), json({
@@ -42,6 +46,7 @@ it('reconciles the profile manifest and patch on disk through the DSH HMR path',
     }))
     write(join(bundle, 'cordis.patch.yml'), json([{ insert: [{ id: name, name, config: { key, value } }] }]))
     write(join(bundle, 'index.mjs'), template)
+    write(join(bundle, 'suffix.mjs'), 'export const SUFFIX = ""\n')
   }
   addBundle('bundle-a', 'probe-a', 'base-a')
   addBundle('bundle-b', 'probe-b', 'base-b')
@@ -55,9 +60,11 @@ it('reconciles the profile manifest and patch on disk through the DSH HMR path',
   // The HMR entries stay in the profile patch, as in a real DSH profile. Overrides come after them.
   const patchPath = join(dir, 'cordis.patch.yml')
   let overrides: ReadonlyArray<object> = []
+  let touches: ReadonlyArray<object> = []
   const writePatch = () => write(patchPath, json([
     { insert: [{ id: 'timer', name: 'cordis:timer' }, { id: 'hmr', name: 'cordis:hmr', config: { root: [] } }] },
     ...overrides,
+    ...touches,
   ]))
   writePatch()
 
@@ -69,7 +76,7 @@ it('reconciles the profile manifest and patch on disk through the DSH HMR path',
   const trace: Array<string> = []
   Object.assign(globalThis, { __profileTrace: trace })
   let commit: (() => void) | undefined
-  const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), (host) => {
+  const ctx = await boot('test', baseFile, readProfilePatches('test', profile), (host) => {
     host.provide('profileContext', profile)
     host.provide('appReady', { onReady(listener: () => void) { commit = listener; return () => { commit = undefined } } })
     host.loader.builtins.timer = Timer
@@ -79,6 +86,11 @@ it('reconciles the profile manifest and patch on disk through the DSH HMR path',
   await ctx.loader.await()
   commit?.()
 
+  // A new entry changes the patch contents, so DSH's watcher reconciles. Identical contents would be skipped.
+  const touchPatch = () => {
+    touches = [...touches, { insert: [{ id: `touch-${touches.length + 1}`, name: 'cordis:timer' }] }]
+    writePatch()
+  }
   const actions: Record<string, () => void> = {
     mount: () => {},
     manifest: () => writeManifest(['bundle-a', 'bundle-c']),
@@ -91,41 +103,48 @@ it('reconciles the profile manifest and patch on disk through the DSH HMR path',
       writePatch()
     },
     remove: () => writeManifest(['bundle-c']),
+    'yaml-add': () => writeBase([{ id: 'extra', name: 'bundle-c', config: { key: 'probe-x', value: 'yaml-x' } }]),
+    'yaml-update': () => writeBase([{ id: 'extra', name: 'bundle-c', config: { key: 'probe-x', value: 'yaml-y' } }]),
+    'yaml-remove': () => writeBase([]),
+    dependency: () => {
+      write(join(dir, 'node_modules', 'bundle-c', 'suffix.mjs'), 'export const SUFFIX = "-dep"\n')
+      touchPatch()
+    },
   }
 
   const observe = (cursor: number): Observed => ({
-    events: trace.slice(cursor).sort(),
+    events: trace.slice(cursor),
     services: Object.fromEntries(SERVICES.map((id) => [id, ctx.get(`probe-${id}`) ?? null])),
   })
   const matches = (observed: Observed, expected: Expectation) =>
-    JSON.stringify(observed.events) === JSON.stringify([...expected.events].sort())
+    JSON.stringify([...observed.events].sort()) === JSON.stringify([...expected.events].sort())
     && JSON.stringify(observed.services) === JSON.stringify(Object.fromEntries(
       SERVICES.map((id) => [id, expected.services[id] ?? null])
     ))
 
-  const steps: Record<string, { events: Array<string>; services: Record<string, string | null>; ms: number }> = {}
+  // A step that does not reach its expected state is recorded as `matched: false` with what was observed, not thrown.
+  // The loader test decides whether that outcome is one DSH is known to have.
+  const steps: Record<string, { events: Array<string>; services: Record<string, string | null>; ms: number; matched: boolean }> = {}
   let cursor = 0
   for (const expected of scenario) {
     const began = performance.now()
     const start = cursor
     actions[expected.name]!()
     let observed = observe(start)
-    while (!matches(observed, expected)) {
-      if (performance.now() - began > TIMEOUT) {
-        throw new Error(`${expected.name}: ${JSON.stringify(observed)} is not ${JSON.stringify(expected)}`)
-      }
+    while (!matches(observed, expected) && performance.now() - began <= TIMEOUT) {
       await sleep(50)
       observed = observe(start)
     }
+    const matched = matches(observed, expected)
     const ms = performance.now() - began
-    // Quiet window: a trailing event after the expected state is a failure, not a pass.
-    await sleep(300)
-    observed = observe(start)
-    if (!matches(observed, expected)) {
-      throw new Error(`${expected.name}: state moved after settling ${JSON.stringify(observed)}`)
+    if (matched) {
+      // Quiet window: a trailing event after the expected state is a failure, not a pass.
+      await sleep(300)
+      observed = observe(start)
     }
-    steps[expected.name] = { ...observed, ms: Math.round(ms) }
+    steps[expected.name] = { ...observed, ms: Math.round(ms), matched: matched && matches(observed, expected) }
+    console.info(`[dsh] ${expected.name}: ${steps[expected.name]!.matched ? "matched" : "did not match"} in ${Math.round(ms)} ms`)
     cursor = trace.length
   }
-  writeFileSync(process.env.PR2_PARITY_OUT!, JSON.stringify({ host: 'dsh', steps }, null, 2))
+  writeFileSync(process.env.PARITY_OUT!, JSON.stringify({ host: 'dsh', steps }, null, 2))
 })
