@@ -11,10 +11,7 @@ import { join } from "node:path"
  * | Source replaced | package-reload: "replaces a plugin upgraded in place…" | stops v1, starts v2 | `plugin-reload.test.ts` mounts v2 |
  * | Dependency file changed | package-reload: "replaces the importers of a changed shared dependency only" | stops, starts again with the new value | `plugin-watch.test.ts` reloads from the imported file |
  * | Activation fails | modules: "rejects failed replacement activation and restores the prior plugin" | throws, then the previous plugin is mounted again | `plugin-reload.test.ts` rolls back and records the plugin's own message |
- *
- * One DSH path differs and is not what #4 calls rollback. "stops a plugin whose replacement fails to load and starts
- * its corrected files" unmounts the running plugin and rejects; a later reload with corrected files starts the new
- * one. This loader fails that reload before unmounting, so the previous plugin keeps running.
+ * | Import fails | package-reload: "stops a plugin whose replacement fails to load…" | stops the running plugin; a later corrected file starts the new one | `plugin-reload.test.ts` stops it (`restored: false`) and the next reload starts the fix |
  */
 const root = process.env.DSH_SRC ?? "/tmp/dsh-src"
 const nodeHome = spawnSync("mise", ["where", "node@24.22.3"], { encoding: "utf8" }).stdout.trim()

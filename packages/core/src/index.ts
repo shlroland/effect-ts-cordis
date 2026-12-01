@@ -19,6 +19,7 @@
  *
  * Inside this repo, import the modules directly (`../engine/Plugin.ts`), not this barrel.
  */
+export * as Cordis from "./bridge/index.ts"
 export * as EngineContext from "./engine/EngineContext.ts"
 export * as Events from "./engine/Events.ts"
 export * as Instance from "./engine/Instance.ts"

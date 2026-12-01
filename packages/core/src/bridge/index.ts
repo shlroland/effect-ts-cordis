@@ -1,4 +1,5 @@
 export { FiberState, fromInstanceStatus } from "./FiberState.ts"
+export type { CordisComponent } from "./internal/pluginEntry.ts"
 import { Effect, Exit, Scope } from "effect"
 import { assemble } from "./internal/core/assemble.ts"
 import { from, is, make } from "./internal/core/bootstrap.ts"

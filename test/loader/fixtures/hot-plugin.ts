@@ -24,6 +24,33 @@ export const failsToActivate = () =>
 /** A module that cannot be imported. */
 export const failsToImport = () => source("export const plugin = (")
 
+/**
+ * A DSH component, `export function apply(ctx, config)`. It logs its start to `globalThis.__dshLog`, and a disposer
+ * registered with `ctx.effect` logs its stop, so a test can see the order of mount and unmount.
+ */
+export const dshSource = (version: string) =>
+  `export function apply(ctx, config) {
+  const log = globalThis.__dshLog ??= []
+  log.push("start:${version}")
+  ctx.effect(() => () => { log.push("stop:${version}") })
+}
+`
+
+/** A DSH component whose `apply` logs and then throws, so its activation fails. */
+export const dshFailingSource = `export function apply(ctx, config) {
+  globalThis.__dshLog.push("start:bad")
+  throw new Error("activation failed")
+}
+`
+
+/** A plugin whose version comes from `spec`, a path outside the package. */
+export const readsOutside = (spec: string) =>
+  [
+    `import { label } from ${JSON.stringify(spec)}`,
+    ...header,
+    "export const plugin = () => Plugin.effect(HotRoom, function*() { return { version: label } })"
+  ].join("\n") + "\n"
+
 /** A plugin whose version comes from `./dep.ts`. */
 export const readsDependency = () =>
   [

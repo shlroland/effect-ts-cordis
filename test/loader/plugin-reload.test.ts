@@ -1,15 +1,20 @@
-import type { Instance } from "@etsc/core"
-import { decodePatches, loadProfile, PluginModuleError, reloadProfile } from "@etsc/loader"
+import { Registry } from "@etsc/core"
+import { decodePatches, loadProfile, reloadProfile } from "@etsc/loader"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { join, relative, sep } from "node:path"
 import {
   dependencySource,
+  dshFailingSource,
+  dshSource,
   failsToActivate,
   failsToImport,
   type HotPackage,
   HotRoom,
   makeHotPackage,
   readsDependency,
+  readsOutside,
   versioned
 } from "./fixtures/hot-plugin.ts"
 
@@ -17,12 +22,6 @@ const optionsFor = (pkg: HotPackage) => ({
   layers: [Effect.runSync(decodePatches([{ insert: [{ id: "desk", name: "hot-room" }] }]))],
   packageDirs: new Map([["hot-room", pkg.dir]])
 })
-
-const childId = (root: Instance.Instance, name: string) =>
-  Effect.gen(function*() {
-    const children = yield* root.children
-    return children.find((child) => child.name === name)?.id
-  })
 
 const run = async <A>(initial: string, body: (pkg: HotPackage) => Effect.Effect<A, unknown, any>) => {
   const pkg = makeHotPackage(initial)
@@ -91,25 +90,83 @@ describe("reloadProfile with a changed plugin package", () => {
     })
   })
 
-  test("keeps the previous plugin running when its replacement cannot be imported", async () => {
+  test("stops the previous plugin when its replacement cannot be imported, and recovers on the next fix", async () => {
     const result = await run(versioned("v1"), (pkg) =>
       Effect.gen(function*() {
         const options = optionsFor(pkg)
         const loaded = yield* loadProfile(options)
-        const before = yield* childId(loaded.launched.root, "desk")
         pkg.write(failsToImport())
-        const error = yield* Effect.flip(reloadProfile(loaded, options, [pkg.entry]))
-        const running = (yield* loaded.launched.registry.get(HotRoom)).version
-        const kept = (yield* childId(loaded.launched.root, "desk")) === before
+        const stopped = yield* reloadProfile(loaded, options, [pkg.entry])
+        const missing = yield* Effect.flip(stopped.launched.registry.get(HotRoom))
         pkg.write(versioned("v3"))
-        const recovered = yield* reloadProfile(loaded, options, [pkg.entry])
+        const recovered = yield* reloadProfile(stopped, options, [pkg.entry])
         return {
-          isModuleError: error instanceof PluginModuleError,
-          running,
-          kept,
+          stopped: missing instanceof Registry.ServiceNotFound,
+          failures: stopped.rolledBack.map(({ id, restored }) => ({ id, restored })),
           recovered: (yield* recovered.launched.registry.get(HotRoom)).version
         }
       }))
-    expect(result).toEqual({ isModuleError: true, running: "v1", kept: true, recovered: "v3" })
+    expect(result).toEqual({
+      stopped: true,
+      failures: [{ id: "desk", restored: false }],
+      recovered: "v3"
+    })
+  })
+
+  test("reloads a plugin when a file it imports outside its package changed", async () => {
+    const versions = await run(versioned("v1"), (pkg) =>
+      Effect.gen(function*() {
+        const sharedDir = mkdtempSync(join(import.meta.dir, ".hot-shared-"))
+        const shared = join(sharedDir, "dep.ts")
+        writeFileSync(shared, dependencySource("out-1"))
+        const spec = relative(pkg.dir, shared).split(sep).join("/")
+        pkg.write(readsOutside(spec))
+        try {
+          const options = optionsFor(pkg)
+          const loaded = yield* loadProfile(options)
+          const first = (yield* loaded.launched.registry.get(HotRoom)).version
+          writeFileSync(shared, dependencySource("out-2"))
+          const next = yield* reloadProfile(loaded, options, [shared])
+          return [first, (yield* next.launched.registry.get(HotRoom)).version]
+        } finally {
+          rmSync(sharedDir, { recursive: true, force: true })
+        }
+      }))
+    expect(versions).toEqual(["out-1", "out-2"])
+  })
+
+  test("mounts a DSH apply component, and runs its disposer when it is replaced", async () => {
+    const result = await run(dshSource("v1"), (pkg) =>
+      Effect.gen(function*() {
+        const log: Array<string> = []
+        Object.assign(globalThis, { __dshLog: log })
+        const options = optionsFor(pkg)
+        const loaded = yield* loadProfile(options)
+        const names = (yield* loaded.launched.root.children).map((child) => child.name)
+        pkg.write(dshSource("v2"))
+        yield* reloadProfile(loaded, options, [pkg.entry])
+        return { names, log: [...log] }
+      }))
+    expect(result).toEqual({ names: ["desk"], log: ["start:v1", "stop:v1", "start:v2"] })
+  })
+
+  test("restores a DSH apply component when its replacement fails to activate", async () => {
+    const result = await run(dshSource("v1"), (pkg) =>
+      Effect.gen(function*() {
+        const log: Array<string> = []
+        Object.assign(globalThis, { __dshLog: log })
+        const options = optionsFor(pkg)
+        const loaded = yield* loadProfile(options)
+        pkg.write(dshFailingSource)
+        const reloaded = yield* reloadProfile(loaded, options, [pkg.entry])
+        return {
+          log: [...log],
+          rolledBack: reloaded.rolledBack.map(({ id, message, restored }) => ({ id, message, restored }))
+        }
+      }))
+    expect(result).toEqual({
+      log: ["start:v1", "stop:v1", "start:bad", "start:v1"],
+      rolledBack: [{ id: "desk", message: "activation failed", restored: true }]
+    })
   })
 })

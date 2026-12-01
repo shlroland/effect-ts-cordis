@@ -1,4 +1,4 @@
-import { App, EngineContext, Events, Instance, Plugin, Registry } from "@etsc/core"
+import { App, Cordis, EngineContext, Events, Instance, Plugin, Registry } from "@etsc/core"
 import { Cause, Deferred, Effect, FileSystem, Option, Predicate, Queue, Ref, Stream, SubscriptionRef } from "effect"
 import { join, sep } from "node:path"
 import {
@@ -15,7 +15,7 @@ import { layer } from "./Live.ts"
 import { readProfileLayers } from "./Manifest.ts"
 import { make as makeModuleCache, ModuleCache } from "./ModuleCache.ts"
 import { applyPatches, type Entry, type Patch, type PatchWarning } from "./Patch.ts"
-import { loadPlugin, type PluginModuleError } from "./PluginModule.ts"
+import { loadPlugin, type PluginExport, type PluginModuleError } from "./PluginModule.ts"
 
 /** A mounted entry after `!!js` is resolved. `disabled` is gone because a disabled entry never reaches a factory. */
 export interface ResolvedEntry {
@@ -213,11 +213,20 @@ type ProfileOptions = {
   readonly dshHome?: string
 }
 
-const planSlots = Effect.fnUntraced(function*(options: ProfileOptions) {
+const planSlots = Effect.fnUntraced(function*(
+  options: ProfileOptions & {
+    /**
+     * A module that fails to import is recorded and left unmounted, instead of failing the plan. `loadProfile` does
+     * not set this: the first load still fails. `reloadProfile` does, so the running plugin is stopped.
+     */
+    readonly recordModuleErrors?: boolean
+  }
+) {
   const composed = compose(options.base ?? [], options.layers)
   const scope = makeScope({ profileContext: options.profileContext, dshHome: options.dshHome })
   const unknown: Array<UnknownPlugin> = []
   const failed: Array<ExpressionError> = []
+  const unloaded: Array<ActivationFailure> = []
   const mounted: Array<MountSlot> = []
   // An expression that throws ends that entry alone. Any other error still fails the whole plan.
   const isolate = <A, R>(effect: Effect.Effect<A, ExpressionError | PluginModuleError, R>) =>
@@ -253,8 +262,20 @@ const planSlots = Effect.fnUntraced(function*(options: ProfileOptions) {
       }
       const listed = options.catalog?.get(entry.name)
       const dir = options.packageDirs?.get(entry.name)
-      const factory = listed ?? (dir === undefined ? undefined : yield* loadPlugin(dir))
-      if (Predicate.isUndefined(factory)) {
+      let moduleFailed = false
+      const loaded = dir === undefined ? undefined : yield* loadPlugin(dir).pipe(
+        Effect.catch((error) => {
+          if (options.recordModuleErrors !== true) return Effect.fail(error)
+          moduleFailed = true
+          unloaded.push({ id: entry.id, name: entry.name, message: error.message, restored: false })
+          return Effect.succeed(undefined)
+        })
+      )
+      if (moduleFailed) return
+      const exported: PluginExport | undefined = listed !== undefined
+        ? { _tag: "Factory", factory: listed }
+        : loaded
+      if (Predicate.isUndefined(exported)) {
         unknown.push({ _tag: "UnknownPlugin", id: entry.id, name: entry.name })
         return
       }
@@ -262,6 +283,15 @@ const planSlots = Effect.fnUntraced(function*(options: ProfileOptions) {
       const config = Predicate.isUndefined(rawConfig)
         ? undefined
         : yield* resolveExpression(entry.id, "config", () => interpolate(scope, rawConfig))
+      const mount: Mount = exported._tag === "Factory"
+        ? {
+          _tag: "Graph",
+          graph: gateInject(
+            exported.factory({ id: entry.id, name: entry.name, ...(Predicate.isUndefined(config) ? {} : { config }) }),
+            inject
+          )
+        }
+        : { _tag: "Component", component: exported.component, config }
       mounted.push({
         id: entry.id,
         name: entry.name,
@@ -273,10 +303,7 @@ const planSlots = Effect.fnUntraced(function*(options: ProfileOptions) {
           inherited: nextInherited
         }),
         context,
-        graph: gateInject(
-          factory({ id: entry.id, name: entry.name, ...(Predicate.isUndefined(config) ? {} : { config }) }),
-          inject
-        )
+        mount
       })
     }
   )
@@ -284,7 +311,7 @@ const planSlots = Effect.fnUntraced(function*(options: ProfileOptions) {
   for (const entry of composed.entries) {
     yield* isolate(visit(entry, rootContext, [], []))
   }
-  return { composed, mounted, unknown, failed }
+  return { composed, mounted, unknown, failed, unloaded }
 })
 
 export const loadProfile = Effect.fnUntraced(function*(options: ProfileOptions) {
@@ -323,12 +350,7 @@ const profileFrom = (
  */
 const mountSlot = (launched: App.Launched, slot: MountSlot) =>
   Effect.gen(function*() {
-    yield* Instance.use(slot.graph, {
-      name: slot.id,
-      parent: launched.root,
-      context: slot.context,
-      events: launched.events
-    }).pipe(Effect.provideService(Registry.Registry, launched.registry))
+    yield* mountInto(launched, slot)
     const mounted = (yield* launched.root.children).find((child) => child.name === slot.id)
     if (mounted === undefined) {
       return Option.none<string>()
@@ -367,11 +389,19 @@ export const reloadProfile = Effect.fnUntraced(function*(
   options: ProfileOptions,
   changed: ReadonlyArray<string> = []
 ) {
-  const changedPackage = (dir: string | undefined) => dir !== undefined && changed.some((file) => within(file, dir))
+  const dependents = yield* current.moduleCache.dependents(changed)
+  const changedPackage = (dir: string | undefined) =>
+    dir !== undefined && (
+      changed.some((file) => within(file, dir)) || dependents.some((file) => within(file, dir))
+    )
   const changedDirs = [...(options.packageDirs?.values() ?? [])].filter(changedPackage)
-  yield* current.moduleCache.invalidate([...changed, ...changedDirs])
-  // A plugin that cannot be imported fails here, before anything is unmounted, so the running plugins stay as they are.
-  const planned = yield* planSlots(options).pipe(Effect.provideService(ModuleCache, current.moduleCache))
+  // `dependents` are loaded modules that import a changed file, including one outside their package.
+  yield* current.moduleCache.invalidate([...changed, ...changedDirs, ...dependents])
+  // A module that fails to import is recorded in `unloaded` and left out of `mounted`, so the old instance is disposed
+  // below and not started again. DSH stops that plugin and does not keep the previous code running.
+  const planned = yield* planSlots({ ...options, recordModuleErrors: true }).pipe(
+    Effect.provideService(ModuleCache, current.moduleCache)
+  )
   const launched = current.launched
   const children = yield* launched.root.children
   const stale = children.filter((child) => {
@@ -414,6 +444,7 @@ export const reloadProfile = Effect.fnUntraced(function*(
     }
     rolledBack.push({ id: slot.id, name: slot.name, message: failure.value, restored })
   }
+  rolledBack.push(...planned.unloaded)
   return profileFrom(planned, running, launched, current.moduleCache, rolledBack)
 })
 
@@ -506,8 +537,16 @@ const watchBody = Effect.fnUntraced(function*(
   const current = yield* Ref.make(
     yield* loadProfile({ ...options, base: first.base, layers: first.layers })
   )
-  const watched = yield* SubscriptionRef.make(first.watched)
   const pluginDirs = [...new Set(options.packageDirs?.values() ?? [])]
+  const outsidePackage = (files: ReadonlyArray<string>) =>
+    files.filter((file) => !pluginDirs.some((dir) => within(file, dir)))
+  const initial = yield* Ref.get(current)
+  // Profile files, plus files a plugin imports that live outside its package. Those are watched as files, so an
+  // unimported file under node_modules still does not trigger a reload.
+  const watchSet = yield* SubscriptionRef.make({
+    profile: first.watched,
+    imported: outsidePackage(yield* initial.moduleCache.importedFiles)
+  })
   // Files that changed since the last reload. Events inside one debounce window are batched, so none is lost.
   const pending = yield* Ref.make<ReadonlyArray<string>>([])
   const ticks = yield* Queue.unbounded<void>()
@@ -526,14 +565,17 @@ const watchBody = Effect.fnUntraced(function*(
       if (count === 0) Deferred.doneUnsafe(gate, Effect.void)
       return gate
     })
-  const ready = yield* arm(first.watched.length + pluginDirs.length)
+  const watcherCount = (set: { readonly profile: ReadonlyArray<string>; readonly imported: ReadonlyArray<string> }) =>
+    set.profile.length + set.imported.length + pluginDirs.length
+  const ready = yield* arm(watcherCount(yield* SubscriptionRef.get(watchSet)))
   yield* Effect.forkScoped(
-    SubscriptionRef.changes(watched).pipe(
-      Stream.switchMap((paths) => {
+    SubscriptionRef.changes(watchSet).pipe(
+      Stream.switchMap((set) => {
         const generation = latch
         if (generation === undefined) return Stream.empty
         return Stream.mergeAll([
-          ...paths.map((file) => watchFile(fs, file, generation, signal)),
+          ...set.profile.map((file) => watchFile(fs, file, generation, signal)),
+          ...set.imported.map((file) => watchFile(fs, file, generation, signal)),
           ...pluginDirs.map((dir) => watchPackage(fs, dir, generation, signal))
         ], { concurrency: "unbounded" })
       }),
@@ -548,12 +590,12 @@ const watchBody = Effect.fnUntraced(function*(
         Effect.gen(function*() {
           const changed = yield* Ref.getAndSet(pending, [])
           let next = yield* read
-          const previousPaths = yield* SubscriptionRef.get(watched)
+          const previousSet = yield* SubscriptionRef.get(watchSet)
           // Attach the new paths before the reloaded profile is visible, then read again so a write that landed
           // while the watchers were switching is still applied.
-          if (!samePaths(previousPaths, next.watched)) {
-            const gate = yield* arm(next.watched.length + pluginDirs.length)
-            yield* SubscriptionRef.set(watched, next.watched)
+          if (!samePaths(previousSet.profile, next.watched)) {
+            const gate = yield* arm(watcherCount({ profile: next.watched, imported: previousSet.imported }))
+            yield* SubscriptionRef.set(watchSet, { profile: next.watched, imported: previousSet.imported })
             yield* Deferred.await(gate)
             next = yield* read
           }
@@ -565,10 +607,17 @@ const watchBody = Effect.fnUntraced(function*(
           }, changed).pipe(
             Effect.catch((cause) => Effect.logError(cause).pipe(Effect.as(previous)))
           )
+          const imported = outsidePackage(yield* reloaded.moduleCache.importedFiles)
+          const attached = yield* SubscriptionRef.get(watchSet)
+          if (!samePaths(attached.imported, imported)) {
+            const gate = yield* arm(watcherCount({ profile: attached.profile, imported }))
+            yield* SubscriptionRef.set(watchSet, { profile: attached.profile, imported })
+            yield* Deferred.await(gate)
+          }
           yield* Ref.set(current, reloaded)
           for (const failure of reloaded.rolledBack) {
             yield* Effect.logWarning(
-              `plugin ${failure.name} (${failure.id}) failed to activate; ${
+              `plugin ${failure.name} (${failure.id}) failed to reload; ${
                 failure.restored ? "the previous version is running again" : "it is not running"
               }: ${failure.message}`
             )
@@ -583,11 +632,19 @@ const watchBody = Effect.fnUntraced(function*(
   return current
 })
 
+/**
+ * How a slot is mounted. `Graph` is an Effect plugin graph. `Component` is a DSH `apply(ctx, config)`, which the Cordis
+ * facade mounts under the profile root with the slot's isolate map.
+ */
+export type Mount =
+  | { readonly _tag: "Graph"; readonly graph: Plugin.PluginGraph<any, any, any> }
+  | { readonly _tag: "Component"; readonly component: Cordis.CordisComponent; readonly config: unknown }
+
 export type MountSlot = {
   readonly id: string
   readonly name: string
   readonly fingerprint: string
-  readonly graph: Plugin.PluginGraph<any, any, any>
+  readonly mount: Mount
   readonly context: EngineContext.EngineContext
   /** The package directory the plugin was loaded from, or `undefined` for a catalog factory. */
   readonly dir: string | undefined
@@ -605,6 +662,44 @@ const specOf = (entry: Entry) => ({
   inject: entry.inject ?? null
 })
 
+/** Where slots mount: a root instance with the registry and events that serve it. */
+type MountHost = {
+  readonly root: Instance.Instance
+  readonly registry: Registry.Registry
+  readonly events: Events.Events
+}
+
+/**
+ * Mount one slot under `host.root`. A graph mounts through `Instance.use`. A DSH component mounts through the Cordis
+ * facade over the same root, using the slot's isolate map, so `ctx.effect` disposers run when the slot is disposed.
+ */
+const mountInto = (host: MountHost, slot: MountSlot) => {
+  const mount = slot.mount
+  if (mount._tag === "Graph") {
+    return Instance.use(mount.graph, {
+      name: slot.id,
+      parent: host.root,
+      context: slot.context,
+      events: host.events
+    }).pipe(Effect.provideService(Registry.Registry, host.registry))
+  }
+  // Same shape as a graph mount: a container named after the slot, with the component as its one plugin node.
+  // `mountSlot` reads the plugin nodes under the container to see whether the component activated.
+  return Effect.gen(function*() {
+    const container = yield* Instance.make({ name: slot.id, parent: host.root })
+    yield* Effect.sync(() => {
+      const ctx = Cordis.Context.assemble({
+        fiber: container,
+        registry: host.registry,
+        events: host.events,
+        engineContext: slot.context,
+        runtimeScope: container.scope
+      })
+      ctx.plugin(mount.component, mount.config, slot.name)
+    })
+  })
+}
+
 const mountAll = (
   mounted: ReadonlyArray<MountSlot>,
   name: string
@@ -615,12 +710,7 @@ const mountAll = (
     const root = yield* Instance.make({ name })
     const engineContext = EngineContext.make()
     for (const item of mounted) {
-      yield* Instance.use(item.graph, {
-        name: item.id,
-        parent: root,
-        context: item.context,
-        events
-      })
+      yield* mountInto({ root, registry, events }, item)
     }
     const children = yield* root.children
     for (const child of children) {

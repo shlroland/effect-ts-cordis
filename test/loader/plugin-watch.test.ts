@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Option, Ref } from "effect"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative, sep } from "node:path"
 import { eventually } from "./fixtures/eventually.ts"
 import {
   dependencySource,
@@ -13,6 +13,7 @@ import {
   HotRoom,
   makeHotPackage,
   readsDependency,
+  readsOutside,
   versioned
 } from "./fixtures/hot-plugin.ts"
 
@@ -96,23 +97,59 @@ describe("watchProfile on plugin sources", () => {
     expect(result).toEqual({ rolledBack: { version: "v1", failures: 1 }, recovered: "v4", failuresAfter: 0 })
   })
 
-  test("keeps the previous plugin when the new source cannot be imported, and recovers on the next fix", async () => {
+  test("stops the previous plugin when the new source cannot be imported, and recovers on the next fix", async () => {
     const result = await watching(versioned("v1"), (pkg, current) =>
       Effect.gen(function*() {
         pkg.write(failsToImport())
-        // Nothing observable marks a rejected reload, so give the watcher time to act before checking.
-        yield* Effect.sleep("500 millis")
-        const kept = yield* versionIfMounted(current)
+        const stopped = yield* eventually(
+          Effect.gen(function*() {
+            return {
+              version: yield* versionIfMounted(current),
+              failures: (yield* Ref.get(current)).rolledBack.length
+            }
+          }),
+          (value) => value.failures === 1 && value.version === undefined
+        )
         pkg.write(versioned("v5"))
         const recovered = yield* eventually(versionIfMounted(current), (value) => value === "v5")
-        return { kept, recovered }
+        return { stopped, recovered }
       }))
-    expect(result).toEqual({ kept: "v1", recovered: "v5" })
+    expect(result).toEqual({ stopped: { version: undefined, failures: 1 }, recovered: "v5" })
+  })
+
+  test("reloads a plugin when a file outside its package changes", async () => {
+    const sharedDir = mkdtempSync(join(import.meta.dir, ".hot-shared-"))
+    const shared = join(sharedDir, "dep.ts")
+    writeFileSync(shared, dependencySource("out-1"))
+    try {
+      const versions = await watching(versioned("v1"), (pkg, current) =>
+        Effect.gen(function*() {
+          const spec = relative(pkg.dir, shared).split(sep).join("/")
+          pkg.write(readsOutside(spec))
+          const first = yield* eventually(versionIfMounted(current), (value) => value === "out-1")
+          // Rewrite until the new value shows. A write can land before the watcher is live on macOS, and a rewrite of the
+          // same contents is harmless.
+          const second = yield* eventually(
+            Effect.sync(() => writeFileSync(shared, dependencySource("out-2"))).pipe(
+              Effect.andThen(versionIfMounted(current))
+            ),
+            (value) => value === "out-2"
+          )
+          return [first, second]
+        }))
+      expect(versions).toEqual(["out-1", "out-2"])
+    } finally {
+      rmSync(sharedDir, { recursive: true, force: true })
+    }
   })
 
   test("ignores changes below node_modules and files that are not sources", async () => {
     const result = await watching(versioned("v1"), (pkg, current) =>
       Effect.gen(function*() {
+        // Let the setup writes settle first. The watcher can report them late on macOS, and that reload is not under test.
+        pkg.write(versioned("v2"))
+        yield* eventually(versionIfMounted(current), (value) => value === "v2")
+        yield* Effect.sleep("500 millis")
         const before = yield* deskId(current)
         mkdirSync(join(pkg.dir, "node_modules", "dep"), { recursive: true })
         writeFileSync(join(pkg.dir, "node_modules", "dep", "index.js"), "export const x = 1\n")

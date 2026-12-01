@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Option, Predicate, Schema, type Scope } from "effect"
-import { realpathSync, statSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import * as NodeModule from "node:module"
 import { dirname, join, resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -45,6 +45,13 @@ export interface ModuleCache {
    * Stays usable after a later `load` fails, giving callers a runtime-independent rollback handle.
    */
   readonly lastLoaded: (filePath: string) => Effect.Effect<Option.Option<unknown>>
+  /**
+   * Loaded modules whose static import closure contains one of `files`.
+   * A changed file outside a plugin package still reloads the plugin that imports it.
+   */
+  readonly dependents: (files: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>>
+  /** Every file in a loaded module's static import closure, including the module itself. */
+  readonly importedFiles: Effect.Effect<ReadonlyArray<string>>
 }
 
 export const ModuleCache: Context.Service<ModuleCache, ModuleCache> = Context.Service(
@@ -115,8 +122,102 @@ const requireRuntime = (layer: RuntimeKind): Effect.Effect<void, ModuleCacheRunt
   )
 }
 
+const SPEC_FROM = /\bfrom\s*["']([^"']+)["']/g
+const SPEC_DYNAMIC = /\bimport\s*\(\s*["']([^"']+)["']/g
+const SPEC_SIDE_EFFECT = /(?:^|\n)\s*import\s+["']([^"']+)["']/g
+
+const specsIn = (source: string): ReadonlyArray<string> => {
+  const specs: Array<string> = []
+  for (const match of source.matchAll(SPEC_FROM)) specs.push(match[1] ?? "")
+  for (const match of source.matchAll(SPEC_DYNAMIC)) specs.push(match[1] ?? "")
+  for (const match of source.matchAll(SPEC_SIDE_EFFECT)) specs.push(match[1] ?? "")
+  return specs.filter((spec) => spec.length > 0)
+}
+
+const sourceFile = (candidate: string): string | undefined => {
+  const asFile = (path: string) => {
+    try {
+      return existsSync(path) && statSync(path).isFile() ? canonicalPath(path) : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const direct = asFile(candidate)
+  if (direct !== undefined) return direct
+  for (const extension of [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx"]) {
+    const file = asFile(candidate + extension) ?? asFile(join(candidate, `index${extension}`))
+    if (file !== undefined) return file
+  }
+  return undefined
+}
+
+/** Resolve a static import specifier from `fromFile`. Builtins are skipped. */
+const resolveImport = (fromFile: string, spec: string): string | undefined => {
+  if (spec.startsWith("node:") || spec.startsWith("bun:") || spec.startsWith("data:")) return undefined
+  if (spec.startsWith(".")) return sourceFile(resolve(dirname(fromFile), spec))
+  try {
+    return sourceFile(NodeModule.createRequire(fromFile).resolve(spec))
+  } catch {
+    return undefined
+  }
+}
+
+/** Relative imports are followed, so a file the plugin reaches through its own tree is watched. */
+const MAX_CLOSURE = 256
+
+/**
+ * The file and the files it reaches through relative imports. A bare specifier (a package such as `@etsc/core`, or a
+ * file in `node_modules`) is recorded as one file and not scanned, so a package is watched by its entry without
+ * walking the package's own imports. Following those would pull the whole host into the closure.
+ */
+const closureOf = (entry: string): ReadonlyArray<string> => {
+  const followed = new Set<string>()
+  const leaves = new Set<string>()
+  const stack = [canonicalPath(entry)]
+  while (stack.length > 0 && followed.size < MAX_CLOSURE) {
+    const file = stack.pop()
+    if (file === undefined || followed.has(file)) continue
+    followed.add(file)
+    if (file.includes(`${sep}node_modules${sep}`)) continue
+    let source: string
+    try {
+      source = readFileSync(file, "utf8")
+    } catch {
+      continue
+    }
+    for (const spec of specsIn(source)) {
+      const dep = resolveImport(file, spec)
+      if (dep === undefined || followed.has(dep)) continue
+      if (spec.startsWith(".")) stack.push(dep)
+      else leaves.add(dep)
+    }
+  }
+  return [...followed, ...[...leaves].filter((leaf) => !followed.has(leaf))]
+}
+
+const graphOf = (closures: Map<string, ReadonlyArray<string>>) => {
+  const dependents: ModuleCache["dependents"] = (files) =>
+    Effect.sync(() => {
+      const targets = new Set(files.map((file) => canonicalPath(file)))
+      const hits: Array<string> = []
+      for (const [entry, imported] of closures) {
+        if (imported.some((file) => targets.has(file))) hits.push(entry)
+      }
+      return hits
+    })
+  const importedFiles: ModuleCache["importedFiles"] = Effect.sync(() => {
+    const all = new Set<string>()
+    for (const imported of closures.values()) {
+      for (const file of imported) all.add(file)
+    }
+    return [...all]
+  })
+  return { dependents, importedFiles }
+}
+
 const createBunCache = (): ModuleCache => {
   const loadedByPath = new Map<string, unknown>()
+  const closures = new Map<string, ReadonlyArray<string>>()
 
   const load: ModuleCache["load"] = (filePath) =>
     Effect.gen(function*() {
@@ -127,6 +228,7 @@ const createBunCache = (): ModuleCache => {
         catch: (cause) => new ModuleLoadError({ path: real, message: messageOf(cause) })
       })
       loadedByPath.set(real, mod)
+      closures.set(real, closureOf(real))
       return mod
     })
 
@@ -141,7 +243,7 @@ const createBunCache = (): ModuleCache => {
       return loadedByPath.has(real) ? Option.some(loadedByPath.get(real)) : Option.none()
     })
 
-  return { runtime: "bun", load, invalidate, lastLoaded }
+  return { runtime: "bun", load, invalidate, lastLoaded, ...graphOf(closures) }
 }
 
 /**
@@ -165,6 +267,7 @@ const VERSION_PARAM = "etsc_v"
 export const makeNode: Effect.Effect<ModuleCache, ModuleCacheRuntimeMismatch, Scope.Scope> = Effect.gen(function*() {
   yield* requireRuntime("node")
   const loadedByPath = new Map<string, unknown>()
+  const closures = new Map<string, ReadonlyArray<string>>()
   const fileVersions = new Map<string, number>()
   const dirVersions = new Map<string, number>()
   let generation = 0
@@ -217,6 +320,7 @@ export const makeNode: Effect.Effect<ModuleCache, ModuleCacheRuntimeMismatch, Sc
         catch: (cause) => new ModuleLoadError({ path: real, message: messageOf(cause) })
       })
       loadedByPath.set(real, mod)
+      closures.set(real, closureOf(real))
       return mod
     })
 
@@ -243,7 +347,7 @@ export const makeNode: Effect.Effect<ModuleCache, ModuleCacheRuntimeMismatch, Sc
       return loadedByPath.has(real) ? Option.some(loadedByPath.get(real)) : Option.none()
     })
 
-  return { runtime: "node", load, invalidate, lastLoaded } satisfies ModuleCache
+  return { runtime: "node", load, invalidate, lastLoaded, ...graphOf(closures) } satisfies ModuleCache
 })
 
 /** Create a ModuleCache matching the active runtime (Bun or Node). */
