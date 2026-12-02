@@ -36,6 +36,32 @@ export const dshSource = (version: string) =>
 }
 `
 
+/** A DSH component whose default export is a class. The constructor logs like `dshSource`. */
+export const dshClassSource = (version: string) =>
+  `export default class Probe {
+  constructor(ctx) {
+    const log = globalThis.__dshLog ??= []
+    log.push("start:${version}")
+    ctx.effect(() => () => { log.push("stop:${version}") })
+  }
+}
+`
+
+/** A DSH component whose default export is an `{ apply }` object. */
+export const dshObjectSource = (version: string) =>
+  `export default {
+  apply(ctx) {
+    const log = globalThis.__dshLog ??= []
+    log.push("start:${version}")
+    ctx.effect(() => () => { log.push("stop:${version}") })
+  }
+}
+`
+
+/** A named class and nothing else. DSH does not treat that as a plugin. */
+export const dshNamedClassSource = `export class Probe {}
+`
+
 /** A DSH component whose `apply` logs and then throws, so its activation fails. */
 export const dshFailingSource = `export function apply(ctx, config) {
   globalThis.__dshLog.push("start:bad")

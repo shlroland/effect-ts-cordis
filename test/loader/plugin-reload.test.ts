@@ -6,7 +6,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join, relative, sep } from "node:path"
 import {
   dependencySource,
+  dshClassSource,
   dshFailingSource,
+  dshNamedClassSource,
+  dshObjectSource,
   dshSource,
   failsToActivate,
   failsToImport,
@@ -168,5 +171,30 @@ describe("reloadProfile with a changed plugin package", () => {
       log: ["start:v1", "stop:v1", "start:bad", "start:v1"],
       rolledBack: [{ id: "desk", message: "activation failed", restored: true }]
     })
+  })
+
+  test("mounts a default class and an { apply } object, and reloads each one", async () => {
+    const mount = (initial: string, next: string) =>
+      run(initial, (pkg) =>
+        Effect.gen(function*() {
+          const log: Array<string> = []
+          Object.assign(globalThis, { __dshLog: log })
+          const options = optionsFor(pkg)
+          const loaded = yield* loadProfile(options)
+          pkg.write(next)
+          yield* reloadProfile(loaded, options, [pkg.entry])
+          return [...log]
+        }))
+    expect(await mount(dshClassSource("v1"), dshClassSource("v2"))).toEqual(["start:v1", "stop:v1", "start:v2"])
+    expect(await mount(dshObjectSource("v1"), dshObjectSource("v2"))).toEqual(["start:v1", "stop:v1", "start:v2"])
+  })
+
+  test("does not mount a named class export", async () => {
+    const unknown = await run(dshNamedClassSource, (pkg) =>
+      Effect.gen(function*() {
+        const loaded = yield* loadProfile(optionsFor(pkg))
+        return loaded.unknown
+      }))
+    expect(unknown).toEqual([{ _tag: "UnknownPlugin", id: "desk", name: "hot-room" }])
   })
 })

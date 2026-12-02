@@ -39,9 +39,35 @@ export type PluginExport =
   | { readonly _tag: "Factory"; readonly factory: PluginFactory }
   | { readonly _tag: "Component"; readonly component: Cordis.CordisComponent }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Predicate.isObject(value) && !Predicate.isFunction(value)
+
+/** A function, a class, or an object with `apply`. The same shapes DSH's registry accepts. */
+const componentFrom = (value: unknown): Cordis.CordisComponent | undefined => {
+  if (Predicate.isFunction(value)) return value as Cordis.CordisComponent
+  if (isRecord(value) && Predicate.isFunction(value.apply)) return value as unknown as Cordis.CordisComponent
+  return undefined
+}
+
+/**
+ * DSH `Loader.unwrapExports`: the default export is the plugin, including the `__esModule` interop shape.
+ * A module namespace with no default stays the namespace.
+ */
+const unwrapExports = (exports: object): unknown => {
+  const takeDefault = (value: unknown): unknown => {
+    if (!isRecord(value)) return value
+    return value.default == null ? value : value.default
+  }
+  const once = takeDefault(exports)
+  return isRecord(once) && once.__esModule === true ? takeDefault(once) : once
+}
+
 /**
  * Load the plugin export from a package directory through the ModuleCache, so a reload after `invalidate` gets the new
  * code. A package with neither export is not a plugin.
+ *
+ * An Effect package exports `plugin`. A DSH package exports `apply`, or a default that is a class, a function, or an
+ * `{ apply }` object. A named class with no default is not a plugin, as in DSH.
  */
 const readPlugin = Effect.fnUntraced(function*(dir: string) {
   const file = yield* moduleFile(dir)
@@ -49,10 +75,18 @@ const readPlugin = Effect.fnUntraced(function*(dir: string) {
   const mod = yield* cache.load(file).pipe(
     Effect.mapError((cause) => new PluginModuleError({ path: file, message: cause.message }))
   )
+  if (Predicate.isFunction(mod)) {
+    return { _tag: "Component", component: mod as Cordis.CordisComponent } as const
+  }
   if (!Predicate.isObject(mod)) return undefined
   if (typeof mod.plugin === "function") return { _tag: "Factory", factory: mod.plugin as PluginFactory } as const
+  const unwrapped = unwrapExports(mod)
+  if (unwrapped !== mod) {
+    const component = componentFrom(unwrapped)
+    if (component !== undefined) return { _tag: "Component", component } as const
+  }
   if (typeof mod.apply === "function") {
-    // Passed as is. The facade constructs a `function` declaration with `new`, as DSH does, and drops its return value.
+    // The function, not the module namespace. The facade constructs a `function` declaration with `new`, as DSH does.
     return { _tag: "Component", component: mod.apply as Cordis.CordisComponent } as const
   }
   return undefined
