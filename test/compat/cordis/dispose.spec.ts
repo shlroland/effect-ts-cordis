@@ -148,12 +148,93 @@ describe("Effects", () => {
     })
   )
 
-  // Abort-while-setup: our effect awaits full setup before LIFO dispose — Cordis aborts mid-generator.
-  test.skip("async yield 2 (aborted) — needs mid-setup abort semantics", () => undefined)
+  test(
+    "async yield 2 (aborted)",
+    withTimers(async (root) => {
+      const seq: Array<number> = []
+      const dispose = root.effect(async function*() {
+        await sleep(40)
+        seq.push(1)
+        yield () => {
+          seq.push(2)
+        }
+        await sleep(40)
+        seq.push(3)
+        yield () => {
+          seq.push(4)
+        }
+        await sleep(40)
+        seq.push(5)
+        yield () => {
+          seq.push(6)
+        }
+      })
+      await sleep(10)
+      const pending = dispose()
+      expect(seq).toEqual([])
+      await pending
+      expect(seq).toEqual([1, 2])
+    })
+  )
 
-  test.skip("async yield 3 (aborted) — needs mid-setup abort semantics", () => undefined)
+  test(
+    "async yield 3 (aborted)",
+    withTimers(async (root) => {
+      const seq: Array<number> = []
+      const dispose = root.effect(async function*() {
+        await sleep(40)
+        seq.push(1)
+        yield () => {
+          seq.push(2)
+        }
+        await sleep(40)
+        seq.push(3)
+        yield () => {
+          seq.push(4)
+        }
+        await sleep(40)
+        seq.push(5)
+        yield () => {
+          seq.push(6)
+        }
+      })
+      expect(seq).toEqual([])
+      await sleep(40)
+      expect(seq).toEqual([1])
+      const pending = dispose()
+      expect(seq).toEqual([1])
+      await pending
+      expect(seq).toEqual([1, 3, 4, 2])
+    })
+  )
 
-  test.skip("async yield (aborted, finally) — needs mid-setup abort semantics", () => undefined)
+  test(
+    "async yield (aborted, finally)",
+    withTimers(async (root) => {
+      const seq: Array<number> = []
+      const dispose = root.effect(async function*() {
+        try {
+          yield () => {
+            seq.push(1)
+          }
+          await sleep(40)
+          yield () => {
+            seq.push(2)
+          }
+          await sleep(40)
+          yield () => {
+            seq.push(3)
+          }
+        } finally {
+          seq.push(0)
+        }
+      })
+      await sleep(10)
+      const disposing = dispose()
+      await disposing
+      expect(seq).toEqual([0, 2, 1])
+    })
+  )
 
   test(
     "async yield 4 (await dispose)",
@@ -177,7 +258,9 @@ describe("Effects", () => {
         }
       })
       expect(seq).toEqual([])
-      await dispose()
+      const done = await dispose
+      expect(seq).toEqual([1, 3, 5])
+      await done()
       expect(seq).toEqual([1, 3, 5, 6, 4, 2])
     })
   )

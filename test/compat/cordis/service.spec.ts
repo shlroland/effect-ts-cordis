@@ -1,6 +1,6 @@
 /**
  * Upstream: cordiverse/cordis@bea04de packages/core/tests/service.spec.ts
- * Compat C1 — provide + traceable Counter; accessor variants still skipped.
+ * Compat C1 — provide, traceable Counter, and ctx.accessor.
  */
 import { describe, expect, test } from "bun:test"
 import { Service } from "../../../packages/core/src/bridge/Service.ts"
@@ -106,5 +106,48 @@ describe("Service", () => {
     }
   })
 
-  test.skip("provide / set / accessor variants — needs full accessor", () => undefined)
+  test("accessor get, set, and removal", async () => {
+    const root = await createRoot()
+    try {
+      let stored = 1
+      const dispose = root.accessor("foo", {
+        get() {
+          return stored
+        },
+        set(value) {
+          stored = value as number
+          return true
+        }
+      })
+      expect((root as any).foo).toBe(1)
+      ;(root as any).foo = 4
+      expect((root as any).foo).toBe(4)
+      expect("foo" in root).toBe(true)
+
+      const readonly = root.accessor("bar", {
+        get() {
+          return "bar"
+        }
+      })
+      expect((root as any).bar).toBe("bar")
+      expect(() => {
+        ;(root as any).bar = "no"
+      }).toThrow()
+      expect((root as any).bar).toBe("bar")
+
+      expect(() => root.accessor("foo", { get: () => 0 })).toThrow(/already declared as accessor/)
+      expect(() => root.provide("foo")).toThrow(/already declared as accessor/)
+
+      root.provide("baz", 1)
+      expect(() => root.accessor("baz", { get: () => 0 })).toThrow(/already declared as service/)
+
+      await Promise.resolve(dispose())
+      expect((root as any).foo).toBeUndefined()
+      expect("foo" in root).toBe(false)
+      await Promise.resolve(readonly())
+      expect((root as any).bar).toBeUndefined()
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 })

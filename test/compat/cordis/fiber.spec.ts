@@ -87,7 +87,7 @@ describe("Fiber", () => {
       await untilState(fiber, FiberState.LOADING)
       started[1]!.resolve()
       await untilState(fiber, FiberState.ACTIVE)
-      expect((fiber.ctx as { foo: number }).foo).toBe(2)
+      expect((fiber.ctx as unknown as { foo: number }).foo).toBe(2)
     } finally {
       for (const gate of [...started, ...stopped]) gate.resolve()
       await destroyRoot(root)

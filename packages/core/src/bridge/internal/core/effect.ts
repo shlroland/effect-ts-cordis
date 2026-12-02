@@ -21,6 +21,7 @@ export const createEffectApi =
     const setup = Promise.withResolvers<void>()
     let settingUp = true
     let finished = false
+    let aborted = false
 
     const close = Effect.runSync(Effect.cached(
       Effect.suspend(() => settingUp ? Effect.promise(() => setup.promise) : Effect.void).pipe(
@@ -31,7 +32,10 @@ export const createEffectApi =
         Effect.uninterruptible
       )
     ))
-    const dispose = () => finished ? undefined : runImmediate(close)
+    const dispose = () => {
+      aborted = true
+      return finished ? undefined : runImmediate(close)
+    }
     // A leaked disposer stays callable, but this fiber's unload skips it.
     const release = Effect.suspend(() => (detachDisposer(fiber, dispose) ? close : Effect.void))
     Effect.runSync(Scope.addFinalizer(scope, release))
@@ -43,7 +47,7 @@ export const createEffectApi =
     try {
       const pending = collectEffectResult(execute(cleanup), (finalize) => {
         Effect.runSync(Scope.addFinalizer(cleanup, runDisposable(finalize)))
-      }, () => fiber.reload.hasQueued)
+      }, () => aborted || fiber.reload.hasQueued)
       if (pending === undefined) {
         settle()
         ownDisposer(fiber, dispose)

@@ -4,6 +4,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import type { Context } from "../../../packages/core/src/bridge/internal/core/types.ts"
+import { contextIsolate } from "../../../packages/core/src/bridge/internal/core/types.ts"
 import { Service, symbols } from "../../../packages/core/src/bridge/Service.ts"
 import { type CompatContext, createRoot, destroyRoot } from "./harness.ts"
 
@@ -179,10 +180,48 @@ describe("Traceable caller", () => {
     }
   })
 
-  test.skip(
-    "resolves same-name own provisions at their definition sites — needs Context.isolate symbol map",
-    () => undefined
-  )
+  test("resolves same-name own provisions at their definition sites", async () => {
+    const first = Symbol("first")
+    const second = Symbol("second")
+
+    class Probe extends Service {
+      constructor(ctx: CompatContext, public tag: string) {
+        super(ctx, "foo")
+      }
+
+      inspect() {
+        return [(this.ctx as any).foo.tag, (this.ctx as any)[contextIsolate].foo]
+      }
+    }
+
+    class Relay extends Service {
+      static inject = ["foo"]
+
+      constructor(ctx: CompatContext) {
+        super(ctx, "relay")
+      }
+
+      inspect() {
+        return (this.ctx as any).foo.inspect()
+      }
+    }
+
+    const root = await createRoot()
+    try {
+      await root.use((ctx: CompatContext) => {
+        const probes = [
+          new Probe(ctx.isolate("foo", first), "first"),
+          new Probe(ctx.isolate("foo", second), "second")
+        ]
+        expect(probes.map((probe) => probe.tag)).toEqual(["first", "second"])
+      })
+      await root.isolate("foo", first).use(Relay)
+      expect(((root.isolate("foo", second) as any)["relay"] as Relay).inspect()).toEqual(["first", second])
+      expect((root.isolate("foo", second) as any).foo.inspect()).toEqual(["second", second])
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test("keeps unchecked access for services provided on the root ctx", async () => {
     class Inner extends Service {

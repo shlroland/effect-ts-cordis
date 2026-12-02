@@ -18,6 +18,8 @@ export const symbols = {
   receiver: Symbol.for("cordis.receiver"),
   caller: Symbol.for("cordis.caller"),
   original: Symbol.for("cordis.original"),
+  decorator: Symbol.for("cordis.decorator"),
+  initHooks: Symbol.for("cordis.initHooks"),
   resolveConfig: Symbol.for("cordis.resolveConfig"),
   mergeIntercept: Symbol.for("cordis.mergeIntercept"),
   resolveIntercept: Symbol.for("cordis.resolveIntercept")

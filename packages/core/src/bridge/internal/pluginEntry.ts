@@ -106,6 +106,10 @@ const componentBody = (component: CordisComponent) => {
   if (isCordisPluginClass(component)) {
     return (ctx: Context, config: unknown): unknown => {
       const plugin = new component(ctx, config)
+      const hooks = plugin?.[symbols.initHooks] as Array<() => void> | undefined
+      if (Array.isArray(hooks)) {
+        for (const hook of hooks) hook()
+      }
       const init = plugin?.[symbols.init]
       return Predicate.isFunction(init) ? init.call(plugin) : undefined
     }

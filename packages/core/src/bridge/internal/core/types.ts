@@ -46,6 +46,12 @@ export type MixinEntry = {
   readonly injectGate: string
 }
 
+/** Cordis `reflect.props` accessor — get/set hooks, removed with the registering effect. */
+export type AccessorEntry = {
+  readonly get: (this: Context, receiver: unknown, error: Error) => unknown
+  readonly set?: (this: Context, value: unknown, receiver: unknown, error: Error) => boolean
+}
+
 type EventName = string | symbol
 export type EventArguments<T extends ReadonlyArray<unknown> = Array<unknown>> =
   | [name: EventName, ...args: T]
@@ -117,6 +123,11 @@ export interface Context {
     source: string | object,
     mixins: ReadonlyArray<string> | Readonly<Record<string, string>>
   ) => () => void | PromiseLike<void>
+  /**
+   * Cordis `ctx.accessor` — computed property. `get`/`set` receive the trace
+   * receiver and the access error. Unload removes it.
+   */
+  readonly accessor: (name: string, options: AccessorEntry) => () => void | PromiseLike<void>
   /**
    * Cordis `fiber.effect`: run `execute` now; register disposer(s) on
    * `provideScope` (plugin activeScope) or `fiber.scope`.
@@ -198,4 +209,10 @@ export interface AssembleOptions {
    * (Cordis reflect.props lives on the root).
    */
   readonly mixinProps?: Map<string, MixinEntry>
+  /** Shared with derivatives. Cordis `reflect.props` accessors live on the root. */
+  readonly accessorProps?: Map<string, AccessorEntry>
+  /** Service names declared by `provide`, including ones later withdrawn. */
+  readonly declaredServices?: Set<string>
+  /** Cordis `[symbols.isolate]` prototype child for this context. */
+  readonly isolateRecord?: Record<string, symbol>
 }

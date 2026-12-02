@@ -2,10 +2,11 @@ import { Effect, Exit, Option, type Scope } from "effect"
 import * as EngineContext from "../../../engine/EngineContext.ts"
 import type * as Instance from "../../../engine/Instance.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
-import { createShadowContext, shadowOf, unwrapShadow } from "../contextShadow.ts"
+import { createShadowContext, locateFiberCtx, shadowOf, unwrapShadow } from "../contextShadow.ts"
 import { asCordisFiber, type CordisFiber, resolveCordisConfig } from "../fiberControl.ts"
 import { symbols } from "../service.ts"
 import { getTraceable } from "../traceable.ts"
+import { createAccessorApi } from "./accessor.ts"
 import { createEffectApi } from "./effect.ts"
 import { createEventsBridge } from "./eventsBridge.ts"
 import { bindLogger, type Logger } from "./logger.ts"
@@ -15,6 +16,7 @@ import { createProvideApi } from "./provide.ts"
 import { createContextProxy } from "./proxy.ts"
 import { createRealmStore, loaderContext, realmForContext } from "./realm.ts"
 import {
+  type AccessorEntry,
   type AssembleOptions,
   type Context,
   contextIntercept,
@@ -32,6 +34,8 @@ export const assemble = (options: AssembleOptions): Context => {
   const { fiber, registry, events, engineContext, runtimeScope, activeScope, parentContext } = options
   const runtimes = options.runtimes ?? new Map()
   const mixinProps = options.mixinProps ?? new Map<string, MixinEntry>()
+  const accessorProps = options.accessorProps ?? new Map<string, AccessorEntry>()
+  const declaredServices = options.declaredServices ?? new Set<string>()
   // Assigned after Proxy creation; class plugins receive the Proxy as `ctx`.
   let ctx: Context
 
@@ -41,6 +45,7 @@ export const assemble = (options: AssembleOptions): Context => {
       readonly activeScope?: Scope.Scope | undefined
       readonly engineContext?: typeof engineContext
       readonly parentContext: Context
+      readonly isolateRecord?: Record<string, symbol>
     }
   ): Context => {
     const nextFiber = next.fiber ?? fiber
@@ -53,6 +58,9 @@ export const assemble = (options: AssembleOptions): Context => {
       activeScope: next.activeScope ?? (next.fiber === undefined ? activeScope : undefined),
       parentContext: next.parentContext,
       mixinProps,
+      accessorProps,
+      declaredServices,
+      ...(next.isolateRecord !== undefined ? { isolateRecord: next.isolateRecord } : {}),
       runtimes
     })
   }
@@ -72,7 +80,15 @@ export const assemble = (options: AssembleOptions): Context => {
   })
 
   const effect: Context["effect"] = (execute) => scopedEffect(() => execute())
-  const mixin = createMixinApi({ mixinProps, effect })
+  const mixin = createMixinApi({ mixinProps, accessorProps, effect })
+  const accessor = createAccessorApi({ accessorProps, mixinProps, declaredServices, effect })
+  const provide = (name: string, value?: unknown, check?: () => boolean) => {
+    if (accessorProps.has(name)) {
+      throw new Error(`property "${name}" is already declared as accessor`)
+    }
+    declaredServices.add(name)
+    return provideApi.provide(name, value, check)
+  }
 
   const eventsApi = createEventsBridge(events, scopedEffect)
 
@@ -85,8 +101,9 @@ export const assemble = (options: AssembleOptions): Context => {
   })
 
   function get(this: Context, name: string): unknown {
+    const site = locateFiberCtx(this)
     const tag = Plugin.service(name)
-    const realm = realmForContext(this, name)
+    const realm = realmForContext(site, name)
     const owner = Effect.runSync(registry.ownerOf(tag, realm))
     const strict = Option.isNone(owner) || owner.value.id !== fiber.id
     const exit = Effect.runSync(Effect.exit(registry.get(tag, realm, { strict })))
@@ -94,11 +111,12 @@ export const assemble = (options: AssembleOptions): Context => {
   }
 
   function hasProvided(this: Context, name: string): boolean {
-    if (mixinProps.has(name)) {
+    if (mixinProps.has(name) || accessorProps.has(name)) {
       return true
     }
+    const site = locateFiberCtx(this)
     const tag = Plugin.service(name)
-    const realm = realmForContext(this, name)
+    const realm = realmForContext(site, name)
     return Exit.isSuccess(Effect.runSync(Effect.exit(registry.get(tag, realm))))
   }
 
@@ -107,7 +125,7 @@ export const assemble = (options: AssembleOptions): Context => {
     get [contextRoot]() {
       return parentContext?.[contextRoot] ?? ctx
     },
-    [contextIsolate]: parentContext?.[contextIsolate] ?? Object.create(null),
+    [contextIsolate]: options.isolateRecord ?? parentContext?.[contextIsolate] ?? Object.create(null),
     [contextIntercept]: parentContext?.[contextIntercept] ?? Object.create(null),
     baseUrl: parentContext?.baseUrl,
     get logger() {
@@ -125,7 +143,7 @@ export const assemble = (options: AssembleOptions): Context => {
       }
     },
     reflect: {
-      provide: provideApi.provide,
+      provide,
       store: createRealmStore(registry, () => ctx[contextRoot], components),
       notify: (names: ReadonlyArray<string>) => {
         if (names.length > 0) Effect.runSync(registry.notify())
@@ -133,7 +151,7 @@ export const assemble = (options: AssembleOptions): Context => {
     },
     serviceRegistry: registry,
     engineContext,
-    provide: provideApi.provide,
+    provide,
     set: provideApi.set,
     activeScope,
     hasProvided,
@@ -175,9 +193,13 @@ export const assemble = (options: AssembleOptions): Context => {
       return useBase
     },
     isolate(this: Context, name: string, label?: string | symbol): Context {
+      const realm = label ?? Symbol(name)
+      const realms = Object.create(this[contextIsolate]) as Record<string, symbol>
+      if (typeof realm === "symbol") realms[name] = realm
       return reassemble({
         parentContext: unwrapShadow(this),
-        engineContext: EngineContext.isolate(engineContext, name, label)
+        engineContext: EngineContext.isolate(this.engineContext, name, realm),
+        isolateRecord: realms
       })
     },
     intercept(this: Context, name: string, config: EngineContext.InterceptFragment): Context {
@@ -187,6 +209,7 @@ export const assemble = (options: AssembleOptions): Context => {
       })
     },
     mixin,
+    accessor,
     effect,
     plugin: components.plugin,
     use: components.plugin,
@@ -199,6 +222,7 @@ export const assemble = (options: AssembleOptions): Context => {
     self,
     registry,
     mixinProps,
+    accessorProps,
     parentContext,
     getCtx: () => ctx
   })

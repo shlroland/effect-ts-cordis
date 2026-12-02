@@ -1,20 +1,21 @@
-import { Effect, Exit, HashMap, Option } from "effect"
+import { Effect, Exit, Option } from "effect"
 import * as Instance from "../../../engine/Instance.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
 import { locateFiberCtx } from "../contextShadow.ts"
-import { admitsInject, getFiberInjectMeta, isFiberAncestor } from "../fiberInject.ts"
+import { getFiberInjectMeta, isFiberAncestor } from "../fiberInject.ts"
 import { symbols } from "../service.ts"
 import { getTraceable } from "../traceable.ts"
 import { withProps } from "../utils.ts"
-import { entryRealm, realmForContext } from "./realm.ts"
-import type { Context, MixinEntry } from "./types.ts"
-import { RESERVED } from "./types.ts"
+import { realmForContext } from "./realm.ts"
+import type { AccessorEntry, Context, MixinEntry } from "./types.ts"
+import { contextIsolate, RESERVED } from "./types.ts"
 
 export type ContextProxyOptions = {
   readonly self: Context
   readonly registry: Registry.Registry
   readonly mixinProps: Map<string, MixinEntry>
+  readonly accessorProps: Map<string, AccessorEntry>
   readonly getCtx: () => Context
   readonly parentContext: Context | undefined
 }
@@ -51,42 +52,68 @@ const isAccessError = (e: unknown): e is Error =>
 
 /** Cordis Proxy bag — reserved methods, mixin projection, internal/get|set waterfall. */
 export const createContextProxy = (options: ContextProxyOptions): Context => {
-  const { self, registry, mixinProps, getCtx, parentContext } = options
+  const { self, registry, mixinProps, accessorProps, getCtx, parentContext } = options
 
   const hasProvided = (prop: string, accessCtx: Context): boolean => {
-    if (mixinProps.has(prop)) {
+    if (mixinProps.has(prop) || accessorProps.has(prop)) {
       return true
     }
+    const site = locateFiberCtx(accessCtx)
     const tag = Plugin.service(prop)
-    const realm = realmForContext(accessCtx, prop)
+    const realm = realmForContext(site, prop)
     const exit = Effect.runSync(Effect.exit(registry.get(tag, realm)))
     return Exit.isSuccess(exit)
   }
 
-  const mayAccess = (prop: string, accessCtx: Context): boolean => {
-    const fiber = locateFiberCtx(accessCtx).fiber
-    const meta = getFiberInjectMeta(fiber)
-    if (meta === undefined || meta.isRoot) return true
+  const contextOf = (fiber: Instance.Instance): Context | undefined =>
+    (fiber as Instance.Instance & { readonly ctx?: Context }).ctx
 
-    const realm = realmForContext(accessCtx, prop)
-    const owner = Option.getOrUndefined(Effect.runSync(registry.ownerOf(Plugin.service(prop), realm)))
-    const ownLineage = owner !== undefined && isFiberAncestor(fiber, owner.id)
-    if (entryRealm(accessCtx, prop) === undefined && HashMap.has(accessCtx.engineContext.isolateMap, prop)) {
-      return ownLineage && owner.isolated === true
+  /**
+   * Cordis `locate`: walk fibers from the def site. An isolate table that owns
+   * `name` between the access site and a fiber blocks inherited inject.
+   * The root fiber admits only when the access starts there.
+   */
+  const admittingFiber = (start: Context, name: string): Instance.Instance | undefined => {
+    const origin = getFiberInjectMeta(start.fiber)
+    if (origin === undefined || origin.isRoot) return start.fiber
+
+    const realm = realmForContext(start, name)
+    const owner = Option.getOrUndefined(Effect.runSync(registry.ownerOf(Plugin.service(name), realm)))
+    let table: object | null = start[contextIsolate]
+    let current: Instance.Instance | undefined = start.fiber
+    while (current !== undefined) {
+      // A fiber that provides `name` in this realm sees it before any isolate boundary.
+      if (owner?.id === current.id) return current
+      const fiberTable = contextOf(current)?.[contextIsolate]
+      while (table !== null && table !== fiberTable) {
+        if (Object.hasOwn(table, name)) return undefined
+        table = Object.getPrototypeOf(table)
+      }
+      const meta = getFiberInjectMeta(current)
+      if (meta === undefined || meta.isRoot) {
+        return owner !== undefined && isFiberAncestor(start.fiber, owner.id) ? start.fiber : undefined
+      }
+      if (Object.hasOwn(meta.inject, name)) return current
+      current = meta.parent
     }
-    return ownLineage || admitsInject(fiber, prop)
+    return undefined
   }
 
+  const mayAccess = (prop: string, accessCtx: Context): boolean =>
+    admittingFiber(locateFiberCtx(accessCtx), prop) !== undefined
+
   const resolveService = (prop: string, accessCtx: Context): unknown => {
-    if (!mayAccess(prop, accessCtx)) {
+    const site = locateFiberCtx(accessCtx)
+    const fiber = admittingFiber(site, prop)
+    if (fiber === undefined) {
       throw new Error(`cannot get property "${prop}" without inject`)
     }
-    const fiber = locateFiberCtx(accessCtx).fiber
     const tag = Plugin.service(prop)
-    const realm = realmForContext(accessCtx, prop)
-    const injected = admitsInject(fiber, prop)
+    const realm = realmForContext(site, prop)
+    const meta = getFiberInjectMeta(fiber)
+    const injected = meta !== undefined && !meta.isRoot && Object.hasOwn(meta.inject, prop)
     const owner = Option.getOrUndefined(Effect.runSync(registry.ownerOf(tag, realm)))
-    const ownLineage = owner !== undefined && isFiberAncestor(fiber, owner.id)
+    const ownLineage = owner !== undefined && owner.id === fiber.id
     if (injected && owner?.id !== fiber.id) {
       const status = Effect.runSync(fiber.status)
       if (status === "Failed" || (status === "Disposed" && !Instance.isDisposing(fiber))) {
@@ -169,6 +196,13 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
 
       const accessCtx = (receiver ?? getCtx()) as Context
       const error = new Error(`cannot get property "${prop}" without inject`)
+      const accessor = accessorProps.get(prop)
+      if (accessor !== undefined) {
+        const traced = receiver != null && (typeof receiver === "object" || typeof receiver === "function")
+          ? Reflect.get(receiver, symbols.receiver, receiver)
+          : undefined
+        return accessor.get.call(accessCtx, traced, error)
+      }
       try {
         return self.waterfall(
           "internal/get",
@@ -184,6 +218,10 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
         throw isAccessError(e) ? enhanceAccessError(e) : e
       }
     },
+    has(target, prop) {
+      if (Reflect.has(target, prop)) return true
+      return typeof prop === "string" && (accessorProps.has(prop) || mixinProps.has(prop))
+    },
     set(target, prop, value, receiver) {
       if (isSpecialProperty(prop) || prop === "baseUrl" || prop === "logger") {
         return Reflect.set(target, prop, value, receiver)
@@ -194,6 +232,14 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
 
       const accessCtx = (receiver ?? getCtx()) as Context
       const error = new Error(`cannot set property "${prop}" without provide`)
+      const accessor = accessorProps.get(prop)
+      if (accessor !== undefined) {
+        if (accessor.set === undefined) return false
+        const traced = receiver != null && (typeof receiver === "object" || typeof receiver === "function")
+          ? Reflect.get(receiver, symbols.receiver, receiver)
+          : undefined
+        return accessor.set.call(accessCtx, value, traced, error)
+      }
       try {
         const entry = mixinProps.get(prop)
         if (entry !== undefined) {

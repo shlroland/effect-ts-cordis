@@ -6,13 +6,12 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 
 | File              | Pass | Skip | Notes                                                                           |
 | ----------------- | ---- | ---- | ------------------------------------------------------------------------------- |
-| `dispose.spec.ts` | 9    | 6    | Harness `createRoot` / `use` / `fiber.dispose`; `on` registers via `ctx.effect` |
+| `dispose.spec.ts` | 12   | 3    | Harness `createRoot` / `use` / `fiber.dispose`; `on` registers via `ctx.effect` |
 
 ### Skips (dispose)
 
 | Case                                                          | Reason                                                               |
 | ------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `async yield 2/3 (aborted)`, `async yield (aborted, finally)` | Mid-setup abort: we await full setup before LIFO dispose             |
 | `async return/yield with error`, `async yield invalid effect` | Cordis disposer is thenable for setup failure; ours is disposer-only |
 
 ## C1 — events / component / invoke / service
@@ -22,7 +21,7 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 | `events.spec.ts`    | 9    | 3    | Includes receiver filtering and async waterfall          |
 | `component.spec.ts` | 8    | 4    | Includes plain-class `Service.init` and component lookup |
 | `invoke.spec.ts`    | 2    | 0    | Callable + use-site intercept + callable shadow          |
-| `service.spec.ts`   | 3    | 1    | provide + traceable Counter; accessor variants skipped   |
+| `service.spec.ts`   | 4    | 0    | provide + traceable Counter + `ctx.accessor`             |
 
 ## C2a — inject facade (+ C2a.1 init gate / inject-config)
 
@@ -37,16 +36,16 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 | File                      | Pass | Skip | Blocker                                                                                                     |
 | ------------------------- | ---- | ---- | ----------------------------------------------------------------------------------------------------------- |
 | `associate.spec.ts`       | 5    | 1    | session associate + mixin + accessor green; inspect skipped                                                 |
-| `decorator.spec.ts`       | 0    | 1    | `@Inject` method decorator                                                                                  |
+| `decorator.spec.ts`       | 1    | 0    | `@Inject` on a class method waits for the service, then disposes with it                                    |
 | `fiber.spec.ts`           | 23   | 4    | Config validation is on; logger failures and one inject-reload update remain                                |
 | `logger.spec.ts`          | 0    | 11   | Cordis `logger` / exporter                                                                                  |
 | `reflect.spec.ts`         | 4    | 2    | `Context.is` + access gates; logger mixin / mid-notify dispose skipped                                      |
 | `replace.spec.ts`         | 16   | 0    | `registry.replace` moves fibers onto a new component and forwards later mounts                              |
 | `service-dispose.spec.ts` | 11   | 4    | + in-place same-owner provide-replace (partial); logger / concurrent bar / inject reload after replace skip |
-| `shadow.spec.ts`          | 8    | 1    | use/def shadow pairing green; same-name isolate symbol map skipped                                          |
+| `shadow.spec.ts`          | 9    | 0    | use/def shadow pairing; same-name provisions resolve at the definition site                                 |
 | `update.spec.ts`          | 13   | 0    | Coalesces to the latest config, including superseded failure and async generators                           |
 
-**Totals (C0–C2b)** · **128 pass · 38 skip · 0 fail** (`bun test test/compat/cordis`).
+**Totals (C0–C2b)** · **134 pass · 32 skip · 0 fail** (`bun test test/compat/cordis`).
 
 ### Suggested unlock order
 
@@ -54,4 +53,4 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 2. **service-dispose** remainder (concurrent bar unload / cleanup logger / inject reload after in-place replace)
 3. ~~**associate** mixin dotted paths + accessor~~
 4. ~~**update** coalescing~~ → ~~**replace**~~ → ~~**fiber** inertia + config validation~~
-5. **logger** / **decorator** / dispose mid-abort semantics
+5. **logger**

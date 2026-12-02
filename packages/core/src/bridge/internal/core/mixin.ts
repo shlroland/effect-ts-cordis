@@ -1,15 +1,16 @@
 import type { CordisDisposable } from "../utils.ts"
-import type { Context, MixinEntry } from "./types.ts"
+import type { AccessorEntry, Context, MixinEntry } from "./types.ts"
 import { RESERVED } from "./types.ts"
 
 export type MixinApiOptions = {
   readonly mixinProps: Map<string, MixinEntry>
+  readonly accessorProps: Map<string, AccessorEntry>
   readonly effect: Context["effect"]
 }
 
 /** Cordis `ctx.mixin` — project service fields onto ctx via an effect-backed table. */
 export const createMixinApi = (options: MixinApiOptions): Context["mixin"] => {
-  const { mixinProps, effect } = options
+  const { mixinProps, accessorProps, effect } = options
 
   return (
     source: string | object,
@@ -20,6 +21,9 @@ export const createMixinApi = (options: MixinApiOptions): Context["mixin"] => {
       : Object.entries(mixins)
     return effect(function*() {
       for (const [serviceKey, ctxKey] of entries) {
+        if (accessorProps.has(ctxKey)) {
+          throw new Error(`property "${ctxKey}" is already declared as accessor`)
+        }
         if (mixinProps.has(ctxKey) || RESERVED.has(ctxKey)) {
           throw new Error(`property "${ctxKey}" is already declared`)
         }
