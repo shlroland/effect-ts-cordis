@@ -127,14 +127,9 @@ describe("watchProfile on plugin sources", () => {
           const spec = relative(pkg.dir, shared).split(sep).join("/")
           pkg.write(readsOutside(spec))
           const first = yield* eventually(versionIfMounted(current), (value) => value === "out-1")
-          // Rewrite until the new value shows. A write can land before the watcher is live on macOS, and a rewrite of the
-          // same contents is harmless.
-          const second = yield* eventually(
-            Effect.sync(() => writeFileSync(shared, dependencySource("out-2"))).pipe(
-              Effect.andThen(versionIfMounted(current))
-            ),
-            (value) => value === "out-2"
-          )
+          // One write, as soon as the new file's watcher is ready. A dropped FSEvents write still reloads.
+          writeFileSync(shared, dependencySource("out-2"))
+          const second = yield* eventually(versionIfMounted(current), (value) => value === "out-2")
           return [first, second]
         }))
       expect(versions).toEqual(["out-1", "out-2"])

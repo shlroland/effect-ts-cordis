@@ -1,5 +1,19 @@
 import { App, Cordis, EngineContext, Events, Instance, Plugin, Registry } from "@etsc/core"
-import { Cause, Deferred, Effect, FileSystem, Option, Predicate, Queue, Ref, Stream, SubscriptionRef } from "effect"
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Fiber,
+  FileSystem,
+  Option,
+  Predicate,
+  Queue,
+  Ref,
+  Scope,
+  Stream,
+  SubscriptionRef
+} from "effect"
+import { createHash } from "node:crypto"
 import { join, sep } from "node:path"
 import {
   evaluate,
@@ -490,6 +504,13 @@ const samePaths = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
 const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|json)$/
 const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git"])
 
+/**
+ * How long, after the watchers are ready, to compare loaded files with disk.
+ * macOS FSEvents can drop a write that lands just after `onReady`. The comparison reloads a dropped write from its new
+ * contents, then stops. It does not delay `watchProfile`.
+ */
+const BLIND_WINDOW_MS = 1000
+
 /** `relative` is a module or manifest file below a plugin package, and not inside `node_modules` or `.git`. */
 const isPluginSource = (relative: string) =>
   SOURCE_FILE.test(relative) && !relative.split(/[\\/]/).some((segment) => SKIPPED_DIRECTORIES.has(segment))
@@ -578,6 +599,54 @@ const watchBody = Effect.fnUntraced(function*(
   // Files that changed since the last reload. Events inside one debounce window are batched, so none is lost.
   const pending = yield* Ref.make<ReadonlyArray<string>>([])
   const ticks = yield* Queue.unbounded<void>()
+  // Contents last loaded for each watched file. A later comparison reloads a file whose contents moved without an event.
+  const seen = yield* Ref.make(new Map<string, string>())
+  const scope = yield* Scope.Scope
+  const trackedFiles = Effect.gen(function*() {
+    const set = yield* SubscriptionRef.get(watchSet)
+    const loaded = yield* Ref.get(current)
+    return [...new Set([...set.profile, ...(yield* loaded.moduleCache.importedFiles)])]
+  })
+  const digest = (file: string) =>
+    fs.readFile(file).pipe(
+      Effect.map((bytes) => createHash("sha1").update(bytes).digest("hex")),
+      Effect.orElseSucceed(() => "")
+    )
+  const stamp = (files: ReadonlyArray<string>) =>
+    Effect.gen(function*() {
+      for (const file of files) {
+        const hash = yield* digest(file)
+        yield* Ref.update(seen, (map) => {
+          if (map.get(file) === hash) return map
+          const next = new Map(map)
+          next.set(file, hash)
+          return next
+        })
+      }
+    })
+  const isNewer = (file: string) =>
+    digest(file).pipe(Effect.flatMap((hash) => Ref.get(seen).pipe(Effect.map((map) => map.get(file) !== hash))))
+  const scanFiber = yield* Ref.make<Fiber.Fiber<void, never> | undefined>(undefined)
+  const blindScan = Effect.gen(function*() {
+    const until = Date.now() + BLIND_WINDOW_MS
+    while (Date.now() < until) {
+      let found = false
+      for (const file of yield* trackedFiles) {
+        if (!(yield* isNewer(file))) continue
+        yield* Ref.update(pending, (files) => files.includes(file) ? files : [...files, file])
+        found = true
+      }
+      if (found) yield* Queue.offer(ticks, undefined)
+      yield* Effect.sleep("40 millis")
+    }
+  })
+  const rescan = () =>
+    Effect.gen(function*() {
+      const previous = yield* Ref.get(scanFiber)
+      if (previous !== undefined) yield* Fiber.interrupt(previous)
+      yield* Ref.set(scanFiber, yield* Effect.forkIn(blindScan, scope))
+    })
+  yield* stamp(yield* trackedFiles)
   // The reload runs on its own fiber, so switching `watched` (which interrupts the file watchers) cannot cancel it.
   let latch: WatchLatch | undefined
   const signal = (generation: WatchLatch) => {
@@ -616,7 +685,17 @@ const watchBody = Effect.fnUntraced(function*(
     Stream.fromQueue(ticks).pipe(
       Stream.runForEach(() =>
         Effect.gen(function*() {
-          const changed = yield* Ref.getAndSet(pending, [])
+          const queued = yield* Ref.getAndSet(pending, [])
+          // A watcher event for contents already loaded, or a second notice of the same write, is not a reload.
+          const known = yield* Ref.get(seen)
+          const changed: Array<string> = []
+          for (const file of queued) {
+            if (known.get(file) !== (yield* digest(file))) changed.push(file)
+          }
+          if (changed.length === 0) {
+            if ((yield* Ref.get(pending)).length > 0) yield* Queue.offer(ticks, undefined)
+            return
+          }
           let next = yield* read
           const previousSet = yield* SubscriptionRef.get(watchSet)
           // Attach the new paths before the reloaded profile is visible, then read again so a write that landed
@@ -650,6 +729,10 @@ const watchBody = Effect.fnUntraced(function*(
               }: ${failure.message}`
             )
           }
+          yield* stamp(changed)
+          const recorded = yield* Ref.get(seen)
+          yield* stamp((yield* trackedFiles).filter((file) => !recorded.has(file)))
+          yield* rescan()
           if ((yield* Ref.get(pending)).length > 0) yield* Queue.offer(ticks, undefined)
         }).pipe(Effect.catch((cause) => Effect.logError(cause)))
       )
@@ -657,6 +740,7 @@ const watchBody = Effect.fnUntraced(function*(
   )
   // Return only once the first watchers are installed, so a write cannot land before anything is listening.
   yield* Deferred.await(ready)
+  yield* rescan()
   return current
 })
 
