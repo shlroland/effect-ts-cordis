@@ -1,11 +1,23 @@
 /**
  * Upstream: cordiverse/cordis@bea04de packages/core/tests/fiber.spec.ts
- * Compat — dispose sequence and inertia locks. Config validation stays skipped.
+ * Compat — dispose sequence, inertia locks, and config validation.
  */
 import { describe, expect, mock, test } from "bun:test"
 import { FiberState } from "../../../packages/core/src/bridge/FiberState.ts"
+import { ValidationError } from "../../../packages/core/src/bridge/internal/fiberControl.ts"
 import { Service } from "../../../packages/core/src/bridge/Service.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
+
+const Config = {
+  "~standard": {
+    version: 1,
+    vendor: "test",
+    validate: (value: { readonly ok?: boolean } | undefined) =>
+      value?.ok === true
+        ? { value: { ...value, resolved: true } }
+        : { issues: [{ message: "not ok" }] }
+  }
+}
 
 const untilState = async (fiber: { readonly state: FiberState }, state: FiberState) => {
   const deadline = Date.now() + 1000
@@ -493,20 +505,106 @@ describe("Fiber", () => {
   test.skip("update config while injected service reloads — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
     undefined)
 
-  test.skip("fail on first load — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+  test("fail on first load", async () => {
+    const root = await createRoot()
+    const apply = mock(() => undefined)
+    try {
+      const fiber = root.use({ apply, Config }, { ok: false }) as CompatFiber
+      await expect(fiber.await()).rejects.toThrow("invalid config")
+      expect(apply.mock.calls).toHaveLength(0)
+      expect(fiber.state).toBe(FiberState.FAILED)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
-  test.skip("keep a running component on update — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+  test("keep a running component on update", async () => {
+    const root = await createRoot()
+    const apply = mock(() => undefined)
+    try {
+      const fiber = root.use({ apply, Config }, { ok: true }) as CompatFiber
+      await fiber.await()
+      expect(apply.mock.calls).toHaveLength(1)
 
-  test.skip("keep the issues and their paths — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+      expect(() => fiber.update({ ok: false })).toThrow("invalid config")
 
-  test.skip("pass the resolved config to listeners — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+      expect(apply.mock.calls).toHaveLength(1)
+      expect(fiber.state).toBe(FiberState.ACTIVE)
+      expect(fiber.config).toEqual({ ok: true })
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
-  test.skip("keep the source config when a listener handles the update — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+  test("keep the issues and their paths", () => {
+    const issues = [
+      { message: "not a number", path: [{ key: "items" }, 0] },
+      { message: "required", path: [] }
+    ]
+    const error = new ValidationError(issues)
+    expect(error.issues).toBe(issues)
+    expect(ValidationError.is(error)).toBe(true)
+    expect(ValidationError.is(new TypeError())).toBe(false)
+    expect(error.message).toBe("invalid config:\n  - not a number (at items.0)\n  - required")
+  })
+
+  test("pass the resolved config to listeners", async () => {
+    const root = await createRoot()
+    const received: Array<unknown> = []
+    const applied: Array<unknown> = []
+    try {
+      const fiber = root.use({
+        Config,
+        apply(_ctx: CompatContext, config: unknown) {
+          applied.push(config)
+          _ctx.on("internal/update", (config: unknown, next: () => unknown) => {
+            received.push(config)
+            return next()
+          })
+        }
+      }, { ok: true }) as CompatFiber
+      await fiber.await()
+      expect(applied).toEqual([{ ok: true, resolved: true }])
+
+      await fiber.update({ ok: true, extra: 1 })
+
+      expect(received).toEqual([{ ok: true, extra: 1, resolved: true }])
+      expect(fiber.config).toEqual({ ok: true, extra: 1 })
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("keep the source config when a listener handles the update", async () => {
+    const root = await createRoot()
+    const received: Array<unknown> = []
+    const applied: Array<unknown> = []
+    try {
+      const fiber = await root.use({
+        Config,
+        apply(ctx: CompatContext, config: unknown) {
+          applied.push(config)
+          ctx.on("internal/update", (config: unknown) => {
+            received.push(config)
+          })
+        }
+      }, { ok: true }) as CompatFiber
+
+      const source = { ok: true, extra: 1 }
+      await fiber.update(source)
+      expect(received).toEqual([{ ok: true, extra: 1, resolved: true }])
+      expect(applied).toHaveLength(1)
+      expect(fiber.config).toBe(source)
+
+      await fiber.restart()
+      expect(applied).toEqual([
+        { ok: true, resolved: true },
+        { ok: true, extra: 1, resolved: true }
+      ])
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test("leaves a disposer to the fiber that takes it over", async () => {
     const root = await createRoot()

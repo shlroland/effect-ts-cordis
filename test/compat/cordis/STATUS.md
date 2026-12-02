@@ -38,7 +38,7 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 | ------------------------- | ---- | ---- | ----------------------------------------------------------------------------------------------------------- |
 | `associate.spec.ts`       | 5    | 1    | session associate + mixin + accessor green; inspect skipped                                                 |
 | `decorator.spec.ts`       | 0    | 1    | `@Inject` method decorator                                                                                  |
-| `fiber.spec.ts`           | 18   | 9    | Inertia locks unload a stale load without Active; config validation remains                                 |
+| `fiber.spec.ts`           | 23   | 4    | Config validation is on; logger failures and one inject-reload update remain                                |
 | `logger.spec.ts`          | 0    | 11   | Cordis `logger` / exporter                                                                                  |
 | `reflect.spec.ts`         | 4    | 2    | `Context.is` + access gates; logger mixin / mid-notify dispose skipped                                      |
 | `replace.spec.ts`         | 16   | 0    | `registry.replace` moves fibers onto a new component and forwards later mounts                              |
@@ -46,12 +46,12 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 | `shadow.spec.ts`          | 8    | 1    | use/def shadow pairing green; same-name isolate symbol map skipped                                          |
 | `update.spec.ts`          | 13   | 0    | Coalesces to the latest config, including superseded failure and async generators                           |
 
-**Totals (C0–C2b)** · **123 pass · 43 skip · 0 fail** (`bun test test/compat/cordis`).
+**Totals (C0–C2b)** · **128 pass · 38 skip · 0 fail** (`bun test test/compat/cordis`).
 
 ### Suggested unlock order
 
 1. ~~reflect / associate / shadow / service-dispose core / once / Context.is~~
 2. **service-dispose** remainder (concurrent bar unload / cleanup logger / inject reload after in-place replace)
 3. ~~**associate** mixin dotted paths + accessor~~
-4. ~~**update** coalescing~~ → ~~**replace**~~ → **fiber** H1 remainder (`restart`/inertia)
+4. ~~**update** coalescing~~ → ~~**replace**~~ → ~~**fiber** inertia + config validation~~
 5. **logger** / **decorator** / dispose mid-abort semantics
