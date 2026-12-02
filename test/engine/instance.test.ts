@@ -81,6 +81,16 @@ describe("Instance", () => {
     }))
   })
 
+  test("Loading → Unloading → Pending when a finished load is already stale", () => {
+    run(Effect.gen(function*() {
+      const instance = yield* Instance.make({ name: "bot" })
+      yield* instance.transition("Loading")
+      yield* instance.transition("Unloading")
+      yield* instance.transition("Pending")
+      expect(yield* instance.status).toBe("Pending")
+    }))
+  })
+
   test("Active → Unloading → Pending (deps lost path)", () => {
     run(Effect.gen(function*() {
       const instance = yield* Instance.make({ name: "bot" })

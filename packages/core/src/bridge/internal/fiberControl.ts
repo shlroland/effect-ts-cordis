@@ -6,6 +6,7 @@ import { Deferred, Effect, Option, Stream } from "effect"
 import * as Instance from "../../engine/Instance.ts"
 import * as Registry from "../../engine/Registry.ts"
 import { FiberState, fromInstanceStatus } from "../FiberState.ts"
+import { detachDisposer } from "./core/disposerOwnership.ts"
 import type { ComponentRuntime } from "./core/plugin.ts"
 import type { Context } from "./core/types.ts"
 import { getFiberInjectMeta } from "./fiberInject.ts"
@@ -76,6 +77,7 @@ export type CordisFiber = Instance.Instance & {
   readonly assertActive: () => void
   readonly await: () => Promise<CordisFiber>
   readonly dispose: () => Promise<void>
+  readonly leak: (dispose: () => void | PromiseLike<void>) => boolean
   readonly update: (config?: unknown, noSave?: boolean) => unknown
   readonly restart: () => Promise<Instance.Instance>
 }
@@ -148,6 +150,9 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
         value: () => {
           if (Effect.runSync(fiber.status) === "Disposed") throw new Error("INACTIVE_EFFECT")
         }
+      },
+      leak: {
+        value: (dispose: () => void | PromiseLike<void>) => detachDisposer(fiber, dispose)
       }
     })
   }

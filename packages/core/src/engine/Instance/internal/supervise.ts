@@ -104,6 +104,7 @@ const completeTicket = Effect.fnUntraced(
 /**
  * Per-node lifecycle loop:
  * Pending → (deps ready) → Loading → Active → (deps lost) → Unloading → Pending → …
+ * A load that finishes against a stale snapshot skips Active and unloads.
  *
  * Nodes with no requirements stay Active until the supervise fiber is interrupted.
  *
@@ -163,7 +164,18 @@ export const supervise = (
       const exit = yield* Effect.exit(
         load(registry, node, activeScope, committed, ctx, events, child)
       )
-      if (Exit.isFailure(exit)) {
+      if (Exit.isSuccess(exit)) {
+        // The load runs to the end. A dependency lost or replaced during it
+        // never becomes Active; disposers run, then the loop loads again if ready.
+        const superseded = yield* isStale(registry, committed, ctx)
+        if (!superseded) {
+          yield* child.transition("Active")
+          // Strict inject waiters re-check after owner leaves Loading (Service.init done).
+          yield* registry.notify()
+          yield* child.reload.complete(Exit.void)
+          yield* Effect.raceFirst(waitUntilStale(registry, committed, ctx), child.reload.wait)
+        }
+      } else {
         yield* Effect.exit(Scope.close(lifetime, exit))
         // A newer update is already queued. This load's error is logged and does not fail that update.
         if (child.reload.hasQueued) {
@@ -181,12 +193,6 @@ export const supervise = (
         yield* isHoldRetry(child) ? child.reload.wait : Effect.raceFirst(child.reload.wait, retry)
         return
       }
-      yield* child.transition("Active")
-      // Strict inject waiters re-check after owner leaves Loading (Service.init done).
-      yield* registry.notify()
-      yield* child.reload.complete(Exit.void)
-
-      yield* Effect.raceFirst(waitUntilStale(registry, committed, ctx), child.reload.wait)
 
       yield* child.transition("Unloading")
       // Cordis `_unload`: wait owned-slot dependents before own effect disposers.

@@ -16,6 +16,10 @@ _Avoid_: using Fiber to mean Instance
 An Effect resource boundary (`Effect.Scope`) held by an Instance; finalizers run when the Instance disposes or otherwise closes that Scope.
 _Avoid_: calling Scope the plugin state machine
 
+**Effect disposer**:
+One `ctx.effect` registration, split into three roles. `cleanup` is that registration's child Scope and holds the user function. `dispose` is the function returned to the caller; calling it closes `cleanup`. `release` is the finalizer on the owning fiber's Scope. Unload always runs `release`. `release` closes `cleanup` only while `dispose` is still in that fiber's ownership set. `fiber.leak` removes it from the set and does not call it. A later `ctx.effect` that returns the same function calls it directly, so the user function runs from that later close.
+_Avoid_: a removable finalizer list inside the kernel Scope; treating `dispose` as Instance dispose
+
 **Registry**:
 The authoritative table of service bindings for a runtime. Native and Cordis plugins in that runtime share it.
 _Avoid_: service map, context store, global container, Cordis component registry
@@ -40,8 +44,8 @@ The frozen dependency snapshot an Instance reads while Active (and while Unloadi
 _Avoid_: live Registry reads that change mid-Active
 
 **Inertia**:
-The rule that an in-flight Instance transition is not re-entered; a newer target epoch queues until the current transition finishes.
-_Avoid_: reentrant reload, stacked overlapping transitions
+The rule that an in-flight Instance transition is not re-entered; a newer target epoch queues until the current transition finishes. A load runs to completion. If its snapshot is stale at the end, the Instance unloads without becoming Active, then loads again when its dependencies are present.
+_Avoid_: reentrant reload, stacked overlapping transitions, cancelling an in-flight load when a dependency changes
 
 **Default realm**:
 The isolate space used when a service name has no shadow label (pre-isolate, or after isolate without a custom label). S1+S2 used only this realm; S3 adds per-context isolate maps so the same service name can resolve to different realms.

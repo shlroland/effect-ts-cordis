@@ -1,6 +1,7 @@
 import { Effect, Exit, Scope } from "effect"
 import type * as Instance from "../../../engine/Instance.ts"
 import { collectEffectResult, type CordisDisposable, runDisposable, runImmediate } from "../utils.ts"
+import { detachDisposer, ownDisposer } from "./disposerOwnership.ts"
 import type { Context } from "./types.ts"
 
 export type EffectApiOptions = {
@@ -31,7 +32,9 @@ export const createEffectApi =
       )
     ))
     const dispose = () => finished ? undefined : runImmediate(close)
-    Effect.runSync(Scope.addFinalizer(scope, close))
+    // A leaked disposer stays callable, but this fiber's unload skips it.
+    const release = Effect.suspend(() => (detachDisposer(fiber, dispose) ? close : Effect.void))
+    Effect.runSync(Scope.addFinalizer(scope, release))
 
     const settle = () => {
       settingUp = false
@@ -43,6 +46,7 @@ export const createEffectApi =
       }, () => fiber.reload.hasQueued)
       if (pending === undefined) {
         settle()
+        ownDisposer(fiber, dispose)
         return dispose
       }
       const ready = pending.then(settle, async (error: unknown) => {
@@ -51,6 +55,7 @@ export const createEffectApi =
         throw error
       })
       ready.catch(() => undefined)
+      ownDisposer(fiber, dispose)
       const disposeAfterSetup = () => dispose()
       return Object.assign(dispose, {
         // oxlint-disable-next-line unicorn/no-thenable -- Cordis exposes an awaitable disposer.

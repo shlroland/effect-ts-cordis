@@ -35,7 +35,9 @@ export class IllegalInstanceTransition
 
 const AllowTransitionRecord: Record<InstanceStatus, Array<InstanceStatus>> = {
   Pending: ["Loading"],
-  Loading: ["Active", "Failed", "Pending"],
+  // Unloading: a finished load whose snapshot is already stale closes its scope
+  // without publishing Active.
+  Loading: ["Active", "Failed", "Pending", "Unloading"],
   Active: ["Unloading"],
   Unloading: ["Pending", "Loading"],
   Failed: ["Loading", "Pending"],

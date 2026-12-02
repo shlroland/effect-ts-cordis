@@ -1,17 +1,119 @@
 /**
  * Upstream: cordiverse/cordis@bea04de packages/core/tests/fiber.spec.ts
- * Compat — H1 unlocks dispose status sequence; rest stays skipped.
+ * Compat — dispose sequence and inertia locks. Config validation stays skipped.
  */
 import { describe, expect, mock, test } from "bun:test"
 import { FiberState } from "../../../packages/core/src/bridge/FiberState.ts"
-import { type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
+import { Service } from "../../../packages/core/src/bridge/Service.ts"
+import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
+
+const untilState = async (fiber: { readonly state: FiberState }, state: FiberState) => {
+  const deadline = Date.now() + 1000
+  while (fiber.state !== state) {
+    if (Date.now() > deadline) throw new Error(`state ${fiber.state}, expected ${state}`)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
 
 describe("Fiber", () => {
-  test.skip("inertia lock 1 — needs FiberState surface + update/restart + fake-timer inertia harness", () => undefined)
+  test("inertia lock 1", async () => {
+    const root = await createRoot()
+    const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    const stopped = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    let phase = 0
+    try {
+      const remove = root.provide("foo", 1)
+      const fiber = root.inject(["foo"], async () => {
+        const current = phase
+        phase += 1
+        await started[current]!.promise
+        return () => stopped[current]!.promise
+      })
+      await untilState(fiber, FiberState.LOADING)
+      void remove()
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(fiber.state).toBe(FiberState.LOADING)
 
-  test.skip("inertia lock 2 — needs FiberState surface + update/restart + fake-timer inertia harness", () => undefined)
+      started[0]!.resolve()
+      await untilState(fiber, FiberState.UNLOADING)
+      root.provide("foo", 1)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(fiber.state).toBe(FiberState.UNLOADING)
 
-  test.skip("inertia lock 3 — needs FiberState surface + update/restart + fake-timer inertia harness", () => undefined)
+      stopped[0]!.resolve()
+      await untilState(fiber, FiberState.LOADING)
+      started[1]!.resolve()
+      await untilState(fiber, FiberState.ACTIVE)
+    } finally {
+      for (const gate of [...started, ...stopped]) gate.resolve()
+      await destroyRoot(root)
+    }
+  })
+
+  test("inertia lock 2", async () => {
+    const root = await createRoot()
+    const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    const stopped = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    let phase = 0
+    try {
+      const remove = root.provide("foo", 1)
+      const fiber = root.inject(["foo"], async () => {
+        const current = phase
+        phase += 1
+        await started[current]!.promise
+        return () => stopped[current]!.promise
+      })
+      await untilState(fiber, FiberState.LOADING)
+      void remove()
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(fiber.state).toBe(FiberState.LOADING)
+
+      root.provide("foo", 2)
+      started[0]!.resolve()
+      await untilState(fiber, FiberState.UNLOADING)
+      stopped[0]!.resolve()
+      await untilState(fiber, FiberState.LOADING)
+      started[1]!.resolve()
+      await untilState(fiber, FiberState.ACTIVE)
+      expect((fiber.ctx as { foo: number }).foo).toBe(2)
+    } finally {
+      for (const gate of [...started, ...stopped]) gate.resolve()
+      await destroyRoot(root)
+    }
+  })
+
+  test("inertia lock 3", async () => {
+    const root = await createRoot()
+    const started = Promise.withResolvers<void>()
+    const stopped = Promise.withResolvers<void>()
+    try {
+      class Foo extends Service {
+        constructor(ctx: CompatContext) {
+          super(ctx, "foo")
+        }
+      }
+      const provider = await root.use(Foo)
+      const fiber = root.inject(["foo"], async () => {
+        await started.promise
+        return () => stopped.promise
+      })
+      await untilState(fiber, FiberState.LOADING)
+      started.resolve()
+      await untilState(fiber, FiberState.ACTIVE)
+
+      let disposed = false
+      const disposing = provider.dispose().then(() => {
+        disposed = true
+      })
+      await untilState(fiber, FiberState.UNLOADING)
+      expect(disposed).toBe(false)
+      stopped.resolve()
+      await disposing
+      expect(fiber.state).toBe(FiberState.PENDING)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test.skip("component error — needs FiberState surface + update/restart + fake-timer inertia harness", () => undefined)
 
@@ -406,9 +508,40 @@ describe("Fiber", () => {
   test.skip("keep the source config when a listener handles the update — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
     undefined)
 
-  test.skip("leaves a disposer to the fiber that takes it over — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+  test("leaves a disposer to the fiber that takes it over", async () => {
+    const root = await createRoot()
+    const disposed: Array<string> = []
+    try {
+      const source = await root.use(() => undefined)
+      const target = await root.use(() => undefined)
+      const child = source.ctx.effect(() => () => {
+        disposed.push("child")
+      })
+      expect(source.leak(child)).toBe(true)
+      target.ctx.effect(() => child)
+      await source.dispose()
+      expect(disposed).toEqual([])
+      await target.dispose()
+      expect(disposed).toEqual(["child"])
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
-  test.skip("does not leak a disposer of another fiber — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+  test("does not leak a disposer of another fiber", async () => {
+    const root = await createRoot()
+    const disposed: Array<string> = []
+    try {
+      const source = await root.use(() => undefined)
+      const other = await root.use(() => undefined)
+      const child = source.ctx.effect(() => () => {
+        disposed.push("child")
+      })
+      expect(other.leak(child)).toBe(false)
+      await source.dispose()
+      expect(disposed).toEqual(["child"])
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 })
