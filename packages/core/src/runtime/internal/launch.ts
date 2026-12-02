@@ -2,6 +2,7 @@ import { Cause, type Duration, Effect, Schema, Stream } from "effect"
 import * as EngineContext from "../../engine/EngineContext.ts"
 import * as Events from "../../engine/Events.ts"
 import * as Instance from "../../engine/Instance.ts"
+import * as Logger from "../../engine/Logger.ts"
 import type * as Plugin from "../../engine/Plugin.ts"
 import * as Registry from "../../engine/Registry.ts"
 
@@ -9,6 +10,7 @@ export interface LaunchOptions {
   readonly name?: string | undefined
   readonly context?: EngineContext.EngineContext | undefined
   readonly events?: Events.Events | undefined
+  readonly logger?: Logger.Logger | undefined
   /** How long to wait for each child to become Active. Default: `"5 seconds"`. */
   readonly within?: Duration.Input | undefined
 }
@@ -61,6 +63,7 @@ export interface Launched {
   readonly root: Instance.Instance
   readonly registry: Registry.Registry
   readonly events: Events.Events
+  readonly logger: Logger.Logger
   readonly engineContext: EngineContext.EngineContext
 }
 
@@ -87,6 +90,7 @@ export const launch = (
     const registry = yield* Registry.Registry
     const engineContext = options?.context ?? EngineContext.make()
     const events = options?.events ?? (yield* Events.make())
+    const logger = options?.logger ?? (yield* Logger.make())
     const root = yield* Instance.use(graph, {
       name: options?.name ?? "app",
       context: engineContext,
@@ -96,5 +100,5 @@ export const launch = (
     yield* Effect.addFinalizer(() => Instance.dispose(root).pipe(Effect.provideService(Registry.Registry, registry)))
 
     yield* awaitChildrenActive(root, within)
-    return { root, registry, events, engineContext } satisfies Launched
+    return { root, registry, events, logger, engineContext } satisfies Launched
   }).pipe(Effect.provide(Registry.layer))

@@ -7,6 +7,7 @@ import { FiberState } from "../../../packages/core/src/bridge/FiberState.ts"
 import { ValidationError } from "../../../packages/core/src/bridge/internal/fiberControl.ts"
 import { Service } from "../../../packages/core/src/bridge/Service.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
+import { event } from "./utils.ts"
 
 const Config = {
   "~standard": {
@@ -127,7 +128,30 @@ describe("Fiber", () => {
     }
   })
 
-  test.skip("component error — needs FiberState surface + update/restart + fake-timer inertia harness", () => undefined)
+  test("component error", async () => {
+    const root = await createRoot()
+    const callback = mock(() => undefined)
+    const error = mock(() => undefined)
+    root.logger.error = error
+    const apply = mock((ctx: CompatContext, config: { foo?: boolean } | undefined) => {
+      ctx.on(event, callback)
+      if (!config?.foo) throw new Error("component error")
+    })
+    try {
+      const fiber1 = root.use(apply)
+      const fiber2 = root.use(apply, { foo: true })
+      await expect(fiber1.await()).rejects.toThrow("component error")
+      await fiber2.await()
+      expect(fiber1.state).toBe(FiberState.FAILED)
+      expect(fiber2.state).toBe(FiberState.ACTIVE)
+      expect(error.mock.calls).toHaveLength(1)
+
+      root.emit(event)
+      expect(callback.mock.calls).toHaveLength(1)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test("failed fiber does not re-enter on dependency refresh", async () => {
     const root = await createRoot()
@@ -172,8 +196,29 @@ describe("Fiber", () => {
     }
   })
 
-  test.skip("update waits for asynchronous recovery — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+  test("update waits for asynchronous recovery", async () => {
+    const root = await createRoot()
+    const { promise, resolve } = Promise.withResolvers<void>()
+    root.logger.error = mock(() => undefined)
+    const fiber = root.use(async (_ctx: CompatContext, config: { fixed: boolean }) => {
+      if (!config.fixed) throw new Error("boom")
+      await promise
+    }, { fixed: false }) as CompatFiber
+    try {
+      await expect(fiber.await()).rejects.toThrow("boom")
+
+      const settled = mock(() => undefined)
+      const task = Promise.resolve(fiber.update({ fixed: true })).then(settled)
+      await new Promise((done) => setTimeout(done, 30))
+      expect(settled.mock.calls).toHaveLength(0)
+      resolve()
+      await task
+      expect(fiber.state).toBe(FiberState.ACTIVE)
+    } finally {
+      resolve()
+      await destroyRoot(root)
+    }
+  })
 
   test("update surfaces a failed recovery to its caller", async () => {
     const root = await createRoot()
@@ -224,7 +269,25 @@ describe("Fiber", () => {
     }
   })
 
-  test.skip("dispose error — needs FiberState surface + update/restart + fake-timer inertia harness", () => undefined)
+  test("dispose error", async () => {
+    const root = await createRoot()
+    const error = mock(() => undefined)
+    root.logger.error = error
+    const dispose = mock(() => {
+      throw new Error("test")
+    })
+    try {
+      const fiber = await root.use((ctx: CompatContext) => {
+        ctx.effect(() => dispose)
+      }) as CompatFiber
+      expect(dispose.mock.calls).toHaveLength(0)
+      await expect(fiber.dispose()).resolves.toBeUndefined()
+      expect(dispose.mock.calls).toHaveLength(1)
+      expect(error.mock.calls).toHaveLength(1)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test("settles a pending fiber to DISPOSED on dispose", async () => {
     const root = await createRoot()
@@ -502,8 +565,51 @@ describe("Fiber", () => {
     }
   })
 
-  test.skip("update config while injected service reloads — needs FiberState surface + update/restart + fake-timer inertia harness", () =>
-    undefined)
+  test("update config while injected service reloads", async () => {
+    const applied: Array<[number, string]> = []
+
+    class Provider extends Service {
+      value: number
+
+      constructor(ctx: CompatContext, config: { value: number }) {
+        super(ctx, "provider")
+        this.value = config.value
+      }
+    }
+
+    const Consumer = {
+      inject: ["provider"],
+      apply(ctx: CompatContext, config: { mode: string }) {
+        applied.push([(ctx as CompatContext & { provider: { value: number } }).provider.value, config.mode])
+      }
+    }
+
+    const root = await createRoot()
+    try {
+      const provider = root.use(Provider, { value: 1 }) as CompatFiber
+      const consumer = root.use(Consumer, { mode: "old" }) as CompatFiber
+      await provider
+      await consumer
+
+      provider.update({ value: 2 })
+      consumer.update({ mode: "new" })
+      await Promise.all([provider.await(), consumer.await()])
+
+      const base = Object.getPrototypeOf(consumer) as CompatFiber
+      expect(applied).toEqual([
+        [1, "old"],
+        [2, "new"]
+      ])
+      expect(consumer.config).toEqual(base.config)
+      expect(consumer.state).toEqual(base.state)
+      expect(consumer.state).toBe(FiberState.ACTIVE)
+      expect(Object.hasOwn(consumer, "config")).toBe(false)
+      expect(Object.hasOwn(consumer, "state")).toBe(false)
+      expect(Object.hasOwn(consumer, "inertia")).toBe(false)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test("fail on first load", async () => {
     const root = await createRoot()

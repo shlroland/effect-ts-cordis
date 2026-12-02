@@ -325,9 +325,32 @@ describe("Service dispose", () => {
     }
   })
 
-  test.skip("releases dependencies after a cleanup error — needs root logger.error on cleanup failure", () => undefined)
+  test("releases dependencies after a cleanup error", async () => {
+    const root = await createRoot()
+    const { Provider, timeline } = fixture()
+    const error = new Error("cleanup failed")
+    const logged: Array<unknown> = []
+    root.logger.error = (reason: unknown) => {
+      logged.push(reason)
+    }
+    try {
+      await root.use(Provider)
+      await root.inject(
+        ["foo"],
+        ((ctx: CompatContext) => () => {
+          ;(ctx as any).foo.read()
+          throw error
+        }) as any
+      )
+      await root.fiber.dispose()
+      expect(timeline).toEqual(["consumer read: open", "provider closed"])
+      expect(logged).toEqual([error])
+    } finally {
+      await destroyRoot(root).catch(() => undefined)
+    }
+  })
 
-  test.skip("allows unrelated providers and sibling effects to clean up concurrently — bar provider dispose waits behind foo L-Unload", async () => {
+  test("allows unrelated providers and sibling effects to clean up concurrently", async () => {
     const root = await createRoot()
     const { Provider, gate, isClosed } = fixture()
     const independent = mock(() => undefined)
@@ -427,10 +450,44 @@ describe("Service dispose", () => {
     }
   })
 
-  test.skip(
-    "withdraws only the old binding without waiting for the next load — consumer reload after replace (versions [1,1,2])",
-    () => undefined
-  )
+  test("withdraws only the old binding without waiting for the next load — consumer reload after replace (versions [1,1,2])", async () => {
+    const root = await createRoot()
+    try {
+      const oldCleanup = Promise.withResolvers<void>()
+      const newSetup = Promise.withResolvers<void>()
+      const versions: Array<number> = []
+      const provider = await root.use((() => {}) as any) as CompatFiber
+      const withdraw = (provider as any).ctx.provide("foo", { version: 1 })
+      const consumer = await root.inject(
+        ["foo"],
+        (async (ctx: CompatContext) => {
+          versions.push((ctx as any).foo.version)
+          if ((ctx as any).foo.version === 2) await newSetup.promise
+          return async () => {
+            await oldCleanup.promise
+            versions.push((ctx as any).foo.version)
+          }
+        }) as any
+      ) as CompatFiber
+      let withdrawn = false
+      const task = Promise.resolve(withdraw()).then(() => {
+        withdrawn = true
+      })
+      ;(provider as any).ctx.provide("foo", { version: 2 })
+      oldCleanup.resolve()
+      await setImmediate()
+      const withdrawnBeforeSetup = withdrawn
+      const currentVersion = (provider as any).ctx.foo?.version
+      newSetup.resolve()
+      await task
+      await consumer.await()
+      expect(withdrawnBeforeSetup).toBe(true)
+      expect(currentVersion).toBe(2)
+      expect(versions).toEqual([1, 1, 2])
+    } finally {
+      await destroyRoot(root).catch(() => undefined)
+    }
+  })
 
   test("replaces a binding from the same provider during consumer initialization", async () => {
     const root = await createRoot()
@@ -467,8 +524,38 @@ describe("Service dispose", () => {
     }
   })
 
-  test.skip(
-    "replaces a binding from the same provider during consumer initialization — full reload timeline [1,-1,2,-2]",
-    () => undefined
-  )
+  test("replaces a binding from the same provider during consumer initialization — full reload timeline [1,-1,2,-2]", async () => {
+    const root = await createRoot()
+    try {
+      const setup = Promise.withResolvers<void>()
+      const versions: Array<number> = []
+      const withdraw = root.provide("foo", { version: 1 })
+      const consumer = root.inject(
+        ["foo"],
+        (async (ctx: CompatContext) => {
+          versions.push((ctx as any).foo.version)
+          await setup.promise
+          return () => {
+            versions.push(-(ctx as any).foo.version)
+          }
+        }) as any
+      ) as PromiseLike<CompatFiber>
+      await setImmediate()
+      let withdrawn = false
+      const task = Promise.resolve(withdraw()).then(() => {
+        withdrawn = true
+      })
+      root.provide("foo", { version: 2 })
+      setup.resolve()
+      const fiber = await consumer
+      await setImmediate()
+      expect(withdrawn).toBe(true)
+      expect((fiber.ctx as any).foo.version).toBe(2)
+      await fiber.dispose()
+      await task
+      expect(versions).toEqual([1, -1, 2, -2])
+    } finally {
+      await destroyRoot(root).catch(() => undefined)
+    }
+  })
 })

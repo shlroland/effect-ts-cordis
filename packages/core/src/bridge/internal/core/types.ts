@@ -2,6 +2,7 @@ import type { Scope } from "effect"
 import type * as EngineContext from "../../../engine/EngineContext.ts"
 import type * as Events from "../../../engine/Events.ts"
 import type * as Instance from "../../../engine/Instance.ts"
+import type * as KernelLogger from "../../../engine/Logger.ts"
 import type * as Registry from "../../../engine/Registry.ts"
 import type { CordisFiber, CordisFiberHandle } from "../fiberControl.ts"
 import type { CordisComponent, CordisInject, CordisPluginFunction, PluginOptions } from "../pluginEntry.ts"
@@ -198,6 +199,7 @@ export interface AssembleOptions {
   readonly fiber: Instance.Instance
   readonly registry: Registry.Registry
   readonly events: Events.Events
+  readonly logger: KernelLogger.Logger
   readonly engineContext: EngineContext.EngineContext
   /** Scope that owns `ctx.on` listener registrations. */
   readonly runtimes?: ComponentRuntimes

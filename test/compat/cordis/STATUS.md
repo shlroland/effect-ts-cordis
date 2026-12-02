@@ -6,13 +6,7 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 
 | File              | Pass | Skip | Notes                                                                           |
 | ----------------- | ---- | ---- | ------------------------------------------------------------------------------- |
-| `dispose.spec.ts` | 12   | 3    | Harness `createRoot` / `use` / `fiber.dispose`; `on` registers via `ctx.effect` |
-
-### Skips (dispose)
-
-| Case                                                          | Reason                                                               |
-| ------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `async return/yield with error`, `async yield invalid effect` | Cordis disposer is thenable for setup failure; ours is disposer-only |
+| `dispose.spec.ts` | 15   | 0    | Harness `createRoot` / `use` / `fiber.dispose`; `on` registers via `ctx.effect` |
 
 ## C1 — events / component / invoke / service
 
@@ -33,24 +27,24 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 
 ## C2b — remaining upstream specs
 
-| File                      | Pass | Skip | Blocker                                                                                                     |
-| ------------------------- | ---- | ---- | ----------------------------------------------------------------------------------------------------------- |
-| `associate.spec.ts`       | 5    | 1    | session associate + mixin + accessor green; inspect skipped                                                 |
-| `decorator.spec.ts`       | 1    | 0    | `@Inject` on a class method waits for the service, then disposes with it                                    |
-| `fiber.spec.ts`           | 23   | 4    | Config validation is on; logger failures and one inject-reload update remain                                |
-| `logger.spec.ts`          | 0    | 11   | Cordis `logger` / exporter                                                                                  |
-| `reflect.spec.ts`         | 4    | 2    | `Context.is` + access gates; logger mixin / mid-notify dispose skipped                                      |
-| `replace.spec.ts`         | 16   | 0    | `registry.replace` moves fibers onto a new component and forwards later mounts                              |
-| `service-dispose.spec.ts` | 11   | 4    | + in-place same-owner provide-replace (partial); logger / concurrent bar / inject reload after replace skip |
-| `shadow.spec.ts`          | 9    | 0    | use/def shadow pairing; same-name provisions resolve at the definition site                                 |
-| `update.spec.ts`          | 13   | 0    | Coalesces to the latest config, including superseded failure and async generators                           |
+| File                      | Pass | Skip | Blocker                                                                                  |
+| ------------------------- | ---- | ---- | ---------------------------------------------------------------------------------------- |
+| `associate.spec.ts`       | 5    | 1    | session associate + mixin + accessor green; inspect skipped                              |
+| `decorator.spec.ts`       | 1    | 0    | `@Inject` on a class method waits for the service, then disposes with it                 |
+| `fiber.spec.ts`           | 27   | 0    | Inertia, config validation, component/dispose errors, and in-place inject reload         |
+| `logger.spec.ts`          | 11   | 0    | Facade over the kernel logger: buffer, exporters, caller and intercept names             |
+| `reflect.spec.ts`         | 4    | 2    | `Context.is` + access gates; logger mixin / mid-notify dispose skipped                   |
+| `replace.spec.ts`         | 16   | 0    | `registry.replace` moves fibers onto a new component and forwards later mounts           |
+| `service-dispose.spec.ts` | 15   | 0    | Dependents drain before the provider, including concurrent siblings and in-place replace |
+| `shadow.spec.ts`          | 9    | 0    | use/def shadow pairing; same-name provisions resolve at the definition site              |
+| `update.spec.ts`          | 13   | 0    | Coalesces to the latest config, including superseded failure and async generators        |
 
-**Totals (C0–C2b)** · **134 pass · 32 skip · 0 fail** (`bun test test/compat/cordis`).
+**Totals (C0–C2b)** · **156 pass · 10 skip · 0 fail** (`bun test test/compat/cordis`).
 
 ### Suggested unlock order
 
 1. ~~reflect / associate / shadow / service-dispose core / once / Context.is~~
-2. **service-dispose** remainder (concurrent bar unload / cleanup logger / inject reload after in-place replace)
+2. ~~**service-dispose** remainder~~
 3. ~~**associate** mixin dotted paths + accessor~~
 4. ~~**update** coalescing~~ → ~~**replace**~~ → ~~**fiber** inertia + config validation~~
-5. **logger**
+5. ~~**logger**~~

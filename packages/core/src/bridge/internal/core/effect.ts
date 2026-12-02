@@ -1,8 +1,9 @@
-import { Effect, Exit, Scope } from "effect"
+import { Cause, Effect, Exit, Scope } from "effect"
 import type * as Instance from "../../../engine/Instance.ts"
 import { collectEffectResult, type CordisDisposable, runDisposable, runImmediate } from "../utils.ts"
 import { detachDisposer, ownDisposer } from "./disposerOwnership.ts"
 import type { Context } from "./types.ts"
+import { contextRoot } from "./types.ts"
 
 export type EffectApiOptions = {
   readonly fiber: Instance.Instance
@@ -46,7 +47,17 @@ export const createEffectApi =
     }
     try {
       const pending = collectEffectResult(execute(cleanup), (finalize) => {
-        Effect.runSync(Scope.addFinalizer(cleanup, runDisposable(finalize)))
+        Effect.runSync(Scope.addFinalizer(
+          cleanup,
+          runDisposable(finalize).pipe(Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
+            return Effect.sync(() => {
+              const current = (fiber as Instance.Instance & { readonly ctx?: Context }).ctx
+              const root = current === undefined ? undefined : current[contextRoot] ?? current
+              root?.logger.error(Cause.squash(cause))
+            })
+          }))
+        ))
       }, () => aborted || fiber.reload.hasQueued)
       if (pending === undefined) {
         settle()

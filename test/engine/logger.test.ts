@@ -1,0 +1,41 @@
+import { describe, expect, test } from "bun:test"
+import { Effect } from "effect"
+import * as Logger from "../../packages/core/src/engine/Logger.ts"
+
+describe("Logger", () => {
+  test("keeps the newest records and drops debug at the default threshold", async () => {
+    await Effect.runPromise(Effect.gen(function*() {
+      const logger = yield* Logger.make()
+      logger.bufferSize = 2
+      yield* logger.write({ name: "root", type: "info", level: Logger.rank.info, args: ["one"] })
+      yield* logger.write({ name: "root", type: "info", level: Logger.rank.info, args: ["two"] })
+      yield* logger.write({ name: "root", type: "debug", level: Logger.rank.debug, args: ["hidden"] })
+      yield* logger.write({ name: "root", type: "info", level: Logger.rank.info, args: ["three"] })
+      expect(logger.buffer.map((entry) => entry.args[0])).toEqual(["two", "three"])
+      expect(logger.buffer.map((entry) => entry.sn)).toEqual([2, 4])
+    }))
+  })
+
+  test("a disposer removes only the exporter that registered it", async () => {
+    await Effect.runPromise(Effect.gen(function*() {
+      const logger = yield* Logger.make()
+      logger.exporters.clear()
+      const first: Array<string> = []
+      const second: Array<string> = []
+      const removeFirst = yield* logger.addExporter({
+        export: (entry) => {
+          first.push(String(entry.args[0]))
+        }
+      })
+      yield* logger.addExporter({
+        export: (entry) => {
+          second.push(String(entry.args[0]))
+        }
+      })
+      removeFirst()
+      yield* logger.write({ name: "root", type: "info", level: Logger.rank.info, args: ["test"] })
+      expect(first).toEqual([])
+      expect(second).toEqual(["test"])
+    }))
+  })
+})

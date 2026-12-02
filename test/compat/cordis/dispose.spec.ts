@@ -298,10 +298,77 @@ describe("Effects", () => {
     }
   })
 
-  // Cordis: effect() return value is thenable for setup failure. Ours is only a disposer fn.
-  test.skip("async return with error — needs thenable dispose / setup Promise", () => undefined)
+  test("async return with error", async () => {
+    const root = await createRoot()
+    try {
+      const seq: Array<number> = []
+      const dispose = root.effect(async () => {
+        throw new Error("test")
+      })
+      expect(seq).toEqual([])
+      let caught: unknown
+      try {
+        await dispose
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(Error)
+      expect((caught as Error).message).toBe("test")
+      expect(seq).toEqual([])
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
-  test.skip("async yield with error — needs thenable dispose / setup Promise", () => undefined)
+  test("async yield with error", async () => {
+    const root = await createRoot()
+    try {
+      const seq: Array<number> = []
+      const dispose = root.effect(async function*() {
+        yield () => {
+          seq.push(1)
+        }
+        throw new Error("test")
+      })
+      expect(seq).toEqual([])
+      let caught: unknown
+      try {
+        await dispose
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(Error)
+      expect((caught as Error).message).toBe("test")
+      expect(seq).toEqual([1])
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
-  test.skip("async yield invalid effect — needs thenable dispose / setup Promise", () => undefined)
+  test("async yield invalid effect", async () => {
+    const root = await createRoot()
+    try {
+      const seq: Array<number> = []
+      const dispose = root.effect(async function*() {
+        try {
+          yield () => {
+            seq.push(1)
+          }
+          yield 1 as never
+        } finally {
+          seq.push(0)
+        }
+      })
+      let caught: unknown
+      try {
+        await dispose
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(TypeError)
+      expect(seq).toEqual([0, 1])
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 })

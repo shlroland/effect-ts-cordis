@@ -9,7 +9,7 @@ import { getTraceable } from "../traceable.ts"
 import { createAccessorApi } from "./accessor.ts"
 import { createEffectApi } from "./effect.ts"
 import { createEventsBridge } from "./eventsBridge.ts"
-import { bindLogger, type Logger } from "./logger.ts"
+import { type Logger as FacadeLogger, loggerFor, replaceLogger } from "./logger.ts"
 import { createMixinApi } from "./mixin.ts"
 import { createComponentRegistry } from "./plugin.ts"
 import { createProvideApi } from "./provide.ts"
@@ -31,7 +31,7 @@ import {
  * Does not create Registry / Events / root — use {@link from} or {@link make}.
  */
 export const assemble = (options: AssembleOptions): Context => {
-  const { fiber, registry, events, engineContext, runtimeScope, activeScope, parentContext } = options
+  const { fiber, registry, events, logger, engineContext, runtimeScope, activeScope, parentContext } = options
   const runtimes = options.runtimes ?? new Map()
   const mixinProps = options.mixinProps ?? new Map<string, MixinEntry>()
   const accessorProps = options.accessorProps ?? new Map<string, AccessorEntry>()
@@ -54,6 +54,7 @@ export const assemble = (options: AssembleOptions): Context => {
       registry,
       events,
       engineContext: next.engineContext ?? engineContext,
+      logger,
       runtimeScope: next.fiber === undefined ? runtimeScope : nextFiber.scope,
       activeScope: next.activeScope ?? (next.fiber === undefined ? activeScope : undefined),
       parentContext: next.parentContext,
@@ -120,7 +121,6 @@ export const assemble = (options: AssembleOptions): Context => {
     return Exit.isSuccess(Effect.runSync(Effect.exit(registry.get(tag, realm))))
   }
 
-  let logger: Logger | undefined
   const self = {
     get [contextRoot]() {
       return parentContext?.[contextRoot] ?? ctx
@@ -129,10 +129,10 @@ export const assemble = (options: AssembleOptions): Context => {
     [contextIntercept]: parentContext?.[contextIntercept] ?? Object.create(null),
     baseUrl: parentContext?.baseUrl,
     get logger() {
-      return logger ??= bindLogger(ctx, parentContext?.logger)
+      return loggerFor(parentContext?.[contextRoot] ?? ctx, logger)
     },
-    set logger(source: Logger) {
-      logger = bindLogger(ctx, source)
+    set logger(source: FacadeLogger) {
+      replaceLogger(parentContext?.[contextRoot] ?? ctx, source)
     },
     fiber: asCordisFiber(fiber, registry).instance,
     get registry() {

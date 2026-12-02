@@ -21,6 +21,13 @@ interface Ticket {
  * Wait until requirements are all present (`ready: true`) or any is missing (`ready: false`).
  * Does not touch Instance / waitReason.
  */
+const reportLoadFailure = (child: Instance, cause: Cause.Cause<unknown>) => {
+  const parent = (child as {
+    readonly parent?: { readonly logger?: { readonly error: (reason: unknown) => void } }
+  }).parent
+  parent?.logger?.error(Cause.squash(cause))
+}
+
 const waitUntilStale = (
   registry: RegistryService,
   committed: CommittedView,
@@ -179,14 +186,12 @@ export const supervise = (
         yield* Effect.exit(Scope.close(lifetime, exit))
         // A newer update is already queued. This load's error is logged and does not fail that update.
         if (child.reload.hasQueued) {
-          const parent = (child as {
-            readonly parent?: { readonly logger?: { readonly error: (reason: unknown) => void } }
-          }).parent
-          parent?.logger?.error(Cause.squash(exit.cause))
+          reportLoadFailure(child, exit.cause)
           child.reload.carry()
           yield* child.transition("Pending")
           return
         }
+        reportLoadFailure(child, exit.cause)
         yield* child.transition("Failed", exit.cause)
         yield* child.reload.complete(exit)
         const retry = registry.changes.pipe(Stream.drop(1), Stream.take(1), Stream.runDrain)

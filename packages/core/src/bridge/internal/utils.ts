@@ -144,16 +144,27 @@ export const collectEffectResult = (
   if (Predicate.isObject(raw) && Symbol.asyncIterator in (raw as object)) {
     return (async () => {
       const iterator = (raw as unknown as AsyncIterable<unknown>)[Symbol.asyncIterator]()
-      while (true) {
-        const step = await iterator.next()
-        if (step.done) return
-        const nested = collectEffectResult(step.value, collect, stale)
-        if (isThenable(nested)) await nested
-        // A newer update owns the fiber. Keep this yield and do not resume the generator.
-        if (stale?.()) {
-          await iterator.return?.(undefined)
-          return
+      const stop = () => iterator.return?.(undefined)
+      try {
+        while (true) {
+          if (stale?.()) {
+            await stop()
+            return
+          }
+          const step = await iterator.next()
+          if (step.done) return
+          const nested = collectEffectResult(step.value, collect, stale)
+          if (isThenable(nested)) await nested
+          // A newer update owns the fiber. Keep this yield and do not resume the generator.
+          if (stale?.()) {
+            await stop()
+            return
+          }
         }
+      } catch (error) {
+        // An invalid yield throws here, not inside the generator, so close it before the caller runs disposers.
+        await Promise.resolve(stop()).catch(() => undefined)
+        throw error
       }
     })()
   }

@@ -1,4 +1,4 @@
-import { App, Cordis, EngineContext, Events, Instance, Plugin, Registry } from "@etsc/core"
+import { App, Cordis, EngineContext, Events, Instance, Logger, Plugin, Registry } from "@etsc/core"
 import {
   Cause,
   Deferred,
@@ -785,6 +785,7 @@ type MountHost = {
   readonly root: Instance.Instance
   readonly registry: Registry.Registry
   readonly events: Events.Events
+  readonly logger: Logger.Logger
 }
 
 /**
@@ -810,6 +811,7 @@ const mountInto = (host: MountHost, slot: MountSlot) => {
         fiber: container,
         registry: host.registry,
         events: host.events,
+        logger: host.logger,
         engineContext: slot.context,
         runtimeScope: container.scope
       })
@@ -829,10 +831,11 @@ const mountAll = (
   Effect.gen(function*() {
     const registry = yield* Registry.Registry
     const events = yield* Events.make()
+    const logger = yield* Logger.make()
     const root = yield* Instance.make({ name })
     const engineContext = EngineContext.make()
     for (const item of mounted) {
-      yield* mountInto({ root, registry, events }, item)
+      yield* mountInto({ root, registry, events, logger }, item)
     }
     const children = yield* root.children
     for (const child of children) {
@@ -842,5 +845,5 @@ const mountAll = (
       }
     }
     yield* Effect.addFinalizer(() => Instance.dispose(root).pipe(Effect.provideService(Registry.Registry, registry)))
-    return { root, registry, events, engineContext } satisfies App.Launched
+    return { root, registry, events, logger, engineContext } satisfies App.Launched
   }).pipe(Effect.provide(Registry.layer))

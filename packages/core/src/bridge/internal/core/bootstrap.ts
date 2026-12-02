@@ -33,6 +33,7 @@ export const from = (launched: Launched): Effect.Effect<Context, never, Scope.Sc
       fiber: launched.root,
       registry: launched.registry,
       events: launched.events,
+      logger: launched.logger,
       engineContext: launched.engineContext,
       runtimeScope
     })

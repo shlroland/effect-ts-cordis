@@ -178,9 +178,12 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
         }
         return Reflect.get(target, prop, receiver)
       }
-      if (RESERVED.has(prop) || (prop in target && (prop !== "logger" || !hasProvided(prop, receiver)))) {
+      if (RESERVED.has(prop) || (prop in target && (prop !== "logger" || !hasProvided(prop, receiver as Context)))) {
         const value = Reflect.get(target, prop, receiver)
-        if (prop === "logger" || typeof value !== "function") {
+        if (prop === "logger") {
+          return getTraceable((receiver ?? target) as Context, value)
+        }
+        if (typeof value !== "function") {
           return value
         }
         // Derived contexts carry shadow and event filter metadata on the receiver.
