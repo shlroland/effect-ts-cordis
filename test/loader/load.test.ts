@@ -41,6 +41,24 @@ describe("loadProfile", () => {
     expect(Option.isNone(await Effect.runPromise(written.get("note")))).toBe(true)
   })
 
+  test("holds a graph plugin whose entry injects a missing service instead of failing the load", async () => {
+    const user = patches([
+      { id: "timer", disabled: true },
+      { insert: [{ id: "held-timer", name: "timer", inject: ["nowhere"] }] }
+    ])
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      // Would fail with LaunchTimeout after 5 seconds if a waiting plugin counted as a failed activation.
+      const loaded = yield* loadProfile({
+        layers: [base(), user],
+        catalog: profileCatalog()
+      })
+      expect(loaded.unknown).toEqual([])
+      const held = yield* Effect.flip(loaded.launched.registry.get(Timer))
+      expect(held).toBeInstanceOf(Registry.ServiceNotFound)
+      expect((yield* loaded.launched.registry.get(Storage)).root).toBe("first")
+    })))
+  })
+
   test("does not mount a disabled timer and reports an unknown name", async () => {
     const user = patches([
       { id: "timer", disabled: true },

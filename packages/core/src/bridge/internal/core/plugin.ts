@@ -7,9 +7,16 @@ import * as Plugin from "../../../engine/Plugin.ts"
 import * as Registry from "../../../engine/Registry.ts"
 import { unwrapShadow } from "../contextShadow.ts"
 import { asCordisFiber, type CordisFiber } from "../fiberControl.ts"
-import { setFiberInject } from "../fiberInject.ts"
+import { resolveInject, setFiberInject } from "../fiberInject.ts"
 import { attachCordisLifecycle } from "../lifecycleEvents.ts"
-import { componentToGraph, type CordisComponent, isCordisComponent, resolvePluginMountName } from "../pluginEntry.ts"
+import {
+  componentToGraph,
+  type CordisComponent,
+  injectNames,
+  isCordisComponent,
+  type PluginOptions,
+  resolvePluginMountName
+} from "../pluginEntry.ts"
 import { loaderContext } from "./realm.ts"
 import type { Context } from "./types.ts"
 
@@ -52,13 +59,14 @@ export const createComponentRegistry = (
     this: Context | ComponentRegistry | void,
     component: CordisComponent,
     value?: unknown,
-    name?: string | Function
+    name?: string | Function,
+    options?: PluginOptions
   ) {
     if (!isCordisComponent(component)) {
       throw new TypeError("ctx.plugin expects a class, function, or { apply }")
     }
     const parent = this && "fiber" in this ? unwrapShadow(this) : getCtx()
-    const { graph, config } = componentToGraph(component, parent, value)
+    const { graph, config } = componentToGraph(component, parent, value, injectNames(options?.inject))
     const node = graph.nodes[0]
     if (node === undefined) throw new Error("component did not produce a plugin node")
     const displayName = resolvePluginMountName(component, typeof name === "string" ? name : undefined)
@@ -72,7 +80,7 @@ export const createComponentRegistry = (
         events
       }, (instance) =>
         Effect.gen(function*() {
-          setFiberInject(instance, component.inject, fiber)
+          setFiberInject(instance, resolveInject(options?.inject, resolveInject(component.inject)), fiber)
           setHoldRetry(instance, true)
           const handle = asCordisFiber(instance, registry, { config, context: parent })
           Reflect.set(instance, "ctx", parent.extend({ fiber: instance }))

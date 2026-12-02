@@ -89,6 +89,12 @@ const isDisabled = (scope: ExpressionScope, entry: Entry) => {
 const recordOf = (value: unknown): Record<string, unknown> | undefined =>
   Predicate.isObject(value) && !Array.isArray(value) ? value : undefined
 
+/** An `inject` declaration the Cordis facade reads: a list of names, or a record of name to config. */
+type InjectDeclaration = Parameters<typeof Cordis.Inject.resolve>[0]
+
+const isInjectDeclaration = (value: unknown): value is InjectDeclaration =>
+  Array.isArray(value) || recordOf(value) !== undefined
+
 const injectNames = (inject: unknown): ReadonlyArray<string> => {
   if (Array.isArray(inject)) {
     return inject.filter(Predicate.isString)
@@ -162,13 +168,23 @@ const gateInject = (
 type Inactive = { readonly status: Instance.InstanceStatus; readonly reason: string }
 
 /**
- * Wait for `instance` to settle. `None` means it became active. Otherwise the result says why it did not: the cause it
- * failed with, when it failed with one, and the status otherwise. The full cause is logged as well.
+ * How long a waiting plugin gets to start before it counts as held. The plugin a waiting one needs may be mounted in
+ * the next slot, so it can start a moment after the waiting plugin first reports its wait.
+ */
+const HELD_GRACE = "100 millis"
+
+/**
+ * Wait for `instance` to settle. `None` means it became active, or is held: still `Pending` on a service it needs after
+ * `HELD_GRACE`. A held instance starts by itself once the service appears, as on DSH, so it is not a failure. Otherwise
+ * the result says why it did not: the cause it failed with, when it failed with one, and the status otherwise. The
+ * full cause is logged as well.
  */
 const activationReason = (instance: Instance.Instance) =>
   Effect.gen(function*() {
-    const settled = yield* Stream.runHead(instance.states.pipe(
-      Stream.filter(({ status }) => status === "Active" || status === "Failed" || status === "Disposed")
+    const final = (status: Instance.InstanceStatus) =>
+      status === "Active" || status === "Failed" || status === "Disposed"
+    const first = yield* Stream.runHead(instance.states.pipe(
+      Stream.filter(({ status, waitReason }) => final(status) || (status === "Pending" && Option.isSome(waitReason)))
     )).pipe(
       Effect.timeout("5 seconds"),
       Effect.mapError((cause) =>
@@ -177,6 +193,16 @@ const activationReason = (instance: Instance.Instance) =>
           : cause
       )
     )
+    const settled = first._tag === "Some" && first.value.status === "Pending"
+      ? yield* Stream.runHead(instance.states.pipe(Stream.filter(({ status }) => final(status)))).pipe(
+        Effect.timeoutOption(HELD_GRACE),
+        Effect.map((later) => Option.isNone(later) ? Option.none() : later.value)
+      )
+      : first
+    // Still waiting on a service after the grace period: held, not failed.
+    if (Option.isNone(settled) && first._tag === "Some") {
+      return Option.none<Inactive>()
+    }
     if (settled._tag === "Some" && settled.value.status === "Active") {
       return Option.none<Inactive>()
     }
@@ -240,7 +266,7 @@ const planSlots = Effect.fnUntraced(function*(
   const visit: (
     entry: Entry,
     parent: EngineContext.EngineContext,
-    parentInject: ReadonlyArray<string>,
+    parentInject: ReadonlyArray<InjectDeclaration>,
     inherited: Inherited
   ) => Effect.Effect<void, ExpressionError | PluginModuleError, ModuleCache> = Effect.fnUntraced(
     function*(entry, parent, parentInject, inherited) {
@@ -248,7 +274,8 @@ const planSlots = Effect.fnUntraced(function*(
         return
       }
       const context = deriveContext(parent, entry)
-      const inject = [...parentInject, ...injectNames(entry.inject)]
+      // Declarations from the outermost group to this entry, in the order DSH resolves them.
+      const inject = isInjectDeclaration(entry.inject) ? [...parentInject, entry.inject] : [...parentInject]
       const nextInherited = [...inherited, specOf(entry)]
       if (entry.group === true) {
         if (Array.isArray(entry.config)) {
@@ -288,10 +315,10 @@ const planSlots = Effect.fnUntraced(function*(
           _tag: "Graph",
           graph: gateInject(
             exported.factory({ id: entry.id, name: entry.name, ...(Predicate.isUndefined(config) ? {} : { config }) }),
-            inject
+            inject.flatMap(injectNames)
           )
         }
-        : { _tag: "Component", component: exported.component, config }
+        : { _tag: "Component", component: exported.component, config, inject }
       mounted.push({
         id: entry.id,
         name: entry.name,
@@ -299,7 +326,7 @@ const planSlots = Effect.fnUntraced(function*(
         fingerprint: JSON.stringify({
           name: entry.name,
           config: config ?? null,
-          inject,
+          inject: entry.inject ?? null,
           inherited: nextInherited
         }),
         context,
@@ -345,8 +372,9 @@ const profileFrom = (
 })
 
 /**
- * Mount `slot` under the profile root and wait until its plugins are active. `Some` carries the reason the first
- * inactive plugin gave; `None` means every plugin became active. Mounting itself can still fail with an error.
+ * Mount `slot` under the profile root and wait until its plugins are active or held on a service. `Some` carries the
+ * reason the first inactive plugin gave; `None` means every plugin is active or held. Mounting itself can still fail
+ * with an error.
  */
 const mountSlot = (launched: App.Launched, slot: MountSlot) =>
   Effect.gen(function*() {
@@ -638,7 +666,13 @@ const watchBody = Effect.fnUntraced(function*(
  */
 export type Mount =
   | { readonly _tag: "Graph"; readonly graph: Plugin.PluginGraph<any, any, any> }
-  | { readonly _tag: "Component"; readonly component: Cordis.CordisComponent; readonly config: unknown }
+  | {
+    readonly _tag: "Component"
+    readonly component: Cordis.CordisComponent
+    readonly config: unknown
+    /** The `inject` declarations of the entry and its groups, outermost first. Resolved on mount, as DSH does. */
+    readonly inject: ReadonlyArray<InjectDeclaration>
+  }
 
 export type MountSlot = {
   readonly id: string
@@ -695,7 +729,11 @@ const mountInto = (host: MountHost, slot: MountSlot) => {
         engineContext: slot.context,
         runtimeScope: container.scope
       })
-      ctx.plugin(mount.component, mount.config, slot.name)
+      const inject = mount.inject.reduce<Record<string, unknown>>(
+        (resolved, declaration) => Cordis.Inject.resolve(declaration, resolved),
+        {}
+      )
+      ctx.plugin(mount.component, mount.config, slot.name, { inject })
     })
   })
 }

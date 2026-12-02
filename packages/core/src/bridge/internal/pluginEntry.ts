@@ -69,6 +69,15 @@ export const injectNames = (inject: CordisInject | undefined): ReadonlyArray<str
   return Object.keys(inject)
 }
 
+/**
+ * Options `ctx.plugin` takes beyond the component and its config. `inject` is declared outside the component, as a
+ * DSH entry's `inject` is. It adds requirements, and its entries override the component's own `inject` the way DSH's
+ * `Inject.resolve` does: a record value replaces the component's config for that name, and an array name clears it.
+ */
+export interface PluginOptions {
+  readonly inject?: CordisInject
+}
+
 export const componentInject = (component: CordisComponent): ReadonlyArray<string> =>
   injectNames((component as CordisPluginBase).inject)
 
@@ -109,11 +118,14 @@ const componentBody = (component: CordisComponent) => {
 export const componentToGraph = (
   component: CordisComponent,
   parentCtx: Context,
-  initialConfig?: unknown
+  initialConfig?: unknown,
+  extraInject: ReadonlyArray<string> = []
 ) => {
   const body = componentBody(component)
   const config: { value: unknown; effective?: unknown } = { value: initialConfig }
-  const requires = componentInject(component).map((name) => Plugin.service(name))
+  // The component's own `inject`, then the names an outside entry adds. A name listed twice is required once.
+  const names = [...new Set([...componentInject(component), ...extraInject])]
+  const requires = names.map((name) => Plugin.service(name))
   const graph = Plugin.gen(requires, function*() {
     const scope = yield* Scope.Scope
     const fiber = yield* Instance.Current

@@ -1,0 +1,137 @@
+/**
+ * The DSH side of test/compat/dsh/entry-config.test.ts. Copied into the DSH checkout and run there with vitest.
+ *
+ * The profile's patch file inserts a builtin provider, `cordis:foo-provider`, which registers the service `foo`, and a
+ * `consumer` entry: bundle `bundle-cfg` with `inject: { foo: { a: 1 } }`. The consumer starts with `foo`'s config
+ * `{ a: 1 }`. The `patch` step overrides the entry's inject to `{ foo: { a: 2 } }` and its config.
+ *
+ * Entries live in the patch file because DSH's profile mode rebuilds the patch list from the entries that patches
+ * insert, so an override of an entry only the base file defines is dropped.
+ * Each step waits, for at most 5 seconds, until its expected trace holds. It writes the observed trace and time per
+ * step to PARITY_OUT.
+ */
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { Service } from '@deepseek-ai/cordis'
+import Timer from '@deepseek-ai/cordis-plugin-timer'
+import { boot, initProfile, readProfilePatches, type ProfileContext } from '@deepseek-ai/dsh-app-boot'
+import { it, onTestFinished } from 'vitest'
+import Hmr from '../src/index.ts'
+
+type Expectation = { readonly name: string; readonly events: ReadonlyArray<string> }
+
+const consumerTemplate = readFileSync(process.env.PROFILE_CONSUMER_TEMPLATE!, 'utf8')
+const scenario: ReadonlyArray<Expectation> = JSON.parse(process.env.PROFILE_SCENARIO!)
+const TIMEOUT = 5000
+const write = (path: string, contents: string) => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, contents)
+}
+const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n'
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+class Foo extends Service {
+  constructor(ctx: any) {
+    super(ctx, 'foo')
+  }
+
+  config() {
+    return (this as any)[Service.resolveIntercept]()
+  }
+}
+
+/** The builtin that provides `foo`, the DSH counterpart of the loader's `bundle-foo`. */
+function provider(ctx: any) {
+  ctx.plugin(Foo)
+}
+
+it('gives a component the config its entry declares for an injected service, and reapplies it when the entry changes', async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'entry-config-')))
+  const dir = join(home, 'profiles', 'test')
+  initProfile(dir, [])
+  const baseFile = join(dir, 'cordis.yml')
+  write(baseFile, json([]))
+  const bundle = join(dir, 'node_modules', 'bundle-cfg')
+  write(join(bundle, 'package.json'), json({
+    name: 'bundle-cfg', version: '1.0.0', type: 'module', exports: './index.mjs', dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }))
+  write(join(bundle, 'cordis.patch.yml'), json([]))
+  write(join(bundle, 'index.mjs'), consumerTemplate)
+
+  const manifestPath = join(dir, 'package.json')
+  write(manifestPath, json({ name: 'dsh-profile-test', private: true, dependencies: {}, dsh: { profile: { bundles: ['bundle-cfg'] } } }))
+
+  // The HMR entries stay in the profile patch, as in a real DSH profile. The provider and consumer are inserted here too.
+  const patchPath = join(dir, 'cordis.patch.yml')
+  let overrides: ReadonlyArray<object> = []
+  const writePatch = () => write(patchPath, json([
+    {
+      insert: [
+        { id: 'timer', name: 'cordis:timer' },
+        { id: 'hmr', name: 'cordis:hmr', config: { root: [] } },
+        { id: 'provider', name: 'cordis:foo-provider' },
+        { id: 'consumer', name: 'bundle-cfg', inject: { foo: { a: 1 } } },
+      ],
+    },
+    ...overrides,
+  ]))
+  writePatch()
+
+  const profile: ProfileContext = {
+    name: 'test', dir, patchPath, home, cwd: home,
+    installAnchor: join(home, 'package.json'),
+    startedBundles: ['bundle-cfg'], overlayPaths: [], telemetryDisabledEnv: undefined,
+  }
+  const trace: Array<string> = []
+  Object.assign(globalThis, { __profileTrace: trace })
+  let commit: (() => void) | undefined
+  const ctx = await boot('test', baseFile, readProfilePatches('test', profile), (host) => {
+    host.provide('profileContext', profile)
+    host.provide('appReady', { onReady(listener: () => void) { commit = listener; return () => { commit = undefined } } })
+    host.loader.builtins.timer = Timer
+    host.loader.builtins.hmr = Hmr
+    host.loader.builtins['foo-provider'] = { apply: provider }
+  })
+  onTestFinished(async () => { await ctx.fiber.dispose(); rmSync(home, { recursive: true, force: true }) })
+  await ctx.loader.await()
+  commit?.()
+  // macOS FSEvents can drop a write that lands right after the watcher is ready. Give the first write a clear window.
+  await sleep(500)
+
+  const actions: Record<string, () => void> = {
+    mount: () => {},
+    patch: () => {
+      overrides = [{ id: 'consumer', config: { v: 2 }, inject: { foo: { a: 2 } } }]
+      writePatch()
+    },
+  }
+
+  const matches = (events: ReadonlyArray<string>, expected: Expectation) =>
+    JSON.stringify([...events].sort()) === JSON.stringify([...expected.events].sort())
+
+  // A step that does not reach its expected trace is recorded as `matched: false`, not thrown.
+  const steps: Record<string, { events: Array<string>; ms: number; matched: boolean }> = {}
+  let cursor = 0
+  for (const expected of scenario) {
+    const began = performance.now()
+    const start = cursor
+    actions[expected.name]!()
+    let events = trace.slice(start)
+    while (!matches(events, expected) && performance.now() - began <= TIMEOUT) {
+      await sleep(50)
+      events = trace.slice(start)
+    }
+    const matched = matches(events, expected)
+    const ms = performance.now() - began
+    if (matched) {
+      // Quiet window: a trailing event after the expected state is a failure, not a pass.
+      await sleep(300)
+      events = trace.slice(start)
+    }
+    steps[expected.name] = { events, ms: Math.round(ms), matched: matched && matches(events, expected) }
+    console.info(`[dsh] ${expected.name}: ${steps[expected.name]!.matched ? 'matched' : 'did not match'} in ${Math.round(ms)} ms`)
+    cursor = trace.length
+  }
+  writeFileSync(process.env.PARITY_OUT!, JSON.stringify({ host: 'dsh', steps }, null, 2))
+})

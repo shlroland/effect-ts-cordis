@@ -4,7 +4,7 @@ import type * as Events from "../../../engine/Events.ts"
 import type * as Instance from "../../../engine/Instance.ts"
 import type * as Registry from "../../../engine/Registry.ts"
 import type { CordisFiber, CordisFiberHandle } from "../fiberControl.ts"
-import type { CordisComponent, CordisInject, CordisPluginFunction } from "../pluginEntry.ts"
+import type { CordisComponent, CordisInject, CordisPluginFunction, PluginOptions } from "../pluginEntry.ts"
 import type { CordisEffectResult } from "../utils.ts"
 import type { Logger } from "./logger.ts"
 import type { ComponentRegistry, ComponentRuntimes } from "./plugin.ts"
@@ -128,7 +128,12 @@ export interface Context {
     execute: () => CordisEffectResult,
     label?: string
   ) => () => void | PromiseLike<void>
-  readonly plugin: (plugin: CordisComponent, config?: unknown, name?: string | Function) => CordisFiberHandle
+  readonly plugin: (
+    plugin: CordisComponent,
+    config?: unknown,
+    name?: string | Function,
+    options?: PluginOptions
+  ) => CordisFiberHandle
   readonly use: Context["plugin"]
   readonly inject: (inject: CordisInject, callback: CordisPluginFunction) => CordisFiberHandle
   /**

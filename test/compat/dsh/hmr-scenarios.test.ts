@@ -63,6 +63,8 @@ describe("DSH host hot reload", () => {
       } finally {
         rmSync(configPath, { force: true })
       }
-    }
+    },
+    // Runs vitest in the DSH checkout, which takes longer than bun's 5 second default.
+    180_000
   )
 })

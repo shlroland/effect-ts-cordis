@@ -101,6 +101,40 @@ describe("ctx.plugin(fn | { apply })", () => {
     })))
   })
 
+  test("ctx.plugin options.inject holds a function plugin until another plugin provides the name", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      let ran = false
+
+      const held = yield* Effect.promise(() =>
+        ctx.plugin(
+          () => {
+            ran = true
+          },
+          undefined,
+          "held",
+          { inject: ["late"] }
+        )
+      )
+      expect(ran).toBe(false)
+      expect(yield* held.status).toBe("Pending")
+
+      yield* Effect.promise(() =>
+        ctx.plugin(
+          {
+            apply(child) {
+              child.provide("late", { ok: true })
+            }
+          },
+          undefined,
+          "provider"
+        )
+      )
+      expect(ran).toBe(true)
+      expect(yield* held.status).toBe("Active")
+    })))
+  })
+
   test("{ apply } provide clears on unload when deps lost", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const launched = yield* App.launch(DatabaseLive, { name: "app" })
