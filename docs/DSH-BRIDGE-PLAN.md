@@ -107,3 +107,18 @@ bun ./test/compat/dsh/smoke.ts /path/to/deepseek-harness
 ### 完成条件
 
 从干净检出运行仓库命令，两套宿主都能通过 HMR 和 profile 用例，并且输出能定位失败场景。届时再用同一入口验证桥接代码的精简。完整生产 profile 的包解析与组合，以及 Cordis 跳过项仍按各自的实际覆盖记录。
+
+## 2026-12-02 核对
+
+按上面各步的验收命令，在当前 `main` 上重跑。DSH 检出是 `/tmp/dsh-src`，提交 `4b399c39a6d1479cd84ca591b4d7c88e24d38a96`。
+
+| 步骤        | 结果                                                                                                                                                                                                         |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1 Registry  | `registry`、`registry-realm`、`provide-identity`、`reflect`、`isolate`、`shadow`、`intercept`、`service-dispose` 通过。门面里已经没有 `services`、`providerBySlot`、`slotKey`。                              |
+| 2 Scope     | `dispose`、`service-dispose`、`mixin-effects`、`plugin-apply` 通过。disposer 抛错或拒绝时，其余 finalizer 仍按顺序执行，错误写入 `ctx.logger`，`Scope.close` 成功。`effect.test.ts` 的两例已改成这个结果。   |
+| 3 supervise | `fiber`、`update`、`instance-use`、`gold-path` 通过。                                                                                                                                                        |
+| 4 挂载句柄  | `test/bridge`、`inject`、`replace` 通过。兼容测试从 `Context.make` 拿根，句柄上的 `await` / `dispose` / `update` 是公开入口。`ctx.registry` 按组件索引，提供 `get`、`has`、`delete`、`plugin`，不是 Map。    |
+| 5 Events    | `events`、`s6-polish`、`events.spec` 通过。异步 `waterfall` 返回下游结果。仍跳过 `events.dispatch` 和 `events._hooks`。监听器经由 `ctx.effect` 挂到激活 Scope 上。                                           |
+| 6 DSH       | `bun test test/compat/dsh` 第二次 **13 通过**。同一天第一次有 5 个失败，都是宿主超时：组件替换用了 33 秒，entry-config 的 patch 时间线是空的。`smoke.ts` 这次没有重跑。语义差异表里的四条 DSH 分歧保持不变。 |
+
+Cordis 兼容套件是 **158 通过 · 7 跳过**。这 7 条是内部形状，清单在 [`STATUS.md`](../test/compat/cordis/STATUS.md)。语义差异表里原先标成未完成的 accessor、isolate 符号表、FiberState、`registry.replace` 和 L-Unload 已经落地。

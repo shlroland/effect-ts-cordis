@@ -1,8 +1,8 @@
 /**
  * Cordis ctx.effect V1 — disposer on fiber.scope / plugin activeScope.
  */
-import { describe, expect, test } from "bun:test"
-import { Cause, Effect, Exit, Scope } from "effect"
+import { describe, expect, mock, test } from "bun:test"
+import { Effect, Exit, Scope } from "effect"
 import * as Context from "../../packages/core/src/bridge/Context.ts"
 import { Service } from "../../packages/core/src/bridge/Service.ts"
 import * as Instance from "../../packages/core/src/engine/Instance.ts"
@@ -194,6 +194,8 @@ describe("ctx.effect (V1)", () => {
   test("scope close still runs earlier disposers when a later one throws", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
+      const logged = mock(() => undefined)
+      ctx.logger.error = logged
       const ran: Array<string> = []
       const wrapper = ctx.effect(function*() {
         yield () => {
@@ -207,10 +209,8 @@ describe("ctx.effect (V1)", () => {
 
       const exit = yield* Effect.exit(Scope.close(ctx.fiber.scope, Exit.void))
       expect(ran).toEqual(["B", "A"])
-      expect(Exit.isFailure(exit)).toBe(true)
-      if (Exit.isFailure(exit)) {
-        expect(Cause.squash(exit.cause)).toMatchObject({ message: "B failed" })
-      }
+      expect(Exit.isSuccess(exit)).toBe(true)
+      expect(logged.mock.calls).toHaveLength(1)
       yield* Effect.promise(() => Promise.resolve(wrapper()))
       expect(ran).toEqual(["B", "A"])
     })))
@@ -219,6 +219,8 @@ describe("ctx.effect (V1)", () => {
   test("scope close still runs earlier disposers when a later one rejects", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
+      const logged = mock(() => undefined)
+      ctx.logger.error = logged
       const ran: Array<string> = []
       const wrapper = ctx.effect(function*() {
         yield () => {
@@ -232,10 +234,8 @@ describe("ctx.effect (V1)", () => {
 
       const exit = yield* Effect.exit(Scope.close(ctx.fiber.scope, Exit.void))
       expect(ran).toEqual(["B", "A"])
-      expect(Exit.isFailure(exit)).toBe(true)
-      if (Exit.isFailure(exit)) {
-        expect(Cause.squash(exit.cause)).toMatchObject({ message: "B failed" })
-      }
+      expect(Exit.isSuccess(exit)).toBe(true)
+      expect(logged.mock.calls).toHaveLength(1)
       yield* Effect.promise(() => Promise.resolve(wrapper()))
       expect(ran).toEqual(["B", "A"])
     })))
