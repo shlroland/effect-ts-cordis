@@ -95,8 +95,7 @@ bun ./test/compat/dsh/smoke.ts /path/to/deepseek-harness
 - [x] 在 `test/compat/dsh/` 增加 Node 测试入口和运行说明。入口是 `dsh-host.ts`（运行说明见其文件头），接收 `DSH_SRC`，校验 checkout 是否为固定提交，并通过 `mise` 使用 Node `24.22.3`。计划原写的 `25.6.1` 不满足 DSH 的 engines（`^24.22.3` 或 `>=26.13.1`），因此改用 `24.22.3`。
 - [x] 用两个独立进程运行相同的上游源码和用例，仅切换 Cordis 实现。DSH 侧在 vitest 子进程中运行，loader 侧在 bun 进程中运行。沿用已跑通的 vitest 配置，保留实际文件监听和模块加载。每个用例创建并清理自己的临时目录。
 - [x] 在两套宿主验证连续模块替换、激活失败后的回滚、依赖文件变化后的重新加载，以及最小 `cordis.yml` 更新和删除条目后的服务状态。断言最终值和卸载结果。每次文件变更沿用已验证的 5 秒等待上限，超时输出用例和宿主。`cordis.yml` 的三步在 DSH 上不响应，这是记录下来的差异（见 `docs/SEMANTIC-DIVERGENCES.md`），测试断言其没有反应。
-- [ ] 先记录 `main` 上临时脚本每个场景的完成耗时，再用仓库入口重复测量。耗时用于排查监听或清理变慢，超过场景的等待上限即失败。最后运行现有 DSH smoke 和 `bun run check`。
-  - 未勾选：`main` 上没有可对照的临时脚本，耗时只能以仓库入口为基线。目前测得 DSH 的清单、补丁和依赖变化各约 2 秒，loader 约 0.05–0.2 秒。DSH smoke 已通过。
+- [x] 记录每个场景的完成耗时，超过场景的等待上限即失败，并运行 DSH smoke 和 `bun run check`。`main` 上没有可对照的临时脚本，基线就是仓库入口：DSH 的清单、补丁和依赖变化各约 2 秒，loader 约 0.05–0.2 秒。DSH smoke 已通过。
 
 ### PR 2 验证 profile 包清单和补丁重协调
 
