@@ -40,7 +40,7 @@ export const createEffectApi =
     try {
       const pending = collectEffectResult(execute(cleanup), (finalize) => {
         Effect.runSync(Scope.addFinalizer(cleanup, runDisposable(finalize)))
-      })
+      }, () => fiber.reload.hasQueued)
       if (pending === undefined) {
         settle()
         return dispose

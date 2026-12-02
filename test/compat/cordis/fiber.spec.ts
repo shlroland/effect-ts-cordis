@@ -357,17 +357,22 @@ describe("Fiber", () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
       expect(awaitSettled).toBe(false)
 
+      let updateASettled = false
+      void updateA.then(() => {
+        updateASettled = true
+      })
       releaseA()
-      await updateA
       await waitUntil(() => seen.includes("B"))
       expect(seen).toEqual(["init", "A", "B"])
       expect(inFlight).toBe(1)
       expect(peak).toBe(1)
+      expect(updateASettled).toBe(false)
       expect(awaitSettled).toBe(false)
       expect(inertiaSettled).toBe(false)
       expect(fiber.inertia).toBeDefined()
 
       releaseB()
+      await updateA
       await updateB
       await pendingAwait
       await pendingInertia

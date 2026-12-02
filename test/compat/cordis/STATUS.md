@@ -44,14 +44,14 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 | `replace.spec.ts`         | 0    | 16   | `registry.replace` / fiber replace                                                                          |
 | `service-dispose.spec.ts` | 11   | 4    | + in-place same-owner provide-replace (partial); logger / concurrent bar / inject reload after replace skip |
 | `shadow.spec.ts`          | 8    | 1    | use/def shadow pairing green; same-name isolate symbol map skipped                                          |
-| `update.spec.ts`          | 3    | 7    | Covers dependency withdrawal, queued update disposal, and update hook isolation                             |
+| `update.spec.ts`          | 13   | 0    | Coalesces to the latest config, including superseded failure and async generators                           |
 
-**Totals (C0–C2b)** · **92 pass · 71 skip · 0 fail** (`bun test test/compat/cordis`).
+**Totals (C0–C2b)** · **102 pass · 64 skip · 0 fail** (`bun test test/compat/cordis`).
 
 ### Suggested unlock order
 
 1. ~~reflect / associate / shadow / service-dispose core / once / Context.is~~
 2. **service-dispose** remainder (concurrent bar unload / cleanup logger / inject reload after in-place replace)
 3. ~~**associate** mixin dotted paths + accessor~~
-4. **fiber** H1 remainder (`update`/`restart`/inertia) → **update** → **replace**
+4. ~~**update** coalescing~~ → **fiber** H1 remainder (`restart`/inertia) → **replace**
 5. **logger** / **decorator** / dispose mid-abort semantics

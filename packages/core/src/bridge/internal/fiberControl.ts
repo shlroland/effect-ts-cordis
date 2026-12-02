@@ -218,13 +218,15 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
     if (mount === undefined) return Promise.resolve(fiber)
     const [config, noSave] = args
     const candidate = args.length === 0 ? mount.config.value : config
-    const resolved = status === "Active" ? instance.resolveConfig(candidate) : candidate
+    // Loading still has a running apply, so a listener can accept the update without a second start.
+    const executing = status === "Active" || status === "Loading"
+    const resolved = executing ? instance.resolveConfig(candidate) : candidate
     const reload = () =>
       runReload(fiber, () => {
         mount.config.value = candidate
       })
     if (!noSave) mount.context.emit("internal/commit", fiber, candidate)
-    const result = status === "Active"
+    const result = executing
       ? mount.context.waterfall(fiber, "internal/update", resolved, reload)
       : reload()
     if (isThenable(result)) {

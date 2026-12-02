@@ -1,31 +1,273 @@
 /**
  * Upstream: cordiverse/cordis@bea04de packages/core/tests/update.spec.ts
- * Compat C2b — imported for skip matrix; unlock when surface lands.
+ * Compat C2b — concurrent updates coalesce onto the latest config.
  */
 import { describe, expect, test } from "bun:test"
 import { FiberState } from "../../../packages/core/src/bridge/FiberState.ts"
 import { type CompatContext, createRoot, destroyRoot } from "./harness.ts"
 
 describe("Update", () => {
-  test.skip("skips superseded loads before executing the component — needs fiber.update / config coalescing API", () =>
-    undefined)
+  test("skips superseded loads before executing the component", async () => {
+    const root = await createRoot()
+    const applied: Array<number> = []
+    try {
+      const fiber = root.plugin((_ctx: CompatContext, config: { value: number }) => {
+        applied.push(config.value)
+      }, { value: 1 })
+      const first = fiber.update({ value: 2 })
+      const second = fiber.update({ value: 3 })
+      await Promise.all([first, second, fiber.await()])
+      expect(applied).toEqual([3])
+      expect(fiber.state).toBe(FiberState.ACTIVE)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
-  test.skip("coalesces updates during unloading — needs fiber.update / config coalescing API", () => undefined)
+  test("coalesces updates during unloading", async () => {
+    const root = await createRoot()
+    const unloading = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const applied: Array<number> = []
+    try {
+      const fiber = root.plugin((_ctx: CompatContext, config: { value: number }) => {
+        applied.push(config.value)
+        return async () => {
+          if (config.value !== 0) return
+          unloading.resolve()
+          await release.promise
+        }
+      }, { value: 0 })
+      await fiber.await()
+      const first = fiber.update({ value: 1 })
+      await unloading.promise
+      const second = fiber.update({ value: 2 })
+      expect(applied).toEqual([0])
+      expect(fiber.state).toBe(FiberState.UNLOADING)
+      release.resolve()
+      await Promise.all([first, second])
+      expect(applied).toEqual([0, 2])
+      expect(fiber.state).toBe(FiberState.ACTIVE)
+    } finally {
+      release.resolve()
+      await destroyRoot(root)
+    }
+  })
 
-  test.skip("cleans up a superseded failure without failing the latest update — needs fiber.update / config coalescing API", () =>
-    undefined)
+  for (const inject of [false, true]) {
+    test(`settles concurrent updates on the latest config (inject: ${inject})`, async () => {
+      const root = await createRoot()
+      const started = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const latestStarted = Promise.withResolvers<void>()
+      const latestRelease = Promise.withResolvers<void>()
+      const applied: Array<number> = []
+      const disposed: Array<number> = []
+      let settled = 0
+      try {
+        root.provide("foo", 1)
+        const fiber = root.plugin({
+          inject: inject ? ["foo"] : [],
+          async apply(ctx: CompatContext, config: { value: number }) {
+            applied.push(config.value)
+            if (inject) expect(ctx.get("foo")).toBe(1)
+            if (config.value === 1) {
+              started.resolve()
+              await release.promise
+            } else if (config.value === 3) {
+              latestStarted.resolve()
+              await latestRelease.promise
+            }
+            return () => {
+              disposed.push(config.value)
+            }
+          }
+        }, { value: 0 })
+        await fiber.await()
+        const first = Promise.resolve(fiber.update({ value: 1 })).then(() => {
+          settled += 1
+        })
+        await started.promise
+        const second = Promise.resolve(fiber.update({ value: 2 })).then(() => {
+          settled += 1
+        })
+        const third = Promise.resolve(fiber.update({ value: 3 })).then(() => {
+          settled += 1
+        })
+        release.resolve()
+        await latestStarted.promise
+        expect(applied).toEqual([0, 1, 3])
+        expect(disposed).toEqual([0, 1])
+        expect(settled).toBe(0)
+        expect(fiber.state).toBe(FiberState.LOADING)
+        latestRelease.resolve()
+        await Promise.all([first, second, third])
+        expect(settled).toBe(3)
+        expect(fiber.config).toEqual({ value: 3 })
+        expect(fiber.state).toBe(FiberState.ACTIVE)
+      } finally {
+        release.resolve()
+        latestRelease.resolve()
+        await destroyRoot(root)
+      }
+    })
+  }
 
-  test.skip("rejects all waiting updates when the latest load fails — needs fiber.update / config coalescing API", () =>
-    undefined)
+  test("cleans up a superseded failure without failing the latest update", async () => {
+    const root = await createRoot()
+    const logged: Array<unknown> = []
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const applied: Array<number> = []
+    const disposed: Array<number> = []
+    try {
+      root.logger.error = (...args: Array<unknown>) => {
+        logged.push(args)
+      }
+      const fiber = root.plugin(async (ctx: CompatContext, config: { value: number }) => {
+        applied.push(config.value)
+        ctx.effect(() => () => {
+          disposed.push(config.value)
+        })
+        if (config.value !== 1) return
+        started.resolve()
+        await release.promise
+        throw new Error("superseded load")
+      }, { value: 1 })
+      await started.promise
+      const updating = fiber.update({ value: 2 })
+      release.resolve()
+      await Promise.all([updating, fiber.await()])
+      expect(applied).toEqual([1, 2])
+      expect(disposed).toEqual([1])
+      expect(logged).toHaveLength(1)
+      expect(fiber.state).toBe(FiberState.ACTIVE)
+    } finally {
+      release.resolve()
+      await destroyRoot(root)
+    }
+  })
 
-  test.skip("stops advancing an outdated async generator and collects its final yield — needs fiber.update / config coalescing API", () =>
-    undefined)
+  test("rejects all waiting updates when the latest load fails", async () => {
+    const root = await createRoot()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const applied: Array<number> = []
+    const disposed: Array<number> = []
+    try {
+      root.logger.error = () => undefined
+      const fiber = root.plugin(async (ctx: CompatContext, config: { value: number }) => {
+        applied.push(config.value)
+        ctx.effect(() => () => {
+          disposed.push(config.value)
+        })
+        if (config.value === 1) {
+          started.resolve()
+          await release.promise
+        } else if (config.value === 2) {
+          throw new Error("latest load failed")
+        }
+      }, { value: 0 })
+      await fiber.await()
+      const first = fiber.update({ value: 1 })
+      await started.promise
+      const second = fiber.update({ value: 2 })
+      const results = Promise.allSettled([first, second])
+      release.resolve()
+      for (const result of await results) {
+        expect(result.status).toBe("rejected")
+        if (result.status === "rejected") {
+          expect((result.reason as Error).message).toBe("latest load failed")
+        }
+      }
+      expect(applied).toEqual([0, 1, 2])
+      expect(disposed).toEqual([0, 1, 2])
+      expect(fiber.state).toBe(FiberState.FAILED)
+    } finally {
+      release.resolve()
+      await destroyRoot(root)
+    }
+  })
 
-  test.skip("waits for dependencies and loads only the latest config — needs fiber.update / config coalescing API", () =>
-    undefined)
+  test("stops advancing an outdated async generator and collects its final yield", async () => {
+    const root = await createRoot()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const events: Array<string> = []
+    try {
+      const fiber = root.plugin(async function*(_ctx: CompatContext, config: { value: number }) {
+        events.push(`load ${config.value}`)
+        if (config.value !== 1) return
+        started.resolve()
+        await release.promise
+        yield () => {
+          events.push("dispose 1")
+        }
+        events.push("outdated continuation")
+      }, { value: 1 })
+      await started.promise
+      const updating = fiber.update({ value: 2 })
+      release.resolve()
+      await updating
+      expect(events).toEqual(["load 1", "dispose 1", "load 2"])
+      expect(fiber.state).toBe(FiberState.ACTIVE)
+    } finally {
+      release.resolve()
+      await destroyRoot(root)
+    }
+  })
 
-  test.skip("does not restart when a listener accepts an update during loading — needs fiber.update / config coalescing API", () =>
-    undefined)
+  test("waits for dependencies and loads only the latest config", async () => {
+    const root = await createRoot()
+    const applied: Array<number> = []
+    try {
+      const fiber = root.plugin({
+        inject: ["foo"],
+        apply(ctx: CompatContext, config: { value: number }) {
+          expect(ctx.get("foo")).toBe("available")
+          applied.push(config.value)
+        }
+      }, { value: 0 })
+      await Promise.all([fiber.update({ value: 1 }), fiber.update({ value: 2 })])
+      expect(fiber.state).toBe(FiberState.PENDING)
+      expect(applied).toEqual([])
+      root.provide("foo", "available")
+      await fiber.await()
+      expect(applied).toEqual([2])
+      expect(fiber.state).toBe(FiberState.ACTIVE)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("does not restart when a listener accepts an update during loading", async () => {
+    const root = await createRoot()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const applied: Array<number> = []
+    const received: Array<number> = []
+    try {
+      const fiber = root.plugin(async (ctx: CompatContext, config: { value: number }) => {
+        applied.push(config.value)
+        ctx.on("internal/update", (next: { value: number }) => {
+          received.push(next.value)
+        })
+        started.resolve()
+        await release.promise
+      }, { value: 1 })
+      await started.promise
+      await fiber.update({ value: 2 })
+      release.resolve()
+      await fiber.await()
+      expect(applied).toEqual([1])
+      expect(received).toEqual([2])
+      expect(fiber.config).toEqual({ value: 2 })
+      expect(fiber.state).toBe(FiberState.ACTIVE)
+    } finally {
+      release.resolve()
+      await destroyRoot(root)
+    }
+  })
 
   test("retains an update across service withdrawal and reactivation", async () => {
     const root = await createRoot()

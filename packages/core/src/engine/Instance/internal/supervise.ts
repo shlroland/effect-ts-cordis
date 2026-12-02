@@ -1,4 +1,4 @@
-import { Deferred, Effect, Exit, Option, Scope, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Option, Scope, Stream } from "effect"
 import * as EngineContext from "../../EngineContext.ts"
 import type * as Events from "../../Events.ts"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
@@ -120,16 +120,19 @@ export const supervise = (
 ) =>
   Effect.forever(
     Effect.gen(function*() {
+      // Cordis `_reload` yields once before execute, so update() calls in the same turn land first.
+      yield* Effect.promise(() => Promise.resolve())
       const ready = waitReady(registry, child, node.requirements, ctx)
-      while (
-        !(yield* Effect.raceFirst(
+      while (true) {
+        const depsReady = yield* Effect.raceFirst(
           Effect.as(ready, true),
           Effect.as(child.reload.wait, false)
-        ))
-      ) {
+        )
+        if (depsReady) break
         const missing = yield* missingKeys(registry, node.requirements, ctx)
-        if (missing.length === 0) break
         yield* child.reload.begin
+        // Deps are ready and a newer config is queued. Load it; do not settle the update yet.
+        if (missing.length === 0) break
         yield* child.updateWaitReason(`waiting for service ${missing.join(", ")}`)
         if ((yield* child.status) === "Failed") yield* child.transition("Pending")
         yield* child.reload.complete(Exit.void)
@@ -162,6 +165,16 @@ export const supervise = (
       )
       if (Exit.isFailure(exit)) {
         yield* Effect.exit(Scope.close(lifetime, exit))
+        // A newer update is already queued. This load's error is logged and does not fail that update.
+        if (child.reload.hasQueued) {
+          const parent = (child as {
+            readonly parent?: { readonly logger?: { readonly error: (reason: unknown) => void } }
+          }).parent
+          parent?.logger?.error(Cause.squash(exit.cause))
+          child.reload.carry()
+          yield* child.transition("Pending")
+          return
+        }
         yield* child.transition("Failed", exit.cause)
         yield* child.reload.complete(exit)
         const retry = registry.changes.pipe(Stream.drop(1), Stream.take(1), Stream.runDrain)

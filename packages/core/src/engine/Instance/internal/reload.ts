@@ -1,4 +1,4 @@
-import { Deferred, Effect, type Exit, Schema } from "effect"
+import { Deferred, Effect, Exit, Schema } from "effect"
 
 export class InstanceDisposed extends Schema.TaggedError<InstanceDisposed>()("InstanceDisposed", {
   name: Schema.String
@@ -9,15 +9,25 @@ interface Request {
   readonly completed: Deferred.Deferred<void, unknown>
 }
 
+const settle = (requests: ReadonlyArray<Request>, exit: Effect.Effect<void, unknown>) => {
+  for (const request of requests) Deferred.doneUnsafe(request.completed, exit)
+}
+
 export const makeReload = (name: string) => {
   const queued: Array<Request> = []
+  // Requests whose load was skipped or superseded. They settle with the latest load.
+  let carried: Array<Request> = []
   let wake = Deferred.makeUnsafe<void>()
   let disposed = false
   let running: Request | undefined
 
   return {
     get pending() {
-      return (queued.at(-1) ?? running)?.completed
+      return (queued.at(-1) ?? running ?? carried.at(-1))?.completed
+    },
+    /** A newer update is waiting, so the load now running is no longer the target. */
+    get hasQueued() {
+      return queued.length > 0
     },
     request: (prepare: () => void): Effect.Effect<void, unknown> =>
       Effect.suspend(() => {
@@ -29,23 +39,44 @@ export const makeReload = (name: string) => {
       }),
     wait: Effect.suspend(() => Deferred.await(wake)),
     begin: Effect.sync(() => {
-      running = queued.shift()
-      if (queued.length === 0) wake = Deferred.makeUnsafe<void>()
-      running?.prepare()
+      if (queued.length === 0) {
+        wake = Deferred.makeUnsafe<void>()
+        return
+      }
+      const latest = queued.at(-1)!
+      carried.push(...queued.slice(0, -1))
+      queued.length = 0
+      wake = Deferred.makeUnsafe<void>()
+      running = latest
+      latest.prepare()
     }),
+    /**
+     * Park the in-flight request so it settles with a newer update.
+     * A plain call, not an Effect: yielding one here stalled the supervise fiber.
+     */
+    carry: () => {
+      if (running === undefined) return
+      carried.push(running)
+      running = undefined
+    },
     complete: (exit: Exit.Exit<void, unknown>) =>
       Effect.sync(() => {
-        if (running === undefined) return
-        const request = running
+        if (queued.length > 0 && Exit.isSuccess(exit)) {
+          if (running !== undefined) carried.push(running)
+          running = undefined
+          return
+        }
+        const requests = running === undefined ? carried : [...carried, running]
+        carried = []
         running = undefined
-        Deferred.doneUnsafe(request.completed, exit)
+        settle(requests, exit)
       }),
     close: Effect.sync(() => {
       disposed = true
       const error = Effect.fail(new InstanceDisposed({ name }))
-      if (running !== undefined) Deferred.doneUnsafe(running.completed, error)
-      for (const request of queued) Deferred.doneUnsafe(request.completed, error)
+      settle(running === undefined ? [...carried, ...queued] : [...carried, running, ...queued], error)
       running = undefined
+      carried = []
       queued.length = 0
     })
   }

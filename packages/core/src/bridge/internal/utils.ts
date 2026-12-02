@@ -124,7 +124,9 @@ export const runDisposable = (dispose: CordisDisposable): Effect.Effect<void> =>
  */
 export const collectEffectResult = (
   raw: unknown,
-  collect: (dispose: CordisDisposable) => void
+  collect: (dispose: CordisDisposable) => void,
+  /** When this becomes true, an async generator stops after the yield already taken. */
+  stale?: () => boolean
 ): void | Promise<void> => {
   if (raw == null) {
     return
@@ -135,16 +137,22 @@ export const collectEffectResult = (
   }
   if (isThenable(raw)) {
     return Promise.resolve(raw).then((value) => {
-      const nested = collectEffectResult(value, collect)
+      const nested = collectEffectResult(value, collect, stale)
       return isThenable(nested) ? nested : undefined
     }) as Promise<void>
   }
   if (Predicate.isObject(raw) && Symbol.asyncIterator in (raw as object)) {
     return (async () => {
-      for await (const item of raw as unknown as AsyncIterable<unknown>) {
-        const nested = collectEffectResult(item, collect)
-        if (isThenable(nested)) {
-          await nested
+      const iterator = (raw as unknown as AsyncIterable<unknown>)[Symbol.asyncIterator]()
+      while (true) {
+        const step = await iterator.next()
+        if (step.done) return
+        const nested = collectEffectResult(step.value, collect, stale)
+        if (isThenable(nested)) await nested
+        // A newer update owns the fiber. Keep this yield and do not resume the generator.
+        if (stale?.()) {
+          await iterator.return?.(undefined)
+          return
         }
       }
     })()
@@ -152,7 +160,7 @@ export const collectEffectResult = (
   if (Predicate.isObject(raw) && Symbol.iterator in (raw as object)) {
     const pending: Array<Promise<void>> = []
     for (const item of raw as unknown as Iterable<unknown>) {
-      const nested = collectEffectResult(item, collect)
+      const nested = collectEffectResult(item, collect, stale)
       if (isThenable(nested)) {
         pending.push(nested)
       }
