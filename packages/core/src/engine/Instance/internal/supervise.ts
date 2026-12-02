@@ -6,7 +6,7 @@ import type { PluginService } from "../../Plugin/internal/service.ts"
 import * as Registry from "../../Registry/internal/core.ts"
 import type { RealmLabel, Registry as RegistryService } from "../../Registry/internal/core.ts"
 import { type CommittedView, isStale, missingKeys, snapshot } from "./committed.ts"
-import { dispose, type Instance, isHoldRetry } from "./lifecycle.ts"
+import { dispose, type Instance, isDisposeRequested, isHoldRetry } from "./lifecycle.ts"
 import { load } from "./load.ts"
 
 type Requirements = PluginNode<any, any, any>["requirements"]
@@ -147,8 +147,16 @@ export const supervise = (
       }
       yield* child.reload.begin
 
+      if (isDisposeRequested(child)) {
+        yield* child.reload.complete(Exit.void)
+        return yield* Effect.never
+      }
       yield* clearWaitReason(child)
       yield* child.transition("Loading")
+      if (isDisposeRequested(child)) {
+        yield* child.reload.complete(Exit.void)
+        return yield* Effect.never
+      }
 
       const lifetime = yield* Scope.fork(child.scope)
       // Tickets before fork(activeScope): LIFO close runs close(active) first.

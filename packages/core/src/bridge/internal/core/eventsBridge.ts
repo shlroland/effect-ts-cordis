@@ -1,5 +1,7 @@
 import { Effect, Option, Scope } from "effect"
 import * as Events from "../../../engine/Events.ts"
+import type * as Instance from "../../../engine/Instance.ts"
+import { addSyncStatusListener } from "../lifecycleEvents.ts"
 import { cordisArgs, eventFilter, isCordisArgs, runImmediate, toEffect } from "../utils.ts"
 import type { createEffectApi } from "./effect.ts"
 import type { Context, EventArguments } from "./types.ts"
@@ -33,6 +35,15 @@ export const createEventsBridge = (
       const accepts: unknown = Reflect.get(receiver, eventFilter)
       return typeof accepts !== "function" || Boolean(Reflect.apply(accepts, receiver, [context]))
     }
+    const prepend = typeof options === "boolean" ? options : options?.prepend === true
+    let removeSync: (() => void) | undefined
+    if (name === "internal/status") {
+      const call = (fiber: Instance.Instance, oldState: number) => {
+        if (once) removeSync?.()
+        Reflect.apply(listener, null, [fiber, oldState])
+      }
+      removeSync = addSyncStatusListener(sharedEvents, call, prepend)
+    }
     return effect((scope) => {
       Effect.runSync(
         events.on(name, (payload, next) => {
@@ -41,13 +52,16 @@ export const createEventsBridge = (
             Reflect.apply(listener, receiver, next === undefined ? args : [...args, () => runImmediate(next())])
           )
         }, {
-          prepend: typeof options === "boolean" ? options : options?.prepend,
+          prepend,
           once,
           filter: global ? undefined : filter
         }).pipe(
           Effect.provideService(Scope.Scope, scope)
         )
       )
+      if (removeSync !== undefined) {
+        Effect.runSync(Scope.addFinalizer(scope, Effect.sync(removeSync)))
+      }
     })
   }
 

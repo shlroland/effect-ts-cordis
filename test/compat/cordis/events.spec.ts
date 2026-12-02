@@ -174,6 +174,4 @@ describe("Events", () => {
       await destroyRoot(root)
     }
   })
-
-  test.skip("logger warn paths — no Cordis logger", () => undefined)
 })

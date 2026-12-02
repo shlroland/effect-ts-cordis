@@ -91,7 +91,28 @@ export interface Instance {
   readonly updateWaitReason: (reason: string | Option.Option<string>) => Effect.Effect<void>
 }
 
-/** Internal: mark Disposed + publish before Scope close. */
+const statusTaps = new WeakMap<Instance, Array<(from: InstanceStatus, to: InstanceStatus) => void>>()
+
+/** Run `tap` synchronously inside status changes, before the current turn yields. */
+export const tapStatus = (
+  instance: Instance,
+  tap: (from: InstanceStatus, to: InstanceStatus) => void
+): () => void => {
+  const list = statusTaps.get(instance) ?? []
+  list.push(tap)
+  statusTaps.set(instance, list)
+  return () => {
+    const current = statusTaps.get(instance)
+    if (current === undefined) return
+    const next = current.filter((entry) => entry !== tap)
+    if (next.length === 0) statusTaps.delete(instance)
+    else statusTaps.set(instance, next)
+  }
+}
+
+const runStatusTaps = (instance: Instance, from: InstanceStatus, to: InstanceStatus) => {
+  for (const tap of statusTaps.get(instance) ?? []) tap(from, to)
+}
 const disposeAnnounce = new WeakMap<Instance, Effect.Effect<void>>()
 
 /**
@@ -102,11 +123,22 @@ const disposeAnnounce = new WeakMap<Instance, Effect.Effect<void>>()
 const disposingInstances = new WeakSet<Instance>()
 
 /**
- * Instances that recover from failure through an explicit reload request.
+ * Set synchronously when disposal is requested, before the dispose effect runs.
+ * A fiber queued behind a sibling can see this and skip its body.
  */
+const disposeRequested = new WeakSet<Instance>()
+
+/** Instances that recover from failure through an explicit reload request. */
 const holdRetryInstances = new WeakSet<Instance>()
 
 export const isDisposing = (instance: Instance): boolean => disposingInstances.has(instance)
+
+/** Mark an instance so a not-yet-started load will not run its body. */
+export const requestDispose = (instance: Instance): void => {
+  disposeRequested.add(instance)
+}
+
+export const isDisposeRequested = (instance: Instance): boolean => disposeRequested.has(instance)
 
 export const setHoldRetry = (instance: Instance, hold: boolean): void => {
   if (hold) {
@@ -153,6 +185,7 @@ export const make = Effect.fnUntraced(function*(
       failure: to === "Failed" ? Option.fromUndefinedOr(failure) : Option.none()
     }))
     yield* PubSub.publish(hub, { _tag: "StatusChanged", from: current, to })
+    runStatusTaps(self, current, to)
   })
 
   const announceDispose = Effect.gen(function*() {
@@ -163,6 +196,7 @@ export const make = Effect.fnUntraced(function*(
     const from = (yield* SubscriptionRef.get(state)).status
     yield* SubscriptionRef.update(state, (view) => ({ ...view, status: "Disposed" as const }))
     yield* PubSub.publish(hub, { _tag: "StatusChanged", from, to: "Disposed" })
+    runStatusTaps(self, from, "Disposed")
   })
 
   self = {
@@ -205,6 +239,7 @@ export const make = Effect.fnUntraced(function*(
 })
 
 export const dispose = Effect.fnUntraced(function*(instance: Instance): Effect.fn.Return<void> {
+  requestDispose(instance)
   const current = yield* instance.status
   if (current === "Disposed") {
     return

@@ -1,4 +1,5 @@
 import { Effect, Exit, Option } from "effect"
+import { types } from "node:util"
 import * as Instance from "../../../engine/Instance.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
@@ -195,6 +196,18 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
           return (...args: Array<unknown>) => Reflect.apply(value, receiver, args)
         }
         return value.bind(target)
+      }
+
+      // Cordis `extend({ baz })` puts data on the prototype chain. A reassembled
+      // child context keeps that bag even though it is a new proxy.
+      if (typeof prop === "string" && parentContext !== undefined) {
+        let current: object | null = parentContext
+        while (current !== null && current !== Object.prototype && !types.isProxy(current)) {
+          if (Object.hasOwn(current, prop)) {
+            return Reflect.get(current, prop, receiver)
+          }
+          current = Object.getPrototypeOf(current)
+        }
       }
 
       const accessCtx = (receiver ?? getCtx()) as Context

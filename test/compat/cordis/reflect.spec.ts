@@ -1,10 +1,11 @@
 /**
  * Upstream: cordiverse/cordis@bea04de packages/core/tests/reflect.spec.ts
- * Compat C2b — unlock access gates / inactive ctx; remainder still skipped.
+ * Compat C2b — access gates, extended properties, and dispose during notification.
  */
-import { describe, expect, test } from "bun:test"
+import { describe, expect, mock, test } from "bun:test"
 import { types } from "node:util"
 import * as Context from "../../../packages/core/src/bridge/Context.ts"
+import { FiberState } from "../../../packages/core/src/bridge/FiberState.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 
 describe("Reflect", () => {
@@ -47,7 +48,33 @@ describe("Reflect", () => {
     }
   })
 
-  test.skip("service injection — needs warn + logger + mixin get semantics", () => undefined)
+  test("service injection", async () => {
+    const root = await createRoot()
+    const warn = mock(() => undefined)
+    root.logger.warn = warn
+    try {
+      root.mixin("foo", ["bar"])
+      root.provide("foo")
+      root.set("foo", { bar: 1 })
+
+      expect(root.get("foo")).toBeTruthy()
+      expect(root.get("bar")).toBeUndefined()
+      expect(root.extend({ baz: 1 }).get("baz")).toBeUndefined()
+
+      await root.inject(["foo"], async (ctx: CompatContext) => {
+        warn.mockClear()
+        expect(warn.mock.calls).toHaveLength(0)
+
+        await ctx.extend({ baz: 2 }).use((inner: CompatContext) => {
+          warn.mockClear()
+          expect((inner as CompatContext & { baz: number }).baz).toBe(2)
+          expect(warn.mock.calls).toHaveLength(0)
+        })
+      })
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test("access error", async () => {
     const root = await createRoot()
@@ -114,8 +141,25 @@ describe("Reflect", () => {
     }
   })
 
-  test.skip(
-    "does not load a fiber disposed during service notification — needs internal/status + mid-notify dispose",
-    () => undefined
-  )
+  test("does not load a fiber disposed during service notification", async () => {
+    const root = await createRoot()
+    const apply = mock((_ctx: CompatContext, _config: { id: number }) => undefined)
+    const component = { inject: ["foo"], apply }
+    try {
+      const fiber1 = root.use(component, { id: 1 }) as CompatFiber
+      const fiber2 = root.use(component, { id: 2 }) as CompatFiber
+      root.on("internal/status", (fiber: CompatFiber) => {
+        if (fiber === Object.getPrototypeOf(fiber1) && fiber.state === FiberState.LOADING) {
+          void fiber2.dispose()
+        }
+      })
+
+      root.provide("foo", {})
+      await fiber1
+      expect(apply.mock.calls.map((call) => (call as Array<{ id: number }>)[1]?.id)).toEqual([1])
+      expect(fiber2.state).toBe(FiberState.DISPOSED)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 })

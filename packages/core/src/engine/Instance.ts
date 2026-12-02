@@ -6,9 +6,12 @@ export {
   type Instance,
   type InstanceLifecycleEvent,
   InstanceStatus,
+  isDisposeRequested,
   isDisposing,
   isHoldRetry,
   make,
-  setHoldRetry
+  requestDispose,
+  setHoldRetry,
+  tapStatus
 } from "./Instance/internal/lifecycle.ts"
 export { use, type UseOptions } from "./Instance/internal/use.ts"

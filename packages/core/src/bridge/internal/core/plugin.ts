@@ -8,7 +8,7 @@ import * as Registry from "../../../engine/Registry.ts"
 import { unwrapShadow } from "../contextShadow.ts"
 import { asCordisFiber, type CordisFiber } from "../fiberControl.ts"
 import { getFiberInjectMeta, resolveInject, setFiberInject } from "../fiberInject.ts"
-import { attachCordisLifecycle } from "../lifecycleEvents.ts"
+import { attachCordisLifecycle, bindCordisStatus } from "../lifecycleEvents.ts"
 import {
   type ComponentConfig,
   componentRuntimeParts,
@@ -131,6 +131,7 @@ export const createComponentRegistry = (
           setHoldRetry(instance, true)
           const handle = asCordisFiber(instance, registry, { config, context: parent })
           Reflect.set(instance, "ctx", parent.extend({ fiber: instance }))
+          bindCordisStatus(instance, events)
           let runtime = runtimes.get(callback)
           if (runtime === undefined) {
             runtime = { name: displayName, callback, Config: target.Config, fibers: new Set() }

@@ -3,7 +3,7 @@ import type * as Instance from "../../../engine/Instance.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import { launch as appLaunch, type Launched } from "../../../runtime/App.ts"
 import { markRootFiber } from "../fiberInject.ts"
-import { attachCordisLifecycle } from "../lifecycleEvents.ts"
+import { attachCordisLifecycle, bindCordisStatus } from "../lifecycleEvents.ts"
 import { assemble } from "./assemble.ts"
 import type { Context } from "./types.ts"
 
@@ -26,6 +26,7 @@ export const from = (launched: Launched): Effect.Effect<Context, never, Scope.Sc
     const runtimeScope = yield* Scope.Scope
     yield* ensureRootActive(launched.root).pipe(Effect.orDie)
     markRootFiber(launched.root)
+    bindCordisStatus(launched.root, launched.events)
     yield* attachCordisLifecycle(launched.root, launched.events).pipe(
       Effect.forkIn(launched.root.scope)
     )

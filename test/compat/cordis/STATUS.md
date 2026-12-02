@@ -12,7 +12,7 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 
 | File                | Pass | Skip | Notes                                                    |
 | ------------------- | ---- | ---- | -------------------------------------------------------- |
-| `events.spec.ts`    | 9    | 3    | Includes receiver filtering and async waterfall          |
+| `events.spec.ts`    | 9    | 2    | Includes receiver filtering and async waterfall          |
 | `component.spec.ts` | 8    | 4    | Includes plain-class `Service.init` and component lookup |
 | `invoke.spec.ts`    | 2    | 0    | Callable + use-site intercept + callable shadow          |
 | `service.spec.ts`   | 4    | 0    | provide + traceable Counter + `ctx.accessor`             |
@@ -33,13 +33,13 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 | `decorator.spec.ts`       | 1    | 0    | `@Inject` on a class method waits for the service, then disposes with it                 |
 | `fiber.spec.ts`           | 27   | 0    | Inertia, config validation, component/dispose errors, and in-place inject reload         |
 | `logger.spec.ts`          | 11   | 0    | Facade over the kernel logger: buffer, exporters, caller and intercept names             |
-| `reflect.spec.ts`         | 4    | 2    | `Context.is` + access gates; logger mixin / mid-notify dispose skipped                   |
+| `reflect.spec.ts`         | 6    | 0    | Access gates, extended-context properties, and dispose during service notification       |
 | `replace.spec.ts`         | 16   | 0    | `registry.replace` moves fibers onto a new component and forwards later mounts           |
 | `service-dispose.spec.ts` | 15   | 0    | Dependents drain before the provider, including concurrent siblings and in-place replace |
 | `shadow.spec.ts`          | 9    | 0    | use/def shadow pairing; same-name provisions resolve at the definition site              |
 | `update.spec.ts`          | 13   | 0    | Coalesces to the latest config, including superseded failure and async generators        |
 
-**Totals (C0–C2b)** · **156 pass · 10 skip · 0 fail** (`bun test test/compat/cordis`).
+**Totals (C0–C2b)** · **158 pass · 7 skip · 0 fail** (`bun test test/compat/cordis`).
 
 ### Suggested unlock order
 

@@ -177,6 +177,7 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
         if (disposal === undefined) {
           const completion = Promise.withResolvers<void>()
           disposal = completion.promise
+          Instance.requestDispose(fiber)
           void Effect.runPromise(dispose).then(completion.resolve, completion.reject)
         }
         return disposal
