@@ -106,8 +106,10 @@ const awaitSettled = Effect.fn("Cordis.await")(
   }
 )
 
-const runReload = (fiber: Instance.Instance, prepare: () => void) =>
-  Effect.runPromise(fiber.reload.request(prepare)).then(() => fiber)
+const runReload = (fiber: Instance.Instance, prepare: () => void) => {
+  const completed = fiber.reload.enqueue(prepare)
+  return Effect.runPromise(Deferred.await(completed)).then(() => fiber)
+}
 
 /**
  * Attach Cordis control getters on the Instance (and return an Object.create

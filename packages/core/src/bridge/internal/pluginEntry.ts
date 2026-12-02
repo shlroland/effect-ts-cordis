@@ -115,18 +115,19 @@ const componentBody = (component: CordisComponent) => {
     : (ctx: Context, config: unknown): unknown => component.apply(ctx, config)
 }
 
-export const componentToGraph = (
+export type ComponentConfig = { value: unknown; effective?: unknown }
+
+/** Effect and service names for one component, reading `config` in place so a replacement keeps the fiber's config. */
+export const componentRuntimeParts = (
   component: CordisComponent,
   parentCtx: Context,
-  initialConfig?: unknown,
+  config: ComponentConfig,
   extraInject: ReadonlyArray<string> = []
 ) => {
   const body = componentBody(component)
-  const config: { value: unknown; effective?: unknown } = { value: initialConfig }
-  // The component's own `inject`, then the names an outside entry adds. A name listed twice is required once.
   const names = [...new Set([...componentInject(component), ...extraInject])]
-  const requires = names.map((name) => Plugin.service(name))
-  const graph = Plugin.gen(requires, function*() {
+  const requirements = names.map((name) => Plugin.service(name))
+  const effect = Effect.gen(function*() {
     const scope = yield* Scope.Scope
     const fiber = yield* Instance.Current
     const ctx = parentCtx.extend({ fiber, activeScope: scope })
@@ -162,7 +163,21 @@ export const componentToGraph = (
           : Effect.void
       )
     )
-  }) as Plugin.PluginGraph<never, never, never>
+  })
+  return { requirements, effect }
+}
+
+export const componentToGraph = (
+  component: CordisComponent,
+  parentCtx: Context,
+  initialConfig?: unknown,
+  extraInject: ReadonlyArray<string> = []
+) => {
+  const config: ComponentConfig = { value: initialConfig }
+  const { requirements, effect } = componentRuntimeParts(component, parentCtx, config, extraInject)
+  const graph = Plugin.makeGraph([
+    { requirements, provides: [], effect }
+  ]) as Plugin.PluginGraph<never, never, never>
   return { graph, config }
 }
 

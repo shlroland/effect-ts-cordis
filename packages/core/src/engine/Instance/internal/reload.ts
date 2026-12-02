@@ -21,6 +21,17 @@ export const makeReload = (name: string) => {
   let disposed = false
   let running: Request | undefined
 
+  const enqueue = (prepare: () => void): Deferred.Deferred<void, unknown> => {
+    const completed = Deferred.makeUnsafe<void, unknown>()
+    if (disposed) {
+      Deferred.doneUnsafe(completed, Effect.fail(new InstanceDisposed({ name })))
+      return completed
+    }
+    queued.push({ prepare, completed })
+    Deferred.doneUnsafe(wake, Effect.void)
+    return completed
+  }
+
   return {
     get pending() {
       return (queued.at(-1) ?? running ?? carried.at(-1))?.completed
@@ -29,14 +40,10 @@ export const makeReload = (name: string) => {
     get hasQueued() {
       return queued.length > 0
     },
+    /** Queue a reload before the caller continues, so `inertia` is visible immediately. */
+    enqueue,
     request: (prepare: () => void): Effect.Effect<void, unknown> =>
-      Effect.suspend(() => {
-        if (disposed) return Effect.fail(new InstanceDisposed({ name }))
-        const completed = Deferred.makeUnsafe<void, unknown>()
-        queued.push({ prepare, completed })
-        Deferred.doneUnsafe(wake, Effect.void)
-        return Deferred.await(completed)
-      }),
+      Effect.sync(() => Deferred.await(enqueue(prepare))).pipe(Effect.flatten),
     wait: Effect.suspend(() => Deferred.await(wake)),
     begin: Effect.sync(() => {
       if (queued.length === 0) {
