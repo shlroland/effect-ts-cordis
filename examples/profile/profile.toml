@@ -1,0 +1,5 @@
+bundles = ["profile-base"]
+
+[[overrides]]
+id = "storage"
+config = { root = "second" }

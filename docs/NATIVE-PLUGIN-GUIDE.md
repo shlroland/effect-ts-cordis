@@ -31,3 +31,13 @@ bun examples/mixed-plugin-demo.ts
 ## 挂载现有 Cordis 插件
 
 在宿主入口调用 `Context.from(launched)`，再用 `ctx.plugin` 挂载 Cordis 插件。按相同的服务键和服务接口接入 Registry。示例里的 Cordis 插件提供 Database，原生 Bot 通过 `yield* Database` 使用它。Cordis 消费者通过 `ctx.inject` 等待原生插件提供的查询结果。替换 Cordis Database 后，消费者会显示新结果。[混合宿主示例](../examples/mixed-plugin-demo.ts) · [混合宿主测试](../test/bridge/gold-path.test.ts)
+
+## 用 TOML 组合原生插件
+
+运行 `bun examples/profile-demo.ts --toml`。示例从 `profile.toml` 选择 `profile-base`，读取 bundle 的插件条目，覆盖存储配置，再调用存储服务。 [Profile 示例](../examples/profile/profile.toml) · [Bundle 示例](../examples/profile/bundles/profile-base/bundle.toml)
+
+- 在 `profile.toml` 的 `bundles` 列出要加载的 bundle 包名。Loader 按列表顺序读每个包根目录下的 `bundle.toml`，最后应用 profile 自己的条目。
+- 在 `[[plugins]]` 中声明唯一的 `id` 和插件包名 `name`。可用 `config` 传入 JSON 兼容的 TOML 表，用 `disabled` 启停条目，用 `inject` 列出要等待的服务名。
+- 在 `[[overrides]]` 中按 `id` 覆盖已声明的条目。`config` 替换整个配置表，`disabled` 单独覆盖启停状态。同一文件先应用 `[[plugins]]`，再应用 `[[overrides]]`。
+
+宿主用 `readTomlProfile` 读取配置，把 `base` 和 `layers` 传给 `loadProfile`。已安装的插件可以用 `resolvePackageDirs` 查找，插件包通过 `main` 指向导出 `plugin` 的模块。开发时可用 `watchProfile({ dir, format: "toml", packageDirs })` 监听 profile 和已加载的 bundle。DSH profile 继续用 `readProfileLayers` 读取 YAML。 [TOML 入口](../packages/loader/src/TomlProfile.ts) · [包解析](../packages/loader/src/Resolve.ts)

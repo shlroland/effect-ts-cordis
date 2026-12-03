@@ -37,3 +37,4 @@ export {
 } from "./Patch.ts"
 export { loadPlugin, PluginModuleError } from "./PluginModule.ts"
 export { PackageResolveError, resolveBundleDir, resolvePackageDirs } from "./Resolve.ts"
+export { readTomlProfile, TomlProfileError } from "./TomlProfile.ts"

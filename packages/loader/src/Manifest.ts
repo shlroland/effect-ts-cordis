@@ -28,7 +28,7 @@ export type SkippedBundle = {
 }
 
 export interface ProfileLayers {
-  /** Entries from `cordis.yml`. An absent file is an empty list. */
+  /** Entries to mount before applying configuration layers. */
   readonly base: ReadonlyArray<Entry>
   readonly layers: ReadonlyArray<ReadonlyArray<Patch>>
   readonly skipped: ReadonlyArray<SkippedBundle>

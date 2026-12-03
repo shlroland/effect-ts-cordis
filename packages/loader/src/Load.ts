@@ -30,6 +30,7 @@ import { readProfileLayers } from "./Manifest.ts"
 import { make as makeModuleCache, ModuleCache } from "./ModuleCache.ts"
 import { applyPatches, type Entry, type Patch, type PatchWarning } from "./Patch.ts"
 import { loadPlugin, type PluginExport, type PluginModuleError } from "./PluginModule.ts"
+import { readTomlProfile } from "./TomlProfile.ts"
 
 /** A mounted entry after `!!js` is resolved. `disabled` is gone because a disabled entry never reaches a factory. */
 export interface ResolvedEntry {
@@ -490,13 +491,16 @@ export const reloadProfile = Effect.fnUntraced(function*(
   return profileFrom(planned, running, launched, current.moduleCache, rolledBack)
 })
 
-export const watchProfile = (
-  options: ProfileOptions & {
-    readonly dir: string
-    readonly installAnchor?: string
-    readonly resolveBundle?: (packageName: string) => string | undefined
-  }
-) => watchBody(options).pipe(Effect.provide(layer))
+type WatchProfileOptions = Omit<ProfileOptions, "layers"> & {
+  readonly layers?: ProfileOptions["layers"]
+  readonly dir: string
+  readonly installAnchor?: string
+  readonly resolveBundle?: (packageName: string) => string | undefined
+  /** Select the native `profile.toml` reader. Omit for DSH profiles. */
+  readonly format?: "toml" | "dsh"
+}
+
+export const watchProfile = (options: WatchProfileOptions) => watchBody(options).pipe(Effect.provide(layer))
 
 const samePaths = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
   left.length === right.length && left.every((path, index) => path === right[index])
@@ -569,15 +573,10 @@ const watchPackage = (
   )
 }
 
-const watchBody = Effect.fnUntraced(function*(
-  options: ProfileOptions & {
-    readonly dir: string
-    readonly installAnchor?: string
-    readonly resolveBundle?: (packageName: string) => string | undefined
-  }
-) {
+const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
   const fs = yield* FileSystem.FileSystem
-  const read = readProfileLayers({
+  const readProfile = options.format === "toml" ? readTomlProfile : readProfileLayers
+  const read = readProfile({
     dir: options.dir,
     ...(options.installAnchor === undefined ? {} : { installAnchor: options.installAnchor }),
     ...(options.resolveBundle === undefined ? {} : { resolveBundle: options.resolveBundle })

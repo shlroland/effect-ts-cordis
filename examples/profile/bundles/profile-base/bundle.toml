@@ -1,0 +1,13 @@
+[[plugins]]
+id = "timer"
+name = "timer"
+
+[[plugins]]
+id = "storage-json"
+name = "storage-json"
+config = { backend = "json" }
+
+[[plugins]]
+id = "storage"
+name = "storage"
+config = { root = "first" }

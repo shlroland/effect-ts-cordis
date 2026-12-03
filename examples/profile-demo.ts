@@ -1,19 +1,21 @@
-import { layer, loadProfile, readProfileLayers } from "@etsc/loader"
+import { layer, loadProfile, readProfileLayers, readTomlProfile } from "@etsc/loader"
 import { Effect } from "effect"
 import assert from "node:assert/strict"
 import { join } from "node:path"
 import { profileCatalog, Storage, StorageJson, Timer } from "./profile-plugins.ts"
 
 const dir = join(import.meta.dir, "profile")
+const readProfile = process.argv.includes("--toml") ? readTomlProfile : readProfileLayers
 
 const demo = Effect.gen(function*() {
-  const profile = yield* readProfileLayers({
+  const profile = yield* readProfile({
     dir,
     resolveBundle: (packageName) => join(dir, "bundles", packageName)
   })
   assert.deepEqual(profile.skipped, [])
   const loaded = yield* loadProfile({
     name: "profile-demo",
+    base: profile.base,
     layers: profile.layers,
     catalog: profileCatalog()
   })
