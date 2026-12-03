@@ -1,0 +1,3 @@
+- insert:
+    - id: native-runtime
+      name: "@etsc/mixed-runtime-plugins"

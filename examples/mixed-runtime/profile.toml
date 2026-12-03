@@ -1,0 +1,28 @@
+[[plugins]]
+id = "dsh-sessions"
+name = "@deepseek-ai/dsh-session"
+
+[[plugins]]
+id = "session-projections"
+name = "@deepseek-ai/dsh-session-projection"
+
+[[plugins]]
+id = "system-prompt"
+name = "@deepseek-ai/dsh-system-prompt"
+
+[[plugins]]
+id = "native-runtime"
+name = "@etsc/mixed-runtime-plugins"
+
+[[plugins]]
+id = "cordis-tools"
+name = "@etsc/mixed-runtime-example"
+
+[[plugins]]
+id = "executor"
+name = "@deepseek-ai/dsh-tool-executor-native"
+
+[[plugins]]
+id = "workspace-dependencies"
+name = "@deepseek-ai/dsh-tool-workspace-dependencies"
+config = { source = "PAYLOAD_PATH" }

@@ -80,16 +80,8 @@ const readPlugin = Effect.fnUntraced(function*(dir: string) {
   }
   if (!Predicate.isObject(mod)) return undefined
   if (typeof mod.plugin === "function") return { _tag: "Factory", factory: mod.plugin as PluginFactory } as const
-  const unwrapped = unwrapExports(mod)
-  if (unwrapped !== mod) {
-    const component = componentFrom(unwrapped)
-    if (component !== undefined) return { _tag: "Component", component } as const
-  }
-  if (typeof mod.apply === "function") {
-    // The function, not the module namespace. The facade constructs a `function` declaration with `new`, as DSH does.
-    return { _tag: "Component", component: mod.apply as Cordis.CordisComponent } as const
-  }
-  return undefined
+  const component = componentFrom(unwrapExports(mod)) ?? componentFrom(mod)
+  return component === undefined ? undefined : { _tag: "Component", component } as const
 })
 
 export const loadPlugin = (dir: string) => readPlugin(dir).pipe(Effect.provide(layer))

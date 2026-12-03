@@ -197,4 +197,21 @@ describe("reloadProfile with a changed plugin package", () => {
       }))
     expect(unknown).toEqual([{ _tag: "UnknownPlugin", id: "desk", name: "hot-room" }])
   })
+
+  test("validates config declared next to a named apply before mounting", async () => {
+    const loaded = await run(
+      `
+export const Config = {
+  "~standard": { version: 1, vendor: "test", validate() { return { value: { version: "from config" } } } }
+}
+export function apply(ctx, config) { ctx.provide("hot-room", { version: config.version }) }
+`,
+      (pkg) =>
+        Effect.gen(function*() {
+          const profile = yield* loadProfile(optionsFor(pkg))
+          return yield* profile.launched.registry.get(HotRoom)
+        })
+    )
+    expect(loaded.version).toBe("from config")
+  })
 })

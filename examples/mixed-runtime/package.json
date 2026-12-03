@@ -1,0 +1,22 @@
+{
+  "name": "@etsc/mixed-runtime-example",
+  "private": true,
+  "type": "module",
+  "main": "./Adapter.ts",
+  "dependencies": {
+    "@deepseek-ai/dsh-llm": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-scope": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-session": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-session-projection": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-tool-executor-native": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-tool-workspace-dependencies": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.2",
+    "@etsc/agent-runtime": "workspace:*",
+    "@etsc/app-boot": "workspace:*",
+    "@etsc/core": "workspace:*",
+    "@etsc/mixed-runtime-plugins": "workspace:*",
+    "effect": "^4.1.4",
+    "zod": "4.6.6"
+  }
+}

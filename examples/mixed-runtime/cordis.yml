@@ -1,0 +1,13 @@
+- id: dsh-sessions
+  name: "@deepseek-ai/dsh-session"
+- id: session-projections
+  name: "@deepseek-ai/dsh-session-projection"
+- id: system-prompt
+  name: "@deepseek-ai/dsh-system-prompt"
+- id: cordis-tools
+  name: "@etsc/mixed-runtime-example"
+- id: executor
+  name: "@deepseek-ai/dsh-tool-executor-native"
+- id: workspace-dependencies
+  name: "@deepseek-ai/dsh-tool-workspace-dependencies"
+  config: {"source": "PAYLOAD_PATH"}

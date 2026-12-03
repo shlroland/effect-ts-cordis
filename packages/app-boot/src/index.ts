@@ -1,4 +1,4 @@
-import { layer, loadProfile, readTomlProfile, resolvePackageDirs } from "@etsc/loader"
+import { layer, loadProfile, readProfileLayers, readTomlProfile, resolvePackageDirs } from "@etsc/loader"
 import { Effect, Exit, Schema, Scope } from "effect"
 import { basename, join, resolve } from "node:path"
 
@@ -17,10 +17,12 @@ export const boot = Effect.fnUntraced(function*(options: {
   readonly profileDir: string
   readonly installAnchor?: string
   readonly name?: string
+  readonly format?: "toml" | "dsh"
 }) {
   const dir = resolve(options.profileDir)
   const installAnchor = resolve(options.installAnchor ?? join(dir, "package.json"))
-  const profile = yield* readTomlProfile({ dir, installAnchor })
+  const readProfile = options.format === "dsh" ? readProfileLayers : readTomlProfile
+  const profile = yield* readProfile({ dir, installAnchor })
   const packageDirs = yield* resolvePackageDirs({ profileDir: dir, installAnchor })
   const parent = yield* Effect.scope
 
@@ -30,7 +32,8 @@ export const boot = Effect.fnUntraced(function*(options: {
       return yield* restore(Effect.gen(function*() {
         const loaded = yield* loadProfile({ ...profile, packageDirs, name: options.name ?? basename(dir) })
         if (loaded.unknown.length > 0) {
-          return yield* new UnknownProfilePlugins({ path: join(dir, "profile.toml"), entries: loaded.unknown })
+          const path = join(dir, options.format === "dsh" ? "cordis.yml" : "profile.toml")
+          return yield* new UnknownProfilePlugins({ path, entries: loaded.unknown })
         }
         return loaded
       })).pipe(

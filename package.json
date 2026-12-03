@@ -4,7 +4,9 @@
   "type": "module",
   "workspaces": {
     "packages": [
-      "packages/*"
+      "packages/*",
+      "examples/mixed-runtime",
+      "examples/mixed-runtime/runtime"
     ]
   },
   "scripts": {
