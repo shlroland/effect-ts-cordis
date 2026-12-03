@@ -1,6 +1,7 @@
-import { Plugin } from "@etsc/core"
+import { Cordis, Plugin } from "@etsc/core"
 import { Effect, Schema, type Scope } from "effect"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "effect/StandardSchema"
+import { randomUUID } from "node:crypto"
 
 export interface ToolDefinition {
   readonly name: string
@@ -10,7 +11,7 @@ export interface ToolDefinition {
 
 type Handler<A> = (input: A) => Effect.Effect<Schema.Json, ToolError>
 
-export interface CordisToolDefinition {
+interface CordisToolDefinition {
   readonly name: string
   readonly description: string
   readonly parameters: Schema.JsonObject
@@ -24,7 +25,7 @@ export interface CordisToolDefinition {
   readonly timeoutMs?: number
 }
 
-export interface ToolRegistration {
+interface ToolRegistration {
   readonly definition: CordisToolDefinition
   readonly when?: (context: unknown) => boolean | Promise<boolean>
   readonly run?: Handler<Schema.Json>
@@ -90,8 +91,7 @@ interface CordisDispatch {
   readonly execute: (name: string, input: Schema.Json, signal: AbortSignal) => Promise<unknown>
 }
 
-function makeTools() {
-  let dispatch: CordisDispatch | undefined
+function makeTools(dispatch?: CordisDispatch) {
   const global = new Map<string, ToolRegistration>()
   const scoped = new WeakMap<object, Map<string, ToolRegistration>>()
   const restrictions = new WeakMap<object, Set<(name: string) => boolean>>()
@@ -196,13 +196,12 @@ function makeTools() {
       if (tool === undefined || tool.when !== undefined) {
         return yield* new ToolError({ message: `Unknown tool: ${name}` })
       }
-      const current = dispatch
-      if (current === undefined) {
+      if (dispatch === undefined) {
         if (tool.run === undefined) return yield* new ToolError({ message: `No tool executor for ${name}` })
         return yield* tool.run(input)
       }
       return yield* Effect.tryPromise({
-        try: (signal) => current.execute(name, input, signal),
+        try: (signal) => dispatch.execute(name, input, signal),
         catch: (cause) => cause instanceof ToolError ? cause : new ToolError({ message: String(cause) })
       }).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Json)),
@@ -210,26 +209,285 @@ function makeTools() {
       )
     })
   }
-  function attach(cordisDispatch: CordisDispatch) {
-    if (dispatch !== undefined) throw new Error("The Tools service already has a Cordis adapter")
-    dispatch = cordisDispatch
-    return () => {
-      dispatch = undefined
+  return { service, insert, restrict, view }
+}
+
+interface ToolSchema {
+  readonly name: string
+  readonly description: string
+  readonly parameters: CordisToolDefinition["parameters"]
+  readonly deferLoading?: boolean
+}
+
+interface ToolSet {
+  view(scope: object | undefined): ReadonlyMap<string, CordisToolDefinition>
+}
+
+interface Batch {
+  readonly calls: ReadonlyArray<
+    { readonly type: "tool-call"; readonly id: string; readonly name: string; readonly arguments: string }
+  >
+  readonly signal: AbortSignal
+  readonly agent?: object
+}
+
+interface BatchResult {
+  readonly results: ReadonlyArray<{
+    readonly result: {
+      readonly isError: boolean
+      readonly value?: unknown
+      readonly error?: { readonly message: string }
+    }
+  }>
+}
+
+interface PromptSection<A> {
+  readonly name: string
+  readonly order: number
+  readonly interpolate?: boolean
+  readonly text: string | ((input: A) => string)
+}
+
+interface PromptContext {
+  readonly scope?: object
+  readonly toolSet?: ToolSet
+}
+
+interface Executor {
+  readonly sections?: ReadonlyArray<PromptSection<ReadonlyArray<CordisToolDefinition>>>
+  readonly describe: (tools: ReadonlyArray<CordisToolDefinition>) => {
+    readonly schemas: ReadonlyArray<ToolSchema>
+    readonly knownNames?: ReadonlyArray<string>
+  }
+  readonly execute: (batch: Batch) => Promise<BatchResult>
+}
+
+interface SystemPrompt {
+  tools(provider: (context: PromptContext) => object): () => void
+  section(section: PromptSection<PromptContext>): () => void
+}
+
+export interface DshToolsOptions {
+  readonly scopeOf: (context: Cordis.Context) => object | undefined
+  readonly scopeChainOf: (scope: object | undefined) => ReadonlyArray<object>
+  readonly assertSupportedJsonSchema: (schema: unknown) => void
+}
+
+const nativeTools = Plugin.effect(Tools, function*() {
+  return makeTools().service
+})
+
+/** With DSH options, publish both tool APIs from the same Cordis mount. */
+export function toolsPlugin(): typeof nativeTools
+export function toolsPlugin(options: DshToolsOptions): ReturnType<typeof cordisTools>
+export function toolsPlugin(options?: DshToolsOptions) {
+  return options === undefined ? nativeTools : cordisTools(options)
+}
+
+function cordisTools(options: DshToolsOptions) {
+  return {
+    name: "etsc-tools",
+    inject: ["systemPrompt"],
+    apply(ctx: Cordis.Context) {
+      const systemPrompt = ctx.get("systemPrompt") as SystemPrompt
+      const executorScopes = new Map<object | undefined, { executor: Executor | undefined }>()
+      const resolveExecutor = (scope?: object) => {
+        for (const key of [...options.scopeChainOf(scope), undefined]) {
+          const selection = executorScopes.get(key)
+          if (selection?.executor !== undefined) return selection.executor
+          if (selection !== undefined) break
+        }
+      }
+      const selectExecutor = (scope?: object) => {
+        const executor = resolveExecutor(scope)
+        if (executor === undefined) throw new Error("The selected tool executor is unavailable")
+        return executor
+      }
+      const onChange = () => ctx.emit("tools/change")
+      const registry = makeTools({
+        onChange,
+        scopeChainOf: options.scopeChainOf,
+        async execute(name, input, signal) {
+          const { results } = await selectExecutor().execute({
+            signal,
+            calls: [{ type: "tool-call", id: randomUUID(), name, arguments: JSON.stringify(input) }]
+          })
+          const first = results[0]?.result
+          if (first === undefined || first.isError) {
+            throw new ToolError({ message: first?.error?.message ?? `Tool failed: ${name}` })
+          }
+          return first.value
+        }
+      })
+      const registrations = new Set<() => void>()
+      ctx.effect(
+        () => () => {
+          for (const remove of registrations) remove()
+          registrations.clear()
+        },
+        "tools.cleanup()"
+      )
+
+      const guards = new Map<
+        object | undefined,
+        Set<(execution: { readonly agent?: object }) => string | object | undefined>
+      >()
+      class CordisTools extends Cordis.Service {
+        register(definition: CordisToolDefinition, registration: Pick<ToolRegistration, "when"> = {}) {
+          const { output, timeoutMs } = definition
+          if (
+            typeof output?.render !== "function" ||
+            (output.presentationMeta !== undefined && typeof output.presentationMeta !== "function")
+          ) {
+            throw new TypeError(`tool "${definition.name}" must declare output { schema, render }`)
+          }
+          options.assertSupportedJsonSchema(output.schema)
+          if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+            throw new TypeError(`tool "${definition.name}" timeoutMs must be a positive finite number`)
+          }
+          const scope = options.scopeOf(this.ctx)
+          return this.ctx.effect(function*() {
+            const remove = registry.insert({
+              definition,
+              ...(registration.when === undefined ? {} : { when: registration.when })
+            }, scope)
+            registrations.add(remove)
+            yield () => {
+              if (registrations.delete(remove)) {
+                remove()
+                onChange()
+              }
+            }
+            onChange()
+          }, "tools.register()")
+        }
+
+        restrict(filter: Parameters<typeof registry.restrict>[1]) {
+          const scope = options.scopeOf(this.ctx)
+          if (scope === undefined) throw new Error("tools.restrict() requires a scoped context")
+          return this.ctx.effect(function*() {
+            const remove = registry.restrict(scope, filter)
+            yield () => {
+              remove()
+              onChange()
+            }
+            onChange()
+          }, "tools.restrict()")
+        }
+
+        get(name: string, scope?: object, toolSet?: ToolSet) {
+          return toolSet === undefined
+            ? registry.view(scope).visible.get(name)?.definition
+            : toolSet.view(scope).get(name)
+        }
+
+        executable(name: string, scope?: object, toolSet?: ToolSet) {
+          if (toolSet !== undefined) return toolSet.view(scope).get(name)
+          const entry = registry.view(scope).visible.get(name)
+          return entry?.when === undefined ? entry?.definition : undefined
+        }
+
+        definitions(scope?: object, toolSet?: ToolSet) {
+          if (toolSet !== undefined) return [...toolSet.view(scope).values()]
+          return Array.from(registry.view(scope).visible.values(), ({ definition }) => definition)
+        }
+
+        schemas(scope?: object, toolSet?: ToolSet): ReadonlyArray<ToolSchema> {
+          return this.definitions(scope, toolSet).map(({ deferLoading, description, name, parameters }) => ({
+            name,
+            description,
+            parameters: structuredClone(parameters),
+            ...(deferLoading === true ? { deferLoading } : {})
+          }))
+        }
+
+        async resolve(context: { readonly agent: object; readonly signal: AbortSignal }) {
+          const { agent, signal } = context
+          const admitted = new Map<string, ToolRegistration>()
+          signal.throwIfAborted()
+          for (const [name, entry] of registry.view(agent).visible) {
+            const enabled = entry.when === undefined || await entry.when(context)
+            signal.throwIfAborted()
+            if (enabled) admitted.set(name, entry)
+          }
+          let closed = false
+          return {
+            dispose: () => {
+              closed = true
+            },
+            view(scope: object | undefined) {
+              const visible = new Map<string, CordisToolDefinition>()
+              if (closed || scope !== agent) return visible
+              const current = registry.view(agent).visible
+              for (const [name, entry] of admitted) {
+                if (current.get(name) === entry) visible.set(name, entry.definition)
+              }
+              return visible
+            }
+          }
+        }
+
+        setExecutor(executor: Executor) {
+          const caller = this.ctx
+          const scope = options.scopeOf(caller)
+          if (executorScopes.get(scope)?.executor !== undefined) {
+            throw new Error("Only one tool executor may be registered in each scope")
+          }
+          const selection: { executor: Executor | undefined } = { executor }
+          const describe = (scope?: object, toolSet?: ToolSet) => this.definitions(scope, toolSet)
+          return caller.effect(function*() {
+            if (executor.sections?.length) {
+              const prompt = caller.get("systemPrompt") as SystemPrompt
+              for (const section of executor.sections) {
+                yield prompt.section({
+                  ...section,
+                  text: ({ scope, toolSet }) => {
+                    if (resolveExecutor(scope) !== executor) return ""
+                    return typeof section.text === "function" ? section.text(describe(scope, toolSet)) : section.text
+                  }
+                })
+              }
+            }
+            executorScopes.set(scope, selection)
+            yield () => {
+              selection.executor = undefined
+            }
+          }, "tools.setExecutor()")
+        }
+
+        async execute(batch: Batch) {
+          return selectExecutor(batch.agent).execute(batch)
+        }
+
+        guard(guard: (execution: { readonly agent?: object }) => string | object | undefined) {
+          const scope = options.scopeOf(this.ctx)
+          return this.ctx.effect(() => {
+            const registration = (execution: { readonly agent?: object }) => guard(execution)
+            const layer = guards.get(scope) ?? new Set()
+            layer.add(registration)
+            guards.set(scope, layer)
+            return () => {
+              layer.delete(registration)
+              if (layer.size === 0) guards.delete(scope)
+            }
+          }, "tools.guard()")
+        }
+
+        checkGuards(execution: { readonly agent?: object }) {
+          for (const scope of [undefined, ...[...options.scopeChainOf(execution.agent)].reverse()]) {
+            for (const guard of guards.get(scope) ?? []) {
+              const denial = guard(execution)
+              if (denial !== undefined) return typeof denial === "string" ? { reason: denial } : denial
+            }
+          }
+        }
+      }
+      ctx.provide(Tools.key, registry.service)
+      const tools = new CordisTools(ctx, "tools")
+      systemPrompt.tools(({ scope, toolSet }) => {
+        const description = selectExecutor(scope).describe(tools.definitions(scope, toolSet))
+        return { ...description, knownNames: description.knownNames ?? [...registry.view(scope).knownNames] }
+      })
     }
   }
-  return { service, insert, restrict, view, attach }
 }
-
-const registries = new WeakMap<object, ReturnType<typeof makeTools>>()
-
-export function registryFor(service: unknown) {
-  const registry = typeof service === "object" && service !== null ? registries.get(service) : undefined
-  if (registry === undefined) throw new Error("The Cordis tools adapter requires @etsc/agent-runtime/Tools")
-  return registry
-}
-
-export const toolsPlugin = Plugin.effect(Tools, function*() {
-  const registry = makeTools()
-  registries.set(registry.service, registry)
-  return registry.service
-})

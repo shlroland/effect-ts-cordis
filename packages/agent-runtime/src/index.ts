@@ -1,18 +1,32 @@
 import { Plugin } from "@etsc/core"
+import { Predicate } from "effect"
+import { llmPlugin } from "./Llm.ts"
 import { sessionsPlugin } from "./Session.ts"
+import { systemPromptPlugin } from "./SystemPrompt.ts"
 import { toolsPlugin } from "./Tools.ts"
 
-export { type DshSession, dshSessionsPlugin } from "./DshSessions.ts"
-export { type DshToolsOptions, dshToolsPlugin } from "./DshTools.ts"
-
+export { Llm, LlmError, llmPlugin, type LlmProvider, type LlmRequest, type LlmResponse } from "./Llm.ts"
 export {
+  type DshSession,
+  type DshSessionsOptions,
   type Session,
   SessionError,
   type SessionEvent,
   type SessionRecord,
   Sessions,
+  sessionsPlugin,
   type ToolResult
 } from "./Session.ts"
-export { type Tool, type ToolDefinition, ToolError, Tools, toolsPlugin } from "./Tools.ts"
+export {
+  type PromptContext,
+  type PromptSection,
+  SystemPrompt,
+  SystemPromptError,
+  systemPromptPlugin
+} from "./SystemPrompt.ts"
+export { type DshToolsOptions, type Tool, type ToolDefinition, ToolError, Tools, toolsPlugin } from "./Tools.ts"
 
-export const plugin = () => Plugin.mergeAll(sessionsPlugin, toolsPlugin)
+export const plugin = (entry?: { readonly config?: unknown }) => {
+  const config = Predicate.isObject(entry?.config) ? entry.config : undefined
+  return Plugin.mergeAll(sessionsPlugin(), toolsPlugin(), llmPlugin(), systemPromptPlugin(config))
+}

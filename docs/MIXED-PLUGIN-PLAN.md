@@ -2,7 +2,27 @@
 
 新应用用一份 `profile.toml` 启动，在同一份插件列表里声明 npm 发布的 DSH 插件和本地 Effect 插件。已有 DSH 应用通过显式的 `boot({ profileDir, format: "dsh" })` 继续使用 `cordis.yml`、bundle 补丁和 `cordis.patch.yml`。配置格式在启动时选定。两种读取器都把条目交给 `loadProfile()`。[当前 boot 入口](../packages/app-boot/src/index.ts) · [DSH 配置读取](../packages/loader/src/Manifest.ts) · [挂载入口](../packages/loader/src/Load.ts)
 
-同一个应用挂载一次 `@etsc/agent-runtime`，由它提供 `Tools`。混跑时挂载用 `dshToolsPlugin(...)` 创建的 Cordis 适配组件，用它提供 `ctx.tools`。Effect 工具用 `Tools.register()` 注册 Standard Schema，DSH 工具继续用 `ctx.tools.register()` 注册 `defineTool()` 生成的定义。两条注册路径写入 `Tools` 的同一份表。混跑配置同时提供 DSH `systemPrompt` 及其依赖和 DSH 工具执行器。[Effect Tools](../packages/agent-runtime/src/Tools.ts) · [DSH 适配入口](../packages/agent-runtime/src/DshTools.ts)
+纯 Effect 应用用 `toolsPlugin()` 提供 `Tools`。混跑时挂载一次 `toolsPlugin(dshOptions)`，同时提供 Effect `Tools` 和 Cordis `ctx.tools`。Effect 工具用 `Tools.register()` 注册 Standard Schema，DSH 工具继续用 `ctx.tools.register()` 注册 `defineTool()` 生成的定义。两条注册路径写入同一份表。混跑配置同时提供 DSH `systemPrompt` 及其依赖和 DSH 工具执行器。[Tools 插件](../packages/agent-runtime/src/Tools.ts) · [混跑入口](../examples/mixed-runtime/Tools.ts)
+
+## 原生 Tools 和 AgentLoop
+
+混跑模式用 `cordisTools` 发布 `ctx.tools`、接入 DSH `systemPrompt` 并复用 DSH 执行器。这些接法是为了让原版 DSH 插件沿用已有接口。工具注册表由我们的 `Tools.ts` 持有，两边共享同一份工具记录，注册方卸载时清理自己注册的工具。纯 Effect 模式提供 `register`、`list`、`execute`，用 Standard Schema 校验参数后运行工具 handler。[Tools 实现](../packages/agent-runtime/src/Tools.ts)
+
+后续实现原生能力时，以 DSH 固定提交 `4b399c39` 为行为对照。先看 DSH 如何从工具注册走到模型请求和执行，再用 Effect 接口表达原生侧需要的行为。重点对照注册和卸载、scope 继承与覆盖、`allow` / `deny`、`when`、调用前检查和结果回填。DSH 插件继续通过兼容入口使用这些能力。[DSH Tools](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/core/tools/src/index.ts) · [DSH 执行流水线](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/core/tools/src/pipeline.ts) · [DSH AgentLoop](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/core/agent-loop/src/index.ts)
+
+1. 用原生 `Llm`、`SystemPrompt`、`Sessions` 和现有 `Tools` 跑通第一版 AgentLoop。把对话和工具描述交给模型，执行返回的 tool call，再按调用 ID 把结果带入下一步。
+2. 子 agent 需要不同的工具权限时，给原生侧增加按 agent 解析的工具集。模型请求和执行查询使用同一份已解析工具集。对标 DSH 验证工具继承、限制、生效条件和卸载后的可见性。[混跑侧的工具集解析](../packages/agent-runtime/src/Tools.ts#L404)
+3. 有逐次审批需求时，在共同的执行入口加 guard。工具集决定本步可以使用哪些工具，guard 决定是否放行某一次带具体参数的调用。[现有 guard](../packages/agent-runtime/src/Tools.ts#L462)
+
+AgentLoop 或执行器负责批量调用的并行度、失败后的继续策略和结果回填顺序。Session 管会话生命周期和记录。可以在同一套工具注册表和 Session 接口上尝试 Codex、Pi 或 OpenCode 风格的 loop。
+
+纯 Effect 的 `@etsc/agent-runtime` profile 条目会提供 `Llm` 和 `SystemPrompt`。模型插件用 `Llm.registerProvider` 登记一个按模型名返回 Effect `LanguageModel` 的适配器。`Llm.generate` 接收显式的 provider、model、对话和工具描述，返回包含工具调用 ID 的模型响应。Prompt 的基础文本来自 profile 的 `config.systemPrompt`，其他插件可按顺序贡献段落。模型适配器和段落都随注册方卸载。[原生 Llm](../packages/agent-runtime/src/Llm.ts) · [原生 SystemPrompt](../packages/agent-runtime/src/SystemPrompt.ts) · [挂载和调用测试](../test/agent/llm.test.ts)
+
+用固定提交的 DSH 源码重跑混跑对照。该脚本验证原版宿主和 Effect 宿主的工具注册、调用和卸载。[对照脚本](../test/compat/dsh/smoke.ts)
+
+```sh
+bun test/compat/dsh/smoke.ts ~/.x-repo/github.com/deepseek-ai/deepseek-harness
+```
 
 ## 运行混跑示例
 
@@ -15,6 +35,16 @@ bun run examples/mixed-runtime/Run.ts
 
 ## 会话和投影
 
-混跑 profile 用 DSH `SessionStore` 持有会话和事件日志。`dshSessionsPlugin(...)` 提供 Effect `Sessions.open`、`get`、`list`，并委托同一个 store。DSH 插件继续通过 `ctx.sessions` 管理这些会话。`Session.records` 读取完整日志，`Session.history` 提供面向 Effect 的文本和事件视图。通过 `append` 写入的用户消息使用 DSH 原生的 `user/message`。缺少 DSH 模型和轮次元数据的原生事件作为 `plugin:etsc/session-event` 写入同一本日志。[会话适配](../packages/agent-runtime/src/DshSessions.ts)
+`Session.ts` 统一提供 `sessionsPlugin`。纯 Effect 应用调用 `sessionsPlugin()`，使用原生内存会话。混跑 profile 调用 `sessionsPlugin(dshOptions)`，让 Effect 的 `Sessions.open`、`get`、`list` 使用 DSH `SessionStore`，DSH 插件继续通过 `ctx.sessions` 管理同一批会话。`Session.records` 读取完整日志，`Session.history` 提供面向 Effect 的文本和事件视图。通过 `append` 写入的用户消息使用 DSH 原生的 `user/message`。缺少 DSH 模型和轮次元数据的原生事件作为 `plugin:etsc/session-event` 写入同一本日志。[会话实现](../packages/agent-runtime/src/Session.ts)
 
 示例断言 Effect 和 Cordis 能按同一 ID 查找会话，并用同一个 `sessionProjections` 服务计数两边写入的消息。Cordis 插件卸载时，它创建的会话也会从 Effect 查询中消失。完整 DSH `base` profile 的依赖组合仍待验证。
+
+### 原生 Session 对标目标
+
+原生 `Session` 后续以 DSH 固定提交 `4b399c39` 为基准对齐会话行为，用 Effect 接口实现。当前混跑通过委托 DSH `SessionStore` 获得共享会话和日志，这是给原版插件的兼容接法。以下能力也要在纯 Effect 模式下提供。[DSH Session 和 SessionStore](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/core/session/src/index.ts)
+
+- **会话生命周期**。对照会话标识和创建元数据、会话何时可查询、创建失败时如何撤销，以及释放时如何停止事件发布并移除会话。
+- **有序事件日志与投影**。对照结构化事件、追加校验、序号、稳定快照和事件订阅。从同一份日志派生结构化对话历史，并支持会话投影。[DSH 事件类型](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/core/session/src/types.ts) · [DSH 会话投影](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/session/session-projection/src/index.ts)
+- **重放、恢复与分叉**。对照如何从已有日志恢复会话，以及如何在指定事件边界分叉并保留父会话关系。持久化由独立插件接入，会话提供日志和恢复所需的元数据。[DSH 持久化接口](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/session/session-persistence/src/index.ts)
+
+Session 管会话生命周期、事件记录及其派生视图。消息进入下一步还是下一轮、何时唤醒执行，由 AgentLoop 决定。[DSH Agent 消息入口](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/core/agent-loop/src/agent.ts#L168)

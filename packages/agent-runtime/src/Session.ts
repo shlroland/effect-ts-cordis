@@ -1,5 +1,5 @@
 import { Plugin } from "@etsc/core"
-import { Effect, Ref, Schema, Semaphore } from "effect"
+import { Effect, Ref, Schema, Scope, Semaphore } from "effect"
 import { randomUUID } from "node:crypto"
 
 const Result = Schema.Union([
@@ -28,7 +28,7 @@ export class SessionError extends Schema.TaggedError<SessionError>()("SessionErr
   message: Schema.String
 }) {}
 
-export const sessionError = (cause: unknown) =>
+const sessionError = (cause: unknown) =>
   new SessionError({ message: cause instanceof Error ? cause.message : String(cause) })
 
 export interface Session {
@@ -50,7 +50,7 @@ export const Sessions = Plugin.service<{
   readonly list: Effect.Effect<ReadonlyArray<Session>, SessionError>
 }>("@etsc/agent-runtime/Sessions")
 
-export const nativeEventRecord = "plugin:etsc/session-event"
+const nativeEventRecord = "plugin:etsc/session-event"
 
 const MessageText = Schema.Struct({ content: Schema.Array(Schema.Json) })
 const AssistantText = Schema.Struct({ message: MessageText })
@@ -63,7 +63,7 @@ function textFrom(message: typeof MessageText.Type): string {
   }).join("")
 }
 
-export function sessionView(
+function sessionView(
   id: string,
   records: Session["records"],
   appendEvent: Session["appendEvent"],
@@ -99,7 +99,7 @@ export function sessionView(
   }
 }
 
-export const sessionsPlugin = Plugin.effect(Sessions, function*() {
+const nativeSessions = Plugin.effect(Sessions, function*() {
   const sessions = new Map<string, Session>()
   return {
     open: Effect.gen(function*() {
@@ -125,3 +125,91 @@ export const sessionsPlugin = Plugin.effect(Sessions, function*() {
     list: Effect.sync(() => [...sessions.values()])
   }
 })
+
+export interface DshSession {
+  readonly id: string
+  readonly snapshotEvents: () => ReadonlyArray<SessionRecord>
+  readonly append: (type: string, data: Schema.Json, intent?: Schema.JsonObject) => unknown
+}
+
+interface DshSessionStore {
+  readonly prepare: () => DshSession
+  readonly enter: (session: DshSession) => () => void
+  readonly announce: (session: DshSession) => void
+  readonly get: (id: string) => DshSession | undefined
+  readonly list: () => ReadonlyArray<DshSession>
+}
+
+const DshSessionStore = Plugin.service<DshSessionStore>("sessions")
+
+export interface DshSessionsOptions {
+  readonly appendNativeRecord: (session: DshSession, type: typeof nativeEventRecord, event: SessionEvent) => void
+  readonly createUserMessage: (text: string) => Schema.Json
+}
+
+/** With DSH options, provide Effect Sessions over the Cordis session store. */
+export function sessionsPlugin(): typeof nativeSessions
+export function sessionsPlugin(options: DshSessionsOptions): ReturnType<typeof cordisSessions>
+export function sessionsPlugin(options?: DshSessionsOptions) {
+  return options === undefined ? nativeSessions : cordisSessions(options)
+}
+
+function cordisSessions(options: DshSessionsOptions) {
+  return Plugin.effect(Sessions, function*() {
+    const store = yield* DshSessionStore
+    const scope = yield* Effect.scope
+    const views = new WeakMap<DshSession, Session>()
+    function view(session: DshSession) {
+      const cached = views.get(session)
+      if (cached !== undefined) return cached
+      const appendEvent: Session["appendEvent"] = (type, data, intent) =>
+        Effect.try({
+          try: () => {
+            session.append(type, data, intent)
+          },
+          catch: sessionError
+        })
+      const records = Effect.try({ try: () => structuredClone(session.snapshotEvents()), catch: sessionError })
+      const opened = sessionView(session.id, records, appendEvent, (event) =>
+        Effect.try({
+          try: () => {
+            if (event.kind === "user") {
+              session.append("user/message", options.createUserMessage(event.text), { surfaceOp: "append" })
+            } else options.appendNativeRecord(session, nativeEventRecord, event)
+          },
+          catch: sessionError
+        }))
+      views.set(session, opened)
+      return opened
+    }
+    const open = Effect.acquireRelease(
+      Effect.try({
+        try: () => {
+          const session = store.prepare()
+          const detach = store.enter(session)
+          try {
+            store.announce(session)
+          } catch (cause) {
+            detach()
+            throw cause
+          }
+          return { session: view(session), detach }
+        },
+        catch: sessionError
+      }),
+      ({ detach }) => Effect.sync(detach)
+    ).pipe(Effect.map(({ session }) => session), Scope.provide(scope))
+    return {
+      open,
+      get: (id) =>
+        Effect.try({
+          try: () => {
+            const session = store.get(id)
+            return session === undefined ? undefined : view(session)
+          },
+          catch: sessionError
+        }),
+      list: Effect.try({ try: () => store.list().map(view), catch: sessionError })
+    }
+  }).pipe(Plugin.requires(DshSessionStore))
+}

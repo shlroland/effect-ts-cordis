@@ -15,7 +15,7 @@ id = "native-runtime"
 name = "@etsc/mixed-runtime-plugins"
 
 [[plugins]]
-id = "cordis-tools"
+id = "tools"
 name = "@etsc/mixed-runtime-example"
 
 [[plugins]]

@@ -90,3 +90,22 @@ _Avoid_: treating root Pending as a failed launch; requiring root Active for “
 **Native plugin paradigm (S7)**:
 Post–Cordis-facade guidance for first-party plugins: Effect/Plugin/`App.launch` as the default author path; Cordis Proxy only when consuming ecosystem plugins. Documented under ARCHITECTURE S7 (guide + examples); optional `$` inject is DX, not required for S7.
 _Avoid_: treating Cordis `ctx.plugin` as the default for new in-repo plugins after S6
+
+### Agent runtime
+
+**Tool registry**:
+The shared collection of tool registrations exposed through Effect `Tools` and, in a mixed runtime, Cordis `ctx.tools`. Each registration belongs to the plugin or scope that registered it.
+
+**Tool scope**:
+The visibility boundary for tool registrations. A child scope can inherit tools from its parent, restrict the inherited tools, and register its own tools.
+
+**Resolved tool set**:
+The tool definitions available to an agent for a model step after applying scope restrictions and registration conditions. The model's tool descriptions and execution lookup use this same set.
+
+**AgentLoop**:
+The coordination of model requests, tool calls, and tool results across steps. Scheduling and message handling are part of the loop strategy.
+
+**Session**:
+A conversation with its own identity, lifecycle, and ordered event log. Conversation history and projections are derived from that log.
+
+See the DSH compatibility boundaries and native behavior targets for [Tools and AgentLoop](docs/MIXED-PLUGIN-PLAN.md#原生-tools-和-agentloop) and [Session](docs/MIXED-PLUGIN-PLAN.md#原生-session-对标目标).

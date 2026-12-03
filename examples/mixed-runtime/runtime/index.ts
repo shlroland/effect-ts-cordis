@@ -1,6 +1,6 @@
 import { createUserMessage } from "@deepseek-ai/dsh-llm"
 import { appendPluginRecord, Session } from "@deepseek-ai/dsh-session"
-import { dshSessionsPlugin, type SessionEvent as NativeSessionEvent, Tools, toolsPlugin } from "@etsc/agent-runtime"
+import { type SessionEvent as NativeSessionEvent, sessionsPlugin, Tools } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Effect, Schema } from "effect"
 
@@ -10,7 +10,7 @@ declare module "@deepseek-ai/dsh-session/types" {
   }
 }
 
-const sessions = dshSessionsPlugin({
+const sessions = sessionsPlugin({
   createUserMessage: (text) => createUserMessage({ content: [{ type: "text", text }], source: { kind: "user" } }),
   appendNativeRecord: (session, type, event) => {
     if (!(session instanceof Session)) throw new TypeError("Expected a DSH Session")
@@ -28,4 +28,4 @@ const uppercase = Plugin.gen(function*() {
   })
 }).pipe(Plugin.requires(Tools))
 
-export const plugin = () => Plugin.mergeAll(toolsPlugin, sessions, uppercase)
+export const plugin = () => Plugin.mergeAll(sessions, uppercase)

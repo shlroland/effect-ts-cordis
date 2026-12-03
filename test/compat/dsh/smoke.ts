@@ -1,5 +1,5 @@
-import { dshToolsPlugin, plugin as agentRuntimePlugin, Tools as EffectTools } from "@etsc/agent-runtime"
-import { App } from "@etsc/core"
+import { Tools as EffectTools, toolsPlugin } from "@etsc/agent-runtime"
+import { App, Plugin } from "@etsc/core"
 import { spawnSync } from "bun"
 import { Effect, Exit, Schema, Scope } from "effect"
 import assert from "node:assert/strict"
@@ -342,12 +342,13 @@ async function verifyScopedTools(host: Host, dir: string, target: "upstream" | "
   try {
     const toolsMount = host.plugin(
       target === "effect"
-        ? dshToolsPlugin({ scopeOf, scopeChainOf, assertSupportedJsonSchema })
+        ? toolsPlugin({ scopeOf, scopeChainOf, assertSupportedJsonSchema })
         : Tools
     )
     mounts.push(toolsMount)
     await toolsMount.await()
     assert.equal(host.get("tools"), undefined, "Tools must wait for its injected services")
+    if (target === "effect") assert.equal(host.get(EffectTools.key), undefined)
     for (const component of [Projections, SystemPrompt]) {
       const mount = host.plugin(component)
       mounts.splice(1, 0, mount)
@@ -506,10 +507,12 @@ async function verifyScopedTools(host: Host, dir: string, target: "upstream" | "
     assert.equal(tools.get("probe"), undefined)
 
     if (effectTools !== undefined) {
-      const unregister = tools.register(tool("adapter-owned", "registered from the root"))
-      assert((await Effect.runPromise(effectTools.list)).some(({ name }) => name === "adapter-owned"))
+      const unregister = tools.register(tool("root-owned", "registered from the root"))
+      assert((await Effect.runPromise(effectTools.list)).some(({ name }) => name === "root-owned"))
       await toolsMount.dispose()
-      assert.equal((await Effect.runPromise(effectTools.list)).some(({ name }) => name === "adapter-owned"), false)
+      assert.equal(host.get("tools"), undefined)
+      assert.equal(host.get(EffectTools.key), undefined)
+      assert.equal((await Effect.runPromise(effectTools.list)).some(({ name }) => name === "root-owned"), false)
       await unregister()
     }
   } finally {
@@ -524,7 +527,7 @@ async function verify(target: "upstream" | "effect") {
     const host: Host = target === "upstream"
       ? new (await import(join(source, "vendor/cordis/src/index.ts"))).Context()
       : await Effect.runPromise(
-        App.launch(agentRuntimePlugin(), { name: "root" }).pipe(
+        App.launch(Plugin.mergeAll(), { name: "root" }).pipe(
           Effect.flatMap(BridgeContext.from),
           Effect.provideService(Scope.Scope, scope)
         )

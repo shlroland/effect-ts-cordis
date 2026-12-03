@@ -2,7 +2,7 @@
   "name": "@etsc/mixed-runtime-example",
   "private": true,
   "type": "module",
-  "main": "./Adapter.ts",
+  "main": "./Tools.ts",
   "dependencies": {
     "@deepseek-ai/dsh-llm": "0.2.3-alpha.2",
     "@deepseek-ai/dsh-scope": "0.2.3-alpha.2",

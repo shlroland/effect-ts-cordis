@@ -4,7 +4,7 @@
   name: "@deepseek-ai/dsh-session-projection"
 - id: system-prompt
   name: "@deepseek-ai/dsh-system-prompt"
-- id: cordis-tools
+- id: tools
   name: "@etsc/mixed-runtime-example"
 - id: executor
   name: "@deepseek-ai/dsh-tool-executor-native"
