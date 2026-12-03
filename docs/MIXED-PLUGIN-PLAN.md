@@ -10,11 +10,11 @@
 
 后续实现原生能力时，以 DSH 固定提交 `4b399c39` 为行为对照。先看 DSH 如何从工具注册走到模型请求和执行，再用 Effect 接口表达原生侧需要的行为。重点对照注册和卸载、scope 继承与覆盖、`allow` / `deny`、`when`、调用前检查和结果回填。DSH 插件继续通过兼容入口使用这些能力。[DSH Tools](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/core/tools/src/index.ts) · [DSH 执行流水线](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/core/tools/src/pipeline.ts) · [DSH AgentLoop](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/core/agent-loop/src/index.ts)
 
-1. 用原生 `Llm`、`SystemPrompt`、`Sessions` 和现有 `Tools` 跑通第一版 AgentLoop。把对话和工具描述交给模型，执行返回的 tool call，再按调用 ID 把结果带入下一步。
+1. 第一版 `AgentLoop.runTurn` 接收一个 `Session` 和用户消息，每步从会话日志重建对话，组装系统提示并向模型提供工具描述。工具调用串行执行，结果按调用 ID 写回会话，供下一步和后续轮次使用。`maxSteps` 默认 16。[原生 AgentLoop](../packages/agent-runtime/src/AgentLoop.ts) · [轮次测试](../test/agent/agent-loop.test.ts)
 2. 子 agent 需要不同的工具权限时，给原生侧增加按 agent 解析的工具集。模型请求和执行查询使用同一份已解析工具集。对标 DSH 验证工具继承、限制、生效条件和卸载后的可见性。[混跑侧的工具集解析](../packages/agent-runtime/src/Tools.ts#L404)
 3. 有逐次审批需求时，在共同的执行入口加 guard。工具集决定本步可以使用哪些工具，guard 决定是否放行某一次带具体参数的调用。[现有 guard](../packages/agent-runtime/src/Tools.ts#L462)
 
-AgentLoop 或执行器负责批量调用的并行度、失败后的继续策略和结果回填顺序。Session 管会话生命周期和记录。可以在同一套工具注册表和 Session 接口上尝试 Codex、Pi 或 OpenCode 风格的 loop。
+AgentLoop 或执行器负责批量调用的并行度、失败后的继续策略和结果回填顺序。Session 管会话生命周期和记录。不另写 Pi、OpenCode 或 Codex 循环。四家差异和要合成的目标形状见 [AgentLoop 取舍](AGENT-LOOP.md)。
 
 纯 Effect 的 `@etsc/agent-runtime` profile 条目会提供 `Llm` 和 `SystemPrompt`。模型插件用 `Llm.registerProvider` 登记一个按模型名返回 Effect `LanguageModel` 的适配器。`Llm.generate` 接收显式的 provider、model、对话和工具描述，返回包含工具调用 ID 的模型响应。Prompt 的基础文本来自 profile 的 `config.systemPrompt`，其他插件可按顺序贡献段落。模型适配器和段落都随注册方卸载。[原生 Llm](../packages/agent-runtime/src/Llm.ts) · [原生 SystemPrompt](../packages/agent-runtime/src/SystemPrompt.ts) · [挂载和调用测试](../test/agent/llm.test.ts)
 

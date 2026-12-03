@@ -1,10 +1,12 @@
 import { Plugin } from "@etsc/core"
 import { Predicate } from "effect"
+import { agentLoopPlugin } from "./AgentLoop.ts"
 import { llmPlugin } from "./Llm.ts"
 import { sessionsPlugin } from "./Session.ts"
 import { systemPromptPlugin } from "./SystemPrompt.ts"
 import { toolsPlugin } from "./Tools.ts"
 
+export { AgentLoop, AgentLoopError, agentLoopPlugin, type RunTurnOptions } from "./AgentLoop.ts"
 export { Llm, LlmError, llmPlugin, type LlmProvider, type LlmRequest, type LlmResponse } from "./Llm.ts"
 export {
   type DshSession,
@@ -28,5 +30,5 @@ export { type DshToolsOptions, type Tool, type ToolDefinition, ToolError, Tools,
 
 export const plugin = (entry?: { readonly config?: unknown }) => {
   const config = Predicate.isObject(entry?.config) ? entry.config : undefined
-  return Plugin.mergeAll(sessionsPlugin(), toolsPlugin(), llmPlugin(), systemPromptPlugin(config))
+  return Plugin.mergeAll(sessionsPlugin(), toolsPlugin(), llmPlugin(), systemPromptPlugin(config), agentLoopPlugin())
 }

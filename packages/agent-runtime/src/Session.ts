@@ -8,11 +8,22 @@ const Result = Schema.Union([
 ])
 export type ToolResult = typeof Result.Type
 
+const AssistantToolCall = Schema.Struct({ id: Schema.String, name: Schema.String, input: Schema.Json })
+
 const Event = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("user"), text: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("tool-call"), name: Schema.String, input: Schema.Json }),
-  Schema.Struct({ kind: Schema.Literal("tool-result"), name: Schema.String, result: Result }),
-  Schema.Struct({ kind: Schema.Literal("assistant"), text: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("tool-result"),
+    id: Schema.optionalKey(Schema.String),
+    name: Schema.String,
+    result: Result
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("assistant"),
+    text: Schema.String,
+    calls: Schema.optionalKey(Schema.Array(AssistantToolCall))
+  }),
   Schema.Struct({ kind: Schema.Literal("turn-failed") })
 ])
 export type SessionEvent = typeof Event.Type

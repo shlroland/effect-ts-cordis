@@ -1,0 +1,183 @@
+import { Plugin } from "@etsc/core"
+import { Effect, Exit, Result, Schema } from "effect"
+import { Prompt } from "effect/ai"
+import { Llm, type LlmRequest } from "./Llm.ts"
+import type { Session, SessionEvent } from "./Session.ts"
+import { SystemPrompt } from "./SystemPrompt.ts"
+import { Tools } from "./Tools.ts"
+
+export class AgentLoopError extends Schema.TaggedError<AgentLoopError>()("AgentLoopError", {
+  message: Schema.String
+}) {}
+
+export interface RunTurnOptions extends Pick<LlmRequest, "provider" | "model"> {
+  readonly session: Session
+  readonly text: string
+  readonly maxSteps?: number
+}
+
+type AssistantEvent = Extract<SessionEvent, { kind: "assistant" }>
+type ToolResultEvent = Extract<SessionEvent, { kind: "tool-result" }>
+
+function toPrompt(history: ReadonlyArray<SessionEvent>): Prompt.Prompt {
+  const messages: Array<Prompt.Message> = []
+  let assistant: AssistantEvent | undefined
+  const results = new Map<string, ToolResultEvent>()
+
+  function flushAssistant() {
+    if (assistant === undefined) return
+    const calls = assistant.calls ?? []
+    const content: Array<Prompt.AssistantMessagePart> = []
+    if (assistant.text.length > 0) content.push(Prompt.textPart({ text: assistant.text }))
+    for (const { id, name, input } of calls) {
+      content.push(Prompt.toolCallPart({ id, name, params: input, providerExecuted: false }))
+    }
+    if (content.length > 0) messages.push(Prompt.assistantMessage({ content }))
+    if (calls.length > 0) {
+      messages.push(Prompt.toolMessage({
+        content: calls.map(({ id, name }) => {
+          const event = results.get(id)
+          const result = event?.name === name ? event.result : undefined
+          return Prompt.toolResultPart({
+            id,
+            name,
+            providerExecuted: false,
+            isFailure: result?.kind !== "success",
+            result: result?.kind === "success" ? result.value : result?.message ?? "Tool call did not complete"
+          })
+        })
+      }))
+    }
+    assistant = undefined
+    results.clear()
+  }
+
+  for (const event of history) {
+    switch (event.kind) {
+      case "user":
+        flushAssistant()
+        messages.push(Prompt.userMessage({ content: [Prompt.textPart({ text: event.text })] }))
+        break
+      case "assistant":
+        flushAssistant()
+        assistant = event
+        break
+      case "tool-result":
+        if (event.id !== undefined) results.set(event.id, event)
+        break
+      case "turn-failed":
+        flushAssistant()
+        break
+    }
+  }
+  flushAssistant()
+  return Prompt.fromMessages(messages)
+}
+
+type RunTurnError =
+  | AgentLoopError
+  | Effect.Error<ReturnType<typeof Llm.Service.generate>>
+  | Effect.Error<ReturnType<typeof SystemPrompt.Service.assemble>>
+  | Effect.Error<ReturnType<Session["append"]>>
+
+export const AgentLoop = Plugin.service<{
+  readonly runTurn: (options: RunTurnOptions) => Effect.Effect<string, RunTurnError>
+}>("@etsc/agent-runtime/AgentLoop")
+
+export const agentLoopPlugin = () =>
+  Plugin.effect(AgentLoop, [Llm, SystemPrompt, Tools], function*() {
+    const llm = yield* Llm
+    const systemPrompt = yield* SystemPrompt
+    const tools = yield* Tools
+
+    const runSteps = Effect.fnUntraced(function*(
+      { session, provider, model }: RunTurnOptions,
+      maxSteps: number
+    ) {
+      for (let step = 1; step <= maxSteps; step++) {
+        const instructions = yield* systemPrompt.assemble({ sessionId: session.id, provider, model })
+        const prompt = toPrompt(yield* session.history)
+        const available = yield* tools.list
+        const response = yield* llm.generate({
+          provider,
+          model,
+          prompt: instructions === "" ? prompt : Prompt.prependSystem(prompt, instructions),
+          tools: available
+        })
+        const calls = response.toolCalls.filter((call) => call.providerExecuted !== true)
+        const finish = response.finishReason
+        if (finish === "length" || finish === "error" || finish === "content-filter" || finish === "pause") {
+          return yield* new AgentLoopError({ message: `Model stopped with finish reason: ${finish}` })
+        }
+        if (calls.length === 0) {
+          if (response.text === "") return yield* new AgentLoopError({ message: "Model returned no reply" })
+          yield* session.append({ kind: "assistant", text: response.text })
+          return response.text
+        }
+        if (step === maxSteps) break
+        if (new Set(calls.map(({ id }) => id)).size !== calls.length) {
+          return yield* new AgentLoopError({ message: "Model returned duplicate tool call IDs in one step" })
+        }
+
+        const advertised = new Set(available.map(({ name }) => name))
+        const prepared = yield* Effect.forEach(calls, ({ id, name, params }) =>
+          Effect.result(Schema.decodeUnknownEffect(Schema.Json)(params)).pipe(
+            Effect.map((input) => ({ id, name, input }))
+          ))
+        const assistant: AssistantEvent = {
+          kind: "assistant",
+          text: response.text,
+          calls: prepared.map(({ id, name, input }) => ({
+            id,
+            name,
+            input: Result.isSuccess(input) ? input.success : null
+          }))
+        }
+        yield* session.append(assistant)
+
+        yield* Effect.forEach(
+          prepared,
+          Effect.fnUntraced(function*({ id, name, input }) {
+            let result: ToolResultEvent["result"]
+            if (Result.isFailure(input)) {
+              result = { kind: "failure", message: "Tool arguments must be JSON" }
+            } else if (!advertised.has(name)) {
+              result = { kind: "failure", message: `Tool was not offered to the model: ${name}` }
+            } else {
+              const executed = yield* Effect.result(tools.execute(name, input.success))
+              result = Result.isSuccess(executed)
+                ? { kind: "success", value: executed.success }
+                : { kind: "failure", message: executed.failure.message }
+            }
+            const event: ToolResultEvent = { kind: "tool-result", id, name, result }
+            yield* session.append(event)
+          }),
+          { discard: true }
+        )
+      }
+      return yield* new AgentLoopError({ message: `Turn reached its ${maxSteps}-step limit` })
+    })
+
+    return {
+      runTurn: (options) => {
+        const { session, text } = options
+        const maxSteps = options.maxSteps ?? 16
+        return session.turns.withPermit(Effect.gen(function*() {
+          if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) {
+            return yield* new AgentLoopError({ message: "maxSteps must be a positive safe integer" })
+          }
+          return yield* Effect.uninterruptibleMask((restore) =>
+            session.append({ kind: "user", text }).pipe(
+              Effect.andThen(
+                restore(runSteps(options, maxSteps)).pipe(
+                  Effect.onExit((exit) =>
+                    Exit.isFailure(exit) ? session.append({ kind: "turn-failed" }) : Effect.void
+                  )
+                )
+              )
+            )
+          )
+        }))
+      }
+    }
+  })
