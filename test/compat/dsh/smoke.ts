@@ -1,9 +1,11 @@
+import { dshToolsPlugin, plugin as agentRuntimePlugin, Tools as EffectTools } from "@etsc/agent-runtime"
+import { App } from "@etsc/core"
 import { spawnSync } from "bun"
-import { Effect, Exit, Scope } from "effect"
+import { Effect, Exit, Schema, Scope } from "effect"
 import assert from "node:assert/strict"
-import { access, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import * as BridgeContext from "../../../packages/core/src/bridge/Context.ts"
 import type { CordisComponent } from "../../../packages/core/src/bridge/internal/pluginEntry.ts"
@@ -331,14 +333,18 @@ interface ToolRegistry {
   get(name: string, scope?: object): ToolDefinition | undefined
 }
 
-async function verifyScopedTools(host: Host) {
+async function verifyScopedTools(host: Host, dir: string, target: "upstream" | "effect") {
   const { default: Projections } = await import(join(source, "packages/session/session-projection/src/index.ts"))
   const { default: SystemPrompt } = await import(join(source, "packages/core/system-prompt/src/index.ts"))
-  const { default: Tools } = await import(join(source, "packages/core/tools/src/index.ts"))
-  const { createScope } = await import(join(source, "packages/core/scope/src/index.ts"))
+  const { assertSupportedJsonSchema, default: Tools } = await import(join(source, "packages/core/tools/src/index.ts"))
+  const { createScope, scopeChainOf, scopeOf } = await import(join(source, "packages/core/scope/src/index.ts"))
   const mounts: Array<Mount> = []
   try {
-    const toolsMount = host.plugin(Tools)
+    const toolsMount = host.plugin(
+      target === "effect"
+        ? dshToolsPlugin({ scopeOf, scopeChainOf, assertSupportedJsonSchema })
+        : Tools
+    )
     mounts.push(toolsMount)
     await toolsMount.await()
     assert.equal(host.get("tools"), undefined, "Tools must wait for its injected services")
@@ -354,6 +360,71 @@ async function verifyScopedTools(host: Host) {
     const executor = host.plugin(await import(join(source, "packages/core/tool-executor-native/src/index.ts")))
     mounts.unshift(executor)
     await executor.await()
+
+    const upstreamPlugin = await import(join(source, "packages/skill/tool-workspace-dependencies/src/index.ts"))
+    const payload = join(dir, "workspace-dependencies")
+    const manifest = {
+      desktopVersion: "1.0.0",
+      platform: process.platform,
+      arch: process.arch,
+      python: "3.12.14",
+      pythonPackages: { "python-docx": "1.2.0" }
+    }
+    const paths = upstreamPlugin.workspaceDependencyPaths(payload, manifest)
+    await mkdir(dirname(paths.python), { recursive: true })
+    await mkdir(paths.pythonPackages, { recursive: true })
+    await writeFile(paths.python, "fixture")
+    await writeFile(join(payload, "runtime.json"), JSON.stringify(manifest))
+
+    const upstreamMount = host.plugin(upstreamPlugin, { source: payload })
+    const upstreamToolName = "load_workspace_dependencies"
+    const dshTools = tools as InstanceType<typeof Tools>
+    const effectTools = target === "effect" ? host.get(EffectTools.key) as typeof EffectTools.Service : undefined
+    if (target === "effect") assert(effectTools, "the replacement must provide the Effect Tools service")
+    try {
+      await upstreamMount.await()
+      assert(dshTools.schemas().some((schema: { name: string }) => schema.name === upstreamToolName))
+      const result = await dshTools.execute({
+        signal: new AbortController().signal,
+        calls: [
+          { type: "tool-call", id: "upstream-ok", name: upstreamToolName, arguments: "{}" },
+          { type: "tool-call", id: "upstream-invalid", name: upstreamToolName, arguments: "[]" }
+        ]
+      })
+      assert.equal(result.results[0].result.value.python, paths.python)
+      assert.equal(result.results[1].result.isError, true)
+      if (effectTools !== undefined) {
+        assert((await Effect.runPromise(effectTools.list)).some(({ name }) => name === upstreamToolName))
+        assert.deepEqual(await Effect.runPromise(effectTools.execute(upstreamToolName, {})), paths)
+      }
+    } finally {
+      await upstreamMount.dispose()
+    }
+    assert.equal(tools.get(upstreamToolName), undefined)
+    if (effectTools !== undefined) {
+      assert.equal((await Effect.runPromise(effectTools.list)).some(({ name }) => name === upstreamToolName), false)
+      await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+        yield* effectTools.register({
+          name: "uppercase",
+          description: "Convert text to uppercase",
+          inputSchema: Schema.Struct({ text: Schema.String }).pipe(
+            Schema.toStandardSchemaV1,
+            Schema.toStandardJSONSchemaV1
+          ),
+          run: ({ text }) => Effect.succeed(text.toUpperCase())
+        })
+        assert(dshTools.get("uppercase"))
+        const result = yield* Effect.promise<{ results: Array<{ result: { value: unknown } }> }>((signal) =>
+          dshTools.execute({
+            signal,
+            calls: [{ type: "tool-call", id: "effect-tool", name: "uppercase", arguments: "{\"text\":\"hello\"}" }]
+          })
+        )
+        assert.equal(result.results[0]?.result.value, "HELLO")
+      })))
+      assert.equal(dshTools.get("uppercase"), undefined)
+    }
+
     const observed: Array<string> = []
     const stop = host.on("tools/result", (execution) => {
       observed.push(execution.callId)
@@ -415,6 +486,9 @@ async function verifyScopedTools(host: Host) {
     const unregister = tools.register(tool("probe", "global"))
     try {
       try {
+        assert.equal(tools.get("probe", key)?.description, "global")
+        ctx.tools.restrict({ allow: [] })
+        assert.equal(tools.get("probe", key), undefined)
         ctx.tools.register(tool("probe", "scoped"))
         ctx.tools.register(tool("scope-only", "private"))
         assert.equal(tools.get("probe")?.description, "global")
@@ -430,6 +504,14 @@ async function verifyScopedTools(host: Host) {
       unregister()
     }
     assert.equal(tools.get("probe"), undefined)
+
+    if (effectTools !== undefined) {
+      const unregister = tools.register(tool("adapter-owned", "registered from the root"))
+      assert((await Effect.runPromise(effectTools.list)).some(({ name }) => name === "adapter-owned"))
+      await toolsMount.dispose()
+      assert.equal((await Effect.runPromise(effectTools.list)).some(({ name }) => name === "adapter-owned"), false)
+      await unregister()
+    }
   } finally {
     for (const mount of mounts) await mount.dispose()
   }
@@ -441,11 +523,16 @@ async function verify(target: "upstream" | "effect") {
   try {
     const host: Host = target === "upstream"
       ? new (await import(join(source, "vendor/cordis/src/index.ts"))).Context()
-      : await Effect.runPromise(BridgeContext.make.pipe(Effect.provideService(Scope.Scope, scope)))
+      : await Effect.runPromise(
+        App.launch(agentRuntimePlugin(), { name: "root" }).pipe(
+          Effect.flatMap(BridgeContext.from),
+          Effect.provideService(Scope.Scope, scope)
+        )
+      )
     await verifyStorage(host, dir)
     await verifyReminder(host)
     await verifyScopedTimer(host)
-    await verifyScopedTools(host)
+    await verifyScopedTools(host, dir, target)
     await verifyLoaderProfile(host, dir)
     await verifyLoaderRealms(host)
   } finally {

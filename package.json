@@ -19,6 +19,7 @@
   },
   "devDependencies": {
     "@effect/language-service": "0.87.5",
+    "@etsc/agent-runtime": "workspace:*",
     "@etsc/app-boot": "workspace:*",
     "@etsc/core": "workspace:*",
     "@etsc/loader": "workspace:*",

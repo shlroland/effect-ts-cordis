@@ -1,0 +1,8 @@
+{
+  "name": "uppercase-test-plugin",
+  "private": true,
+  "main": "./Uppercase.ts",
+  "dependencies": {
+    "@etsc/agent-runtime": "workspace:*"
+  }
+}

@@ -1,0 +1,7 @@
+[[plugins]]
+id = "runtime"
+name = "@etsc/agent-runtime"
+
+[[plugins]]
+id = "uppercase"
+name = "uppercase-test-plugin"
