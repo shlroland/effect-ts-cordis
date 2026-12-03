@@ -831,7 +831,10 @@ const mountAll = (
     const registry = yield* Registry.Registry
     const events = yield* Events.make()
     const logger = yield* Logger.make()
-    const root = yield* Instance.make({ name })
+    const root = yield* Effect.acquireRelease(
+      Instance.make({ name }),
+      (root) => Instance.dispose(root).pipe(Effect.provideService(Registry.Registry, registry))
+    )
     const engineContext = EngineContext.make()
     for (const item of mounted) {
       yield* mountInto({ root, registry, events, logger }, item)
@@ -843,6 +846,5 @@ const mountAll = (
         yield* awaitActive(plugin)
       }
     }
-    yield* Effect.addFinalizer(() => Instance.dispose(root).pipe(Effect.provideService(Registry.Registry, registry)))
     return { root, registry, events, logger, engineContext } satisfies App.Launched
   }).pipe(Effect.provide(Registry.layer))

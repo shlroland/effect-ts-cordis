@@ -6,6 +6,7 @@
       "name": "@etsc/monorepo",
       "devDependencies": {
         "@effect/language-service": "0.87.5",
+        "@etsc/app-boot": "workspace:*",
         "@etsc/core": "workspace:*",
         "@etsc/loader": "workspace:*",
         "@oxlint/plugins": "^1.93.0",
@@ -16,6 +17,16 @@
         "lefthook": "^2.2.2",
         "oxlint": "^1.93.0",
         "typescript": "^6.0.3",
+      },
+    },
+    "packages/app-boot": {
+      "name": "@etsc/app-boot",
+      "version": "0.0.0",
+      "dependencies": {
+        "@etsc/loader": "workspace:*",
+      },
+      "peerDependencies": {
+        "effect": "^4.1.4",
       },
     },
     "packages/core": {
@@ -104,6 +115,8 @@
     "@effect/platform-bun": ["@effect/platform-bun@4.1.4", "", { "dependencies": { "@effect/platform-node-shared": "4.1.4" }, "peerDependencies": { "effect": "^4.1.4" } }, "sha512-Vdq82GOrD5HVF43aXVwHeX+4uIOrgAnjju9MEyizzFZ3yt3A6x9prtmHej1q/zAOaeNddtkpPr2ExHEvZ13S6Q=="],
 
     "@effect/platform-node-shared": ["@effect/platform-node-shared@4.1.4", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.22.1" }, "peerDependencies": { "effect": "^4.1.4" } }, "sha512-DWdfphHGOFJNj/mYadgpT3jIm8aRXDcPrQiGXFBH4p2H4XmA7iYMrPsI8NxVgZ7kNX0q1+FGJZJama0tINHRAg=="],
+
+    "@etsc/app-boot": ["@etsc/app-boot@workspace:packages/app-boot"],
 
     "@etsc/core": ["@etsc/core@workspace:packages/core"],
 

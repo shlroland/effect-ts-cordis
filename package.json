@@ -19,6 +19,7 @@
   },
   "devDependencies": {
     "@effect/language-service": "0.87.5",
+    "@etsc/app-boot": "workspace:*",
     "@etsc/core": "workspace:*",
     "@etsc/loader": "workspace:*",
     "@oxlint/plugins": "^1.93.0",

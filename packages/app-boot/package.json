@@ -1,0 +1,15 @@
+{
+  "name": "@etsc/app-boot",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@etsc/loader": "workspace:*"
+  },
+  "peerDependencies": {
+    "effect": "^4.1.4"
+  }
+}

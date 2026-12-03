@@ -20,6 +20,8 @@ New plugins can declare events with `declare module "@etsc/core/event-map"`. Exi
 - `bun run check` runs lint, type checking, and tests.
 - `bun run pack:release` prepares both tarballs in `dist/release` and checks them in a separate Bun project.
 
+Run `bun examples/minimal-app/Run.ts` to start the empty TOML profile and close it at the end of the command. An application can call `boot` from `@etsc/app-boot` inside its Effect Scope to keep the profile running for the lifetime of that Scope.
+
 ## Release
 
 The [publish workflow](.github/workflows/publish.yml) verifies both tarballs, publishes `@etsc/core`, then publishes `effect-ts-cordis` through npm trusted publishing.
