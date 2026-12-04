@@ -2,6 +2,7 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm"
 import { appendPluginRecord, Session } from "@deepseek-ai/dsh-session"
 import {
   agentLoopPlugin,
+  agentsPlugin,
   llmPlugin,
   type SessionEvent as NativeSessionEvent,
   sessionsPlugin,
@@ -35,4 +36,5 @@ const uppercase = Plugin.gen(function*() {
   })
 }).pipe(Plugin.requires(Tools))
 
-export const plugin = () => Plugin.mergeAll(sessions, uppercase, llmPlugin(), systemPromptPlugin(), agentLoopPlugin())
+export const plugin = () =>
+  Plugin.mergeAll(sessions, uppercase, llmPlugin(), systemPromptPlugin(), agentLoopPlugin(), agentsPlugin())
