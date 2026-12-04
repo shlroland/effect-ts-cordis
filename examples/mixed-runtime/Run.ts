@@ -1,45 +1,21 @@
 import { createUserMessage } from "@deepseek-ai/dsh-llm"
 import { SessionId, SessionStore } from "@deepseek-ai/dsh-session"
 import { SessionProjectionRegistry } from "@deepseek-ai/dsh-session-projection"
-import { workspaceDependencyPaths } from "@deepseek-ai/dsh-tool-workspace-dependencies"
 import { Sessions, Tools } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Cordis, Instance, Plugin } from "@etsc/core"
 import { Effect } from "effect"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
 import { z } from "zod"
+import { withMixedRuntimeProfile } from "./Profile.ts"
 
-const InstallAnchor = join(import.meta.dir, "package.json")
 const DshSessions = Plugin.service<SessionStore>("sessions")
 const SessionProjections = Plugin.service<SessionProjectionRegistry>("sessionProjections")
 
-export async function verifyMixedRuntime(format: "toml" | "dsh") {
-  const dir = mkdtempSync(join(tmpdir(), "etsc-mixed-runtime-"))
-  try {
-    const payload = join(dir, "payload")
-    const manifest = {
-      desktopVersion: "1.0.0",
-      platform: process.platform,
-      arch: process.arch,
-      python: "3.12.14",
-      pythonPackages: { "python-docx": "1.2.0" }
-    }
-    const paths = workspaceDependencyPaths(payload, manifest)
-    mkdirSync(dirname(paths.python), { recursive: true })
-    mkdirSync(paths.pythonPackages, { recursive: true })
-    writeFileSync(paths.python, "fixture")
-    writeFileSync(join(payload, "runtime.json"), JSON.stringify(manifest))
-    writeFileSync(join(dir, "package.json"), "{\"private\":true}")
-    for (const file of format === "toml" ? ["profile.toml"] : ["cordis.yml", "cordis.patch.yml"]) {
-      const contents = readFileSync(join(import.meta.dir, file), "utf8")
-      writeFileSync(join(dir, file), contents.replace("\"PAYLOAD_PATH\"", JSON.stringify(payload)))
-    }
-
-    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
-      const { launched } = yield* boot({ profileDir: dir, installAnchor: InstallAnchor, format })
+export function verifyMixedRuntime(format: "toml" | "dsh") {
+  return withMixedRuntimeProfile(format, (profile, paths) =>
+    Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { launched } = yield* boot(profile)
       const tools = yield* launched.registry.get(Tools)
       assert.deepEqual((yield* tools.list).map(({ name }) => name).sort(), ["load_workspace_dependencies", "uppercase"])
       assert.deepEqual(yield* tools.execute("load_workspace_dependencies", {}), paths)
@@ -105,10 +81,7 @@ export async function verifyMixedRuntime(format: "toml" | "dsh") {
       yield* Instance.dispose(child)
       assert.deepEqual((yield* tools.list).map(({ name }) => name), ["uppercase"])
       assert.equal(yield* tools.execute("uppercase", { text: "still mounted" }), "STILL MOUNTED")
-    })))
-  } finally {
-    rmSync(dir, { force: true, recursive: true })
-  }
+    }))))
 }
 
 if (import.meta.main) {

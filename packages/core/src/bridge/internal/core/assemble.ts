@@ -226,10 +226,13 @@ export const assemble = (options: AssembleOptions): Context => {
     parentContext,
     getCtx: () => ctx
   })
+  if (!("ctx" in fiber)) Reflect.set(fiber, "ctx", ctx)
   if (parentContext === undefined) {
     ctx.on(
       "internal/config",
-      (fiber: CordisFiber, next: () => unknown) => resolveCordisConfig(fiber.runtime?.Config, next())
+      // Loader slots have separate root contexts on the same event bus.
+      (fiber: CordisFiber, next: () => unknown) =>
+        fiber.parent[contextRoot] === ctx ? resolveCordisConfig(fiber.runtime?.Config, next()) : next()
     )
   }
   return ctx

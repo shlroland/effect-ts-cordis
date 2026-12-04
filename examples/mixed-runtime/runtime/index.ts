@@ -1,6 +1,13 @@
 import { createUserMessage } from "@deepseek-ai/dsh-llm"
 import { appendPluginRecord, Session } from "@deepseek-ai/dsh-session"
-import { type SessionEvent as NativeSessionEvent, sessionsPlugin, Tools } from "@etsc/agent-runtime"
+import {
+  agentLoopPlugin,
+  llmPlugin,
+  type SessionEvent as NativeSessionEvent,
+  sessionsPlugin,
+  systemPromptPlugin,
+  Tools
+} from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Effect, Schema } from "effect"
 
@@ -28,4 +35,4 @@ const uppercase = Plugin.gen(function*() {
   })
 }).pipe(Plugin.requires(Tools))
 
-export const plugin = () => Plugin.mergeAll(sessions, uppercase)
+export const plugin = () => Plugin.mergeAll(sessions, uppercase, llmPlugin(), systemPromptPlugin(), agentLoopPlugin())

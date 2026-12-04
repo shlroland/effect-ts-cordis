@@ -10,13 +10,13 @@ class InputError extends Schema.TaggedError<InputError>()("InputError", {
   cause: Schema.Defect()
 }) {}
 
-const chat = Effect.scoped(Effect.gen(function*() {
+const chat = Effect.fnUntraced(function*(profile: Parameters<typeof boot>[0]) {
   const model = yield* Config.String("DEEPSEEK_MODEL").pipe(Config.withDefault("deepseek-flash"))
   const apiKey = yield* Config.Redacted("DEEPSEEK_API_KEY")
   const apiUrl = yield* Config.String("DEEPSEEK_BASE_URL").pipe(Config.withDefault("https://api.deepseek.com"))
   const client = yield* OpenAiClient.make({ apiKey, apiUrl }).pipe(Effect.provide(FetchHttpClient.layer))
 
-  const { launched } = yield* boot({ profileDir: import.meta.dir })
+  const { launched } = yield* boot(profile)
   const llm = yield* launched.registry.get(Llm)
   const loop = yield* launched.registry.get(AgentLoop)
   const sessions = yield* launched.registry.get(Sessions)
@@ -58,9 +58,15 @@ const chat = Effect.scoped(Effect.gen(function*() {
       if (terminal) input.prompt()
     }))
   )
-}))
+})
 
-await Effect.runPromise(chat).catch((error: unknown) => {
+export const runChatbot = (profile: Parameters<typeof boot>[0]) => Effect.runPromise(Effect.scoped(chat(profile)))
+
+export function reportChatbotError(error: unknown) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
   process.exitCode = 1
-})
+}
+
+if (import.meta.main) {
+  await runChatbot({ profileDir: import.meta.dir }).catch(reportChatbotError)
+}

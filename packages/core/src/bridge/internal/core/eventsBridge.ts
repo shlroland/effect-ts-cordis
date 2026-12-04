@@ -65,8 +65,10 @@ export const createEventsBridge = (
     })
   }
 
-  const dispatch: Context["events"]["dispatch"] = (_mode, [first, ...rest]) => {
-    const { name, payload } = unpack(first, rest)
+  const dispatch: Context["events"]["dispatch"] = (_mode, args) => {
+    const first = args[0]
+    args.shift()
+    const { name, payload } = unpack(first, args)
     const receiver = isCordisArgs(payload) ? payload.receiver : null
     return Effect.runSync(events.callbacks(name, payload)).map((callback) => (...args: Array<unknown>) =>
       runImmediate(callback(cordisArgs(args, receiver)))
