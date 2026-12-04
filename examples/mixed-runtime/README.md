@@ -27,3 +27,15 @@ bun run examples/mixed-runtime/Dsh.ts
 ```
 
 这个入口由 `@etsc/app-boot` 加载 [DSH 核心 profile](dsh-core/profile.toml)。`AgentLoop`、LLM 注册表、工具注册表、执行器和 Session 都来自 DSH npm 包。示例注册一个本地模型适配器，触发 `uppercase` 调用。看到 `Tool result: HELLO` 表示工具结果已经回传给模型、写入 Session，并且运行时已完成卸载。运行此示例无需 API key。
+
+## 用 DSH 原版运行时连 DeepSeek
+
+在仓库根目录设置 `DEEPSEEK_API_KEY` 后运行下面的命令。
+
+```sh
+bun run examples/mixed-runtime/DshChat.ts
+```
+
+ETSC 加载 [Chatbot profile](dsh-chat/profile.toml)，由 DSH 的 `deepseek-official` provider 请求模型。默认模型是 `deepseek-flash`。用 `DEEPSEEK_MODEL` 更换模型，用 `DEEPSEEK_BASE_URL` 指定兼容 Anthropic Messages API 的网关。默认 Base URL 是 `https://api.deepseek.com/anthropic`，请求路径是 `/anthropic/v1/messages`。
+
+输入「调用 `uppercase` 把 `hello world` 转成大写」。工具执行时终端会显示 `Tool> uppercase → HELLO WORLD`。再问「上轮工具返回了什么」，两轮共用一个 DSH Session。输入 `/exit` 或发送 EOF 退出。
