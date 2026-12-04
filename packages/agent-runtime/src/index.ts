@@ -7,7 +7,14 @@ import { sessionsPlugin } from "./Session.ts"
 import { systemPromptPlugin } from "./SystemPrompt.ts"
 import { toolsPlugin } from "./Tools.ts"
 
-export { AgentLoop, AgentLoopError, agentLoopPlugin, type RunTurnOptions } from "./AgentLoop.ts"
+export {
+  AgentLoop,
+  AgentLoopError,
+  agentLoopPlugin,
+  type OutputDelta,
+  type RunTurnOptions,
+  withOutput
+} from "./AgentLoop.ts"
 export { type Agent, AgentError, Agents, agentsPlugin, type CreateAgentOptions } from "./Agents.ts"
 export { Llm, LlmError, llmPlugin, type LlmProvider, type LlmRequest, type LlmResponse } from "./Llm.ts"
 export {

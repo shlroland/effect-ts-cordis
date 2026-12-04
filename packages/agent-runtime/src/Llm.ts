@@ -1,5 +1,5 @@
 import { Plugin } from "@etsc/core"
-import { Effect, Schema, type Scope } from "effect"
+import { Effect, Schema, type Scope, Stream } from "effect"
 import { type AiError, type LanguageModel, type Prompt, Tool, Toolkit } from "effect/ai"
 import type { ToolDefinition } from "./Tools.ts"
 
@@ -16,30 +16,42 @@ export interface LlmRequest {
 
 export type LlmProvider = (model: string) => Effect.Effect<LanguageModel.LanguageModel, LlmError | AiError.AiError>
 
-function generate(model: LanguageModel.LanguageModel, request: LlmRequest) {
+function requestOptions(request: LlmRequest) {
   const toolkit = Toolkit.make(
     ...(request.tools ?? []).map(({ description, inputSchema, name }) =>
       Tool.dynamic(name, { description, parameters: inputSchema })
     )
   )
-  return model.generateText({
+  return {
     prompt: request.prompt,
     toolkit,
     disableToolCallResolution: true,
     toolCallValidation: "deferred"
-  })
+  } as const
 }
+
+const generate = (model: LanguageModel.LanguageModel, request: LlmRequest) =>
+  model.generateText(requestOptions(request))
+const stream = (model: LanguageModel.LanguageModel, request: LlmRequest) => model.streamText(requestOptions(request))
 
 export type LlmResponse = Effect.Success<ReturnType<typeof generate>>
 
 export const Llm = Plugin.service<{
   readonly registerProvider: (name: string, provider: LlmProvider) => Effect.Effect<void, LlmError, Scope.Scope>
   readonly generate: (request: LlmRequest) => Effect.Effect<LlmResponse, LlmError | AiError.AiError>
+  readonly stream: (
+    request: LlmRequest
+  ) => Stream.Stream<Stream.Success<ReturnType<typeof stream>>, LlmError | AiError.AiError>
 }>("@etsc/agent-runtime/Llm")
 
 export const llmPlugin = () =>
   Plugin.effect(Llm, function*() {
     const providers = new Map<string, LlmProvider>()
+    const resolveModel = Effect.fnUntraced(function*(request: LlmRequest) {
+      const provider = providers.get(request.provider)
+      if (provider === undefined) return yield* new LlmError({ message: `Unknown provider: ${request.provider}` })
+      return yield* provider(request.model)
+    })
     return {
       registerProvider: (name, provider) =>
         Effect.acquireRelease(
@@ -52,11 +64,7 @@ export const llmPlugin = () =>
           }),
           () => Effect.sync(() => providers.delete(name))
         ),
-      generate: Effect.fnUntraced(function*(request: LlmRequest) {
-        const provider = providers.get(request.provider)
-        if (provider === undefined) return yield* new LlmError({ message: `Unknown provider: ${request.provider}` })
-        const model = yield* provider(request.model)
-        return yield* generate(model, request)
-      })
+      generate: (request) => Effect.flatMap(resolveModel(request), (model) => generate(model, request)),
+      stream: (request) => Stream.unwrap(Effect.map(resolveModel(request), (model) => stream(model, request)))
     }
   })

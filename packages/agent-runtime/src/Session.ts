@@ -22,6 +22,11 @@ const Event = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("assistant"),
     text: Schema.String,
+    content: Schema.optionalKey(Schema.Array(Schema.Struct({
+      type: Schema.Literals(["text", "reasoning"]),
+      text: Schema.String
+    }))),
+    interrupted: Schema.optionalKey(Schema.Literal(true)),
     calls: Schema.optionalKey(Schema.Array(AssistantToolCall))
   }),
   Schema.Struct({ kind: Schema.Literal("turn-failed") })

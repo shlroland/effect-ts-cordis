@@ -1,4 +1,4 @@
-import { AgentLoop, Llm, Sessions, Tools } from "@etsc/agent-runtime"
+import { AgentLoop, Llm, type OutputDelta, Sessions, Tools, withOutput } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
 import { Deferred, Effect, Fiber, Schema, Stream } from "effect"
@@ -98,6 +98,58 @@ test("a cancelled tool step leaves the session usable and closes its pending cal
     yield* Fiber.interrupt(turn)
     expect((yield* session.history).at(-1)).toEqual({ kind: "turn-failed" })
     expect(yield* loop.runTurn({ ...selection, session, text: "Continue." })).toBe("Recovered.")
+  })))
+})
+
+test("interrupting a model stream records the chunks already delivered and replays the partial reply", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { launched } = yield* boot({ profileDir })
+    const loop = yield* launched.registry.get(AgentLoop)
+    const sessions = yield* launched.registry.get(Sessions)
+    const llm = yield* launched.registry.get(Llm)
+    const session = yield* sessions.open
+    const waiting = yield* Deferred.make<void>()
+    const output: Array<OutputDelta> = []
+    const model = yield* LanguageModel.make({
+      generateText: ({ prompt }) =>
+        Effect.sync(() => {
+          expect(prompt.content[2]).toMatchObject({ role: "assistant", content: [{ text: "Partial reply" }] })
+          return [{ type: "text", text: "Continued." }]
+        }),
+      streamText: () =>
+        Stream.make(
+          { type: "reasoning-delta", id: "reasoning", delta: "Considering" },
+          { type: "text-delta", id: "reply", delta: "Partial " },
+          { type: "text-delta", id: "reply", delta: "reply" }
+        ).pipe(
+          Stream.concat(Stream.fromEffect(Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never))))
+        )
+    })
+    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    const turn = yield* loop.runTurn({ ...selection, session, text: "Start." }).pipe(
+      withOutput((delta) => {
+        output.push(delta)
+      }),
+      Effect.forkChild
+    )
+    yield* Deferred.await(waiting)
+    expect(output).toEqual([
+      { type: "reasoning", text: "Considering" },
+      { type: "text", text: "Partial " },
+      { type: "text", text: "reply" }
+    ])
+    yield* Fiber.interrupt(turn)
+    expect(yield* session.history).toEqual([
+      { kind: "user", text: "Start." },
+      {
+        kind: "assistant",
+        text: "Partial reply",
+        content: [{ type: "reasoning", text: "Considering" }, { type: "text", text: "Partial reply" }],
+        interrupted: true
+      },
+      { kind: "turn-failed" }
+    ])
+    expect(yield* loop.runTurn({ ...selection, session, text: "Continue." })).toBe("Continued.")
   })))
 })
 

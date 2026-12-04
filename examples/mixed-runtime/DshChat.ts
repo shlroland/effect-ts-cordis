@@ -46,16 +46,36 @@ const chat = Effect.scoped(Effect.gen(function*() {
       model
     })
   )
-  yield* chatInTerminal(`DSH Chatbot · ${model}`, (text) =>
-    Effect.tryPromise({
-      try: async () => {
-        const start = agent.session.seq
-        agent.followup(createUserMessage({ content: [{ type: "text", text }], source: { kind: "user" } }))
-        await agent.whenIdle()
-        return agent.session.snapshotEvents(start)
-      },
-      catch: turnError
-    }).pipe(Effect.flatMap((events) => {
+  yield* chatInTerminal(`DSH Chatbot · ${model}`, (text, onOutput) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const streamed = new Set<number>()
+        return agent.ctx.on("agent/assistant-stream", ({ agent: subject, frame }) => {
+          if (subject !== agent) return
+          if (frame.type === "start") streamed.clear()
+          if (frame.type !== "chunk") return
+          const { chunk } = frame
+          if (chunk.type === "text-delta" || chunk.type === "reasoning-delta") {
+            if (chunk.text !== "") streamed.add(chunk.index)
+            onOutput({ type: chunk.type === "text-delta" ? "text" : "reasoning", text: chunk.text })
+          } else if (chunk.type === "block-end" && !streamed.has(chunk.index)) {
+            const { block } = chunk
+            if (block.type === "text" || block.type === "reasoning") onOutput(block)
+          }
+        })
+      }),
+      () =>
+        Effect.tryPromise({
+          try: async () => {
+            const start = agent.session.seq
+            agent.followup(createUserMessage({ content: [{ type: "text", text }], source: { kind: "user" } }))
+            await agent.whenIdle()
+            return agent.session.snapshotEvents(start)
+          },
+          catch: turnError
+        }),
+      (unsubscribe) => Effect.sync(unsubscribe)
+    ).pipe(Effect.flatMap((events) => {
       const end = events.findLast((event) => event.type === "turn/end")
       const reason = end?.data.reason
       if (reason?.kind === "error") return new TurnError({ message: reason.error.message })

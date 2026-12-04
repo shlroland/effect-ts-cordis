@@ -1,5 +1,5 @@
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai-compat"
-import { Agents, Llm } from "@etsc/agent-runtime"
+import { Agents, Llm, withOutput } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Config, Effect } from "effect"
 import { FetchHttpClient } from "effect/http"
@@ -24,7 +24,7 @@ const chat = Effect.fnUntraced(function*(profile: Parameters<typeof boot>[0]) {
       )
   )
   const agent = yield* agents.create({ provider: "deepseek", model })
-  yield* chatInTerminal(`Chatting with ${model}`, agent.send)
+  yield* chatInTerminal(`Chatting with ${model}`, (text, onOutput) => agent.send(text).pipe(withOutput(onOutput)))
 })
 
 export const runChatbot = (profile: Parameters<typeof boot>[0]) => Effect.runPromise(Effect.scoped(chat(profile)))

@@ -1,3 +1,4 @@
+import type { OutputDelta } from "@etsc/agent-runtime"
 import { Effect, Result, Schema, Stream } from "effect"
 import { createInterface } from "node:readline"
 
@@ -8,7 +9,7 @@ class InputError extends Schema.TaggedError<InputError>()("InputError", {
 
 export const chatInTerminal = Effect.fnUntraced(function*<E extends { readonly message: string }>(
   title: string,
-  runTurn: (text: string) => Effect.Effect<string, E>
+  runTurn: (text: string, onOutput: (delta: OutputDelta) => void) => Effect.Effect<string, E>
 ) {
   const terminal = Boolean(process.stdin.isTTY && process.stdout.isTTY)
   const input = yield* Effect.acquireRelease(
@@ -28,9 +29,36 @@ export const chatInTerminal = Effect.fnUntraced(function*<E extends { readonly m
     Stream.takeWhile((text) => text !== "/exit"),
     Stream.runForEach(Effect.fnUntraced(function*(text) {
       if (text !== "") {
-        const reply = yield* Effect.result(runTurn(text))
+        let wroteText = false
+        let reasoningOpen = false
+        const closeReasoning = () => {
+          if (reasoningOpen) process.stderr.write("\n")
+          reasoningOpen = false
+        }
+        const writeOutput = (delta: OutputDelta) => {
+          if (delta.text === "") return
+          if (delta.type === "reasoning") {
+            if (!reasoningOpen) process.stderr.write("Reasoning> ")
+            process.stderr.write(delta.text)
+            reasoningOpen = true
+            return
+          }
+          closeReasoning()
+          if (terminal && !wroteText) process.stdout.write("Assistant> ")
+          process.stdout.write(delta.text)
+          wroteText = true
+        }
+        const reply = yield* Effect.result(runTurn(text, writeOutput)).pipe(
+          Effect.ensuring(Effect.sync(() => {
+            closeReasoning()
+            if (wroteText) process.stdout.write("\n")
+          }))
+        )
         if (Result.isSuccess(reply)) {
-          process.stdout.write(terminal ? `Assistant> ${reply.success}\n` : `${reply.success}\n`)
+          if (!wroteText) {
+            writeOutput({ type: "text", text: reply.success })
+            if (wroteText) process.stdout.write("\n")
+          }
         } else {
           if (!terminal) return yield* Effect.fail(reply.failure)
           process.stderr.write(`${reply.failure.message}\n`)
