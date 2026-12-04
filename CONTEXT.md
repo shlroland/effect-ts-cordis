@@ -103,7 +103,7 @@ The visibility boundary for tool registrations. A child scope can inherit tools 
 The tool definitions available to an agent for a model step after applying scope restrictions and registration conditions. The model's tool descriptions and execution lookup use this same set.
 
 **AgentLoop**:
-The coordination of model requests, tool calls, and tool results across steps. Scheduling and message handling are part of the loop strategy.
+The coordination of model requests, tool calls, and tool results across steps. One driver; tool start and input admission are the loop strategy. See [AGENT-LOOP.md](docs/AGENT-LOOP.md).
 
 **Session**:
 A conversation with its own identity, lifecycle, and ordered event log. Conversation history and projections are derived from that log.
