@@ -20,6 +20,15 @@
         "typescript": "^6.0.3",
       },
     },
+    "examples/chatbot": {
+      "name": "@etsc/chatbot-example",
+      "dependencies": {
+        "@effect/ai-openai-compat": "4.1.4",
+        "@etsc/agent-runtime": "workspace:*",
+        "@etsc/app-boot": "workspace:*",
+        "effect": "^4.1.4",
+      },
+    },
     "examples/mixed-runtime": {
       "name": "@etsc/mixed-runtime-example",
       "dependencies": {
@@ -188,6 +197,8 @@
 
     "@dprint/win32-x64": ["@dprint/win32-x64@0.64.3", "", { "os": "win32", "cpu": "x64" }, "sha512-i5yc2BcaLYX8MpvkfCSdIrbEic84AF1t7dKgJCB40m6ckxPUFygMkujfAGHLY4NNE+Q9i9RmRx6N0AiUBwcNVg=="],
 
+    "@effect/ai-openai-compat": ["@effect/ai-openai-compat@4.1.4", "", { "peerDependencies": { "effect": "^4.1.4" } }, "sha512-Rmb6tcV/5zv7PFHvZt08eSqSI5G8JyEGOBeIwyKKz1mBes9WAgeYv7Kplzy5rBSWH1LtUA4CIuREzS7ovXDhRw=="],
+
     "@effect/language-service": ["@effect/language-service@0.87.5", "", { "bin": { "effect-language-service": "cli.js" } }, "sha512-np/zJgk71/PyHxtoqyUKLYcpQhoRBI+L6+1Z0ILk35JSQ/lvXzwlwOwddYZLDkeC4bdF2ukKekqKlla/F88R5w=="],
 
     "@effect/platform-bun": ["@effect/platform-bun@4.1.4", "", { "dependencies": { "@effect/platform-node-shared": "4.1.4" }, "peerDependencies": { "effect": "^4.1.4" } }, "sha512-Vdq82GOrD5HVF43aXVwHeX+4uIOrgAnjju9MEyizzFZ3yt3A6x9prtmHej1q/zAOaeNddtkpPr2ExHEvZ13S6Q=="],
@@ -197,6 +208,8 @@
     "@etsc/agent-runtime": ["@etsc/agent-runtime@workspace:packages/agent-runtime"],
 
     "@etsc/app-boot": ["@etsc/app-boot@workspace:packages/app-boot"],
+
+    "@etsc/chatbot-example": ["@etsc/chatbot-example@workspace:examples/chatbot"],
 
     "@etsc/core": ["@etsc/core@workspace:packages/core"],
 

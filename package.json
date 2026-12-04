@@ -5,6 +5,7 @@
   "workspaces": {
     "packages": [
       "packages/*",
+      "examples/chatbot",
       "examples/mixed-runtime",
       "examples/mixed-runtime/runtime"
     ]

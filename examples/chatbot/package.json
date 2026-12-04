@@ -1,0 +1,14 @@
+{
+  "name": "@etsc/chatbot-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun Run.ts"
+  },
+  "dependencies": {
+    "@effect/ai-openai-compat": "4.1.4",
+    "@etsc/agent-runtime": "workspace:*",
+    "@etsc/app-boot": "workspace:*",
+    "effect": "^4.1.4"
+  }
+}

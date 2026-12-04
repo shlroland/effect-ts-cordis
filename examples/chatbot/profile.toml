@@ -1,0 +1,4 @@
+[[plugins]]
+id = "runtime"
+name = "@etsc/agent-runtime"
+config = { systemPrompt = "You are a concise, helpful assistant. Respond in the user's language." }
