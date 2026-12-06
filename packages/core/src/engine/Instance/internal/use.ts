@@ -3,7 +3,7 @@ import * as EngineContext from "../../EngineContext.ts"
 import * as Events from "../../Events.ts"
 import type { PluginGraph, PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
-import { type Instance, make } from "./lifecycle.ts"
+import { type CreateInstanceOptions, type Instance, make } from "./lifecycle.ts"
 import { supervise } from "./supervise.ts"
 
 export interface UseOptions {
@@ -25,8 +25,7 @@ const nodeName = (node: PluginNode<any, any, any>, index: number): string => {
 
 export const mountNode = Effect.fnUntraced(function*<A>(
   node: PluginNode<any, any, any>,
-  options: {
-    readonly name: string
+  options: CreateInstanceOptions & {
     readonly parent: Instance
     readonly context: EngineContext.EngineContext
     readonly events: Events.Events

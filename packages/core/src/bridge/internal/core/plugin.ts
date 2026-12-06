@@ -1,7 +1,6 @@
 import { Effect, Scope } from "effect"
 import type * as Events from "../../../engine/Events.ts"
 import type * as Instance from "../../../engine/Instance.ts"
-import { setHoldRetry } from "../../../engine/Instance/internal/lifecycle.ts"
 import { mountNode } from "../../../engine/Instance/internal/use.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import * as Registry from "../../../engine/Registry.ts"
@@ -123,12 +122,12 @@ export const createComponentRegistry = (
       mountNode(liveNode, {
         name: displayName ?? "anonymous#0",
         parent: fiber,
+        holdRetry: true,
         context: loaderContext(parent.engineContext, () => parent),
         events
       }, (instance) =>
         Effect.gen(function*() {
           setFiberInject(instance, resolveInject(options?.inject, resolveInject(target.inject)), fiber)
-          setHoldRetry(instance, true)
           const handle = asCordisFiber(instance, registry, { config, context: parent })
           Reflect.set(instance, "ctx", parent.extend({ fiber: instance }))
           bindCordisStatus(instance, events)
