@@ -1,6 +1,7 @@
 import { type Context, Deferred, Effect, Fiber, Schema, Scope, Semaphore } from "effect"
-import type { AgentLoop } from "./AgentLoop.ts"
+import type { AgentLoop, RunTurnOptions } from "./AgentLoop.ts"
 import { type Inbox, makeInbox, type PendingMessageId } from "./Inbox.ts"
+import { TurnId } from "./Session.ts"
 
 export class AgentError extends Schema.TaggedError<AgentError>()("AgentError", {
   message: Schema.String
@@ -16,6 +17,9 @@ export interface AgentSubmission {
 
 export interface AgentDriver {
   readonly inbox: Pick<Inbox, "list" | "update" | "remove">
+  readonly activeTurn: Effect.Effect<TurnId | undefined>
+  /** Request interruption of the matching active turn and wait for its fiber to settle. */
+  readonly cancelTurn: (id: TurnId) => Effect.Effect<boolean>
   readonly submit: (text: string) => Effect.Effect<AgentSubmission, AgentError>
   readonly send: (text: string) => Effect.Effect<string, SendError>
 }
@@ -28,13 +32,13 @@ interface Submission {
 export const makeAgentLoopDriver = Effect.fnUntraced(function*(
   scope: Scope.Scope,
   agentId: string,
-  runTurn: (text: string) => Effect.Effect<string, RunTurnError>
+  runTurn: (turn: Required<Pick<RunTurnOptions, "text" | "turnId">>) => Effect.Effect<string, RunTurnError>
 ): Effect.fn.Return<AgentDriver> {
   const inbox = yield* makeInbox
   const admission = yield* Semaphore.make(1)
   const submissions = new Map<PendingMessageId, Submission>()
   const closed = new AgentError({ message: `Agent ${agentId} is closed` })
-  let active: { id: PendingMessageId; fiber: Fiber.Fiber<string, RunTurnError> } | undefined
+  let active: { id: TurnId; fiber: Fiber.Fiber<string, RunTurnError> } | undefined
 
   // Update the Inbox and its submission metadata under the same permit.
   const submit = Effect.fnUntraced(
@@ -63,7 +67,7 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
 
   const interruptSubmission = Effect.fnUntraced(function*(id: PendingMessageId) {
     const fiber = yield* admission.withPermit(Effect.gen(function*() {
-      if (active?.id === id) return active.fiber
+      if (active?.id === TurnId.make(id)) return active.fiber
       yield* withdraw(id)
     }))
     if (fiber !== undefined) yield* Fiber.interrupt(fiber)
@@ -76,12 +80,15 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
     const submission = submissions.get(message.id)
     if (submission === undefined) return yield* Effect.die(`Missing submission for message ${message.id}`)
     submissions.delete(message.id)
+    const id = TurnId.make(message.id)
     const fiber = yield* Effect.forkIn(
-      runTurn(message.text).pipe(Effect.updateContext((_: Context.Context<never>) => submission.context)),
+      runTurn({ text: message.text, turnId: id }).pipe(
+        Effect.updateContext((_: Context.Context<never>) => submission.context)
+      ),
       scope
     )
     yield* Effect.sync(() => {
-      active = { id: message.id, fiber }
+      active = { id, fiber }
       fiber.addObserver((exit) => {
         active = undefined
         Deferred.doneUnsafe(submission.reply, exit)
@@ -108,6 +115,9 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
   )
 
   return {
+    activeTurn: Effect.sync(() => active?.id),
+    cancelTurn: (id) =>
+      Effect.suspend(() => active?.id === id ? Effect.as(Fiber.interrupt(active.fiber), true) : Effect.succeed(false)),
     inbox: {
       list: inbox.list,
       update: inbox.update,

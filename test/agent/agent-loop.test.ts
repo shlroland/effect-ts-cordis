@@ -1,7 +1,7 @@
-import { AgentLoop, Llm, type OutputDelta, Sessions, Tools, withOutput } from "@etsc/agent-runtime"
+import { AgentLoop, Agents, Llm, type OutputDelta, Sessions, Tools, TurnId, withOutput } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
-import { Deferred, Effect, Fiber, Schema, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Schema, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 import { join } from "node:path"
 
@@ -63,7 +63,7 @@ test("AgentLoop returns tool results with their call IDs and replays them on the
   })))
 })
 
-test("a cancelled tool step leaves the session usable and closes its pending call on replay", async () => {
+test("a cancelled tool step records all results and replays them on the next turn", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { launched } = yield* boot({ profileDir })
     const loop = yield* launched.registry.get(AgentLoop)
@@ -72,6 +72,7 @@ test("a cancelled tool step leaves the session usable and closes its pending cal
     const tools = yield* launched.registry.get(Tools)
     const session = yield* sessions.open
     const entered = yield* Deferred.make<void>()
+    let laterExecutions = 0
     yield* tools.register({
       name: "wait",
       description: "Block until cancelled",
@@ -82,38 +83,60 @@ test("a cancelled tool step leaves the session usable and closes its pending cal
       generateText: ({ prompt }) =>
         Effect.sync(() => {
           if (prompt.content.length === 2) {
-            return [{ type: "tool-call", id: "pending", name: "wait", params: {} }]
+            return [
+              { type: "tool-call", id: "done", name: "uppercase", params: { text: "done" } },
+              { type: "tool-call", id: "pending", name: "wait", params: {} },
+              { type: "tool-call", id: "not-started", name: "later", params: {} }
+            ]
           }
           expect(prompt.content[3]).toMatchObject({
             role: "tool",
-            content: [{ id: "pending", isFailure: true, result: "Tool call did not complete" }]
+            content: [
+              { id: "done", isFailure: false, result: "DONE" },
+              { id: "pending", isFailure: true, result: "Tool call did not complete" },
+              { id: "not-started", isFailure: true, result: "Tool call did not complete" }
+            ]
           })
           return [{ type: "text", text: "Recovered." }]
         }),
       streamText: () => Stream.empty
     })
     yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* tools.register({
+      name: "later",
+      description: "Runs after the wait tool",
+      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+      run: () => Effect.sync(() => ++laterExecutions)
+    })
     const turn = yield* loop.runTurn({ ...selection, session, text: "Wait." }).pipe(Effect.forkChild)
     yield* Deferred.await(entered)
     yield* Fiber.interrupt(turn)
-    expect((yield* session.history).at(-1)).toEqual({ kind: "turn-failed" })
+    expect((yield* session.history).slice(-4)).toMatchObject([
+      { kind: "tool-result", id: "done", result: { kind: "success", value: "DONE" } },
+      { kind: "tool-result", id: "pending", result: { kind: "failure" } },
+      { kind: "tool-result", id: "not-started", result: { kind: "failure" } },
+      { kind: "turn-failed" }
+    ])
+    expect(laterExecutions).toBe(0)
     expect(yield* loop.runTurn({ ...selection, session, text: "Continue." })).toBe("Recovered.")
   })))
 })
 
-test("interrupting a model stream records the chunks already delivered and replays the partial reply", async () => {
+test("cancelling a turn records its partial reply and a late cancellation leaves the next turn running", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { launched } = yield* boot({ profileDir })
-    const loop = yield* launched.registry.get(AgentLoop)
-    const sessions = yield* launched.registry.get(Sessions)
+    const agents = yield* launched.registry.get(Agents)
     const llm = yield* launched.registry.get(Llm)
-    const session = yield* sessions.open
     const waiting = yield* Deferred.make<void>()
+    const nextStarted = yield* Deferred.make<void>()
+    const releaseNext = yield* Deferred.make<void>()
     const output: Array<OutputDelta> = []
     const model = yield* LanguageModel.make({
       generateText: ({ prompt }) =>
-        Effect.sync(() => {
+        Effect.gen(function*() {
           expect(prompt.content[2]).toMatchObject({ role: "assistant", content: [{ text: "Partial reply" }] })
+          yield* Deferred.succeed(nextStarted, undefined)
+          yield* Deferred.await(releaseNext)
           return [{ type: "text", text: "Continued." }]
         }),
       streamText: () =>
@@ -126,20 +149,25 @@ test("interrupting a model stream records the chunks already delivered and repla
         )
     })
     yield* llm.registerProvider("test", () => Effect.succeed(model))
-    const turn = yield* loop.runTurn({ ...selection, session, text: "Start." }).pipe(
+    const agent = yield* agents.create(selection)
+    const turn = yield* agent.submit("Start.").pipe(
       withOutput((delta) => {
         output.push(delta)
-      }),
-      Effect.forkChild
+      })
     )
     yield* Deferred.await(waiting)
+    const activeTurn = yield* agent.activeTurn
+    if (activeTurn === undefined) throw new Error("Expected an active turn")
     expect(output).toEqual([
       { type: "reasoning", text: "Considering" },
       { type: "text", text: "Partial " },
       { type: "text", text: "reply" }
     ])
-    yield* Fiber.interrupt(turn)
-    expect(yield* session.history).toEqual([
+    const next = yield* agent.submit("Continue.")
+    expect(yield* agent.cancelTurn(TurnId.make(next.id))).toBe(false)
+    expect(yield* agent.cancelTurn(activeTurn)).toBe(true)
+    expect(Exit.hasInterrupts(yield* Effect.exit(turn.await))).toBe(true)
+    expect((yield* agent.session.history).slice(0, 3)).toEqual([
       { kind: "user", text: "Start." },
       {
         kind: "assistant",
@@ -149,7 +177,29 @@ test("interrupting a model stream records the chunks already delivered and repla
       },
       { kind: "turn-failed" }
     ])
-    expect(yield* loop.runTurn({ ...selection, session, text: "Continue." })).toBe("Continued.")
+    yield* Deferred.await(nextStarted)
+    const nextTurn = yield* agent.activeTurn
+    if (nextTurn === undefined) throw new Error("Expected the next turn to be active")
+    expect(nextTurn).not.toEqual(activeTurn)
+    expect(yield* agent.cancelTurn(activeTurn)).toBe(false)
+    expect(yield* agent.activeTurn).toBe(nextTurn)
+    yield* Deferred.succeed(releaseNext, undefined)
+    expect(yield* next.await).toBe("Continued.")
+    expect((yield* agent.session.records).map(({ data }) => data)).toEqual([
+      { kind: "turn-started", turnId: activeTurn },
+      { kind: "user", text: "Start." },
+      {
+        kind: "assistant",
+        text: "Partial reply",
+        content: [{ type: "reasoning", text: "Considering" }, { type: "text", text: "Partial reply" }],
+        interrupted: true
+      },
+      { kind: "turn-ended", turnId: activeTurn, status: "interrupted" },
+      { kind: "turn-started", turnId: nextTurn },
+      { kind: "user", text: "Continue." },
+      { kind: "assistant", text: "Continued." },
+      { kind: "turn-ended", turnId: nextTurn, status: "completed" }
+    ])
   })))
 })
 
@@ -177,5 +227,6 @@ test("the final model step cannot start a tool whose result would need another s
     expect(failure).toMatchObject({ _tag: "AgentLoopError", message: "Turn reached its 1-step limit" })
     expect(executions).toBe(0)
     expect(yield* session.history).toEqual([{ kind: "user", text: "Count." }, { kind: "turn-failed" }])
+    expect((yield* session.records).at(-1)?.data).toMatchObject({ kind: "turn-ended", status: "failed" })
   })))
 })

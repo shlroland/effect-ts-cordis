@@ -10,6 +10,9 @@ export type ToolResult = typeof Result.Type
 
 const AssistantToolCall = Schema.Struct({ id: Schema.String, name: Schema.String, input: Schema.Json })
 
+export const TurnId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("TurnId"))
+export type TurnId = typeof TurnId.Type
+
 const Event = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("user"), text: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("tool-call"), name: Schema.String, input: Schema.Json }),
@@ -29,7 +32,13 @@ const Event = Schema.Union([
     interrupted: Schema.optionalKey(Schema.Literal(true)),
     calls: Schema.optionalKey(Schema.Array(AssistantToolCall))
   }),
-  Schema.Struct({ kind: Schema.Literal("turn-failed") })
+  Schema.Struct({ kind: Schema.Literal("turn-failed") }),
+  Schema.Struct({ kind: Schema.Literal("turn-started"), turnId: TurnId }),
+  Schema.Struct({
+    kind: Schema.Literal("turn-ended"),
+    turnId: TurnId,
+    status: Schema.Literals(["completed", "failed", "interrupted"])
+  })
 ])
 export type SessionEvent = typeof Event.Type
 
@@ -96,8 +105,12 @@ function sessionView(
         try: () =>
           log.flatMap((record): ReadonlyArray<SessionEvent> => {
             switch (record.type) {
-              case nativeEventRecord:
-                return [Schema.decodeUnknownSync(Event)(record.data)]
+              case nativeEventRecord: {
+                const event = Schema.decodeUnknownSync(Event)(record.data)
+                if (event.kind === "turn-started") return []
+                if (event.kind === "turn-ended") return event.status === "completed" ? [] : [{ kind: "turn-failed" }]
+                return [event]
+              }
               case "user/message":
                 return [{ kind: "user", text: textFrom(Schema.decodeUnknownSync(MessageText)(record.data)) }]
               case "assistant/message":

@@ -8,7 +8,7 @@ export { AgentError, type AgentSubmission } from "./AgentLoopDriver.ts"
 
 const isScopeClosed = (scope: Scope.Scope): boolean => scope.state._tag === "Closed"
 
-export type CreateAgentOptions = Omit<RunTurnOptions, "session" | "text">
+export type CreateAgentOptions = Omit<RunTurnOptions, "session" | "text" | "turnId">
 
 export interface Agent extends AgentDriver {
   readonly id: Session["id"]
@@ -48,7 +48,7 @@ export const agentsPlugin = () =>
             const driver = yield* makeAgentLoopDriver(
               scope,
               session.id,
-              (text) => loop.runTurn({ ...selection, session, text })
+              (turn) => loop.runTurn({ ...selection, session, ...turn })
             )
             const agent: Agent = {
               ...driver,

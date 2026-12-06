@@ -1,8 +1,9 @@
 import { Plugin } from "@etsc/core"
-import { Context, Effect, Exit, Result, Schema, Stream } from "effect"
+import { Cause, Context, Effect, Exit, Result, Schema, Stream } from "effect"
 import { Prompt } from "effect/ai"
+import { randomUUID } from "node:crypto"
 import { Llm, type LlmRequest, type LlmResponse } from "./Llm.ts"
-import type { Session, SessionEvent } from "./Session.ts"
+import { type Session, type SessionEvent, TurnId } from "./Session.ts"
 import { SystemPrompt } from "./SystemPrompt.ts"
 import { Tools } from "./Tools.ts"
 
@@ -14,11 +15,13 @@ export interface RunTurnOptions extends Pick<LlmRequest, "provider" | "model"> {
   readonly session: Session
   readonly text: string
   readonly maxSteps?: number
+  readonly turnId?: TurnId
 }
 
 type AssistantEvent = Extract<SessionEvent, { kind: "assistant" }>
 type ToolResultEvent = Extract<SessionEvent, { kind: "tool-result" }>
 export type OutputDelta = NonNullable<AssistantEvent["content"]>[number]
+const incompleteToolCall = "Tool call did not complete"
 
 const TurnOutput = Context.Reference<((delta: OutputDelta) => void) | undefined>("@etsc/agent-runtime/TurnOutput", {
   defaultValue: () => undefined
@@ -51,7 +54,7 @@ function toPrompt(history: ReadonlyArray<SessionEvent>): Prompt.Prompt {
             name,
             providerExecuted: false,
             isFailure: result?.kind !== "success",
-            result: result?.kind === "success" ? result.value : result?.message ?? "Tool call did not complete"
+            result: result?.kind === "success" ? result.value : result?.message ?? incompleteToolCall
           })
         })
       }))
@@ -74,6 +77,7 @@ function toPrompt(history: ReadonlyArray<SessionEvent>): Prompt.Prompt {
         if (event.id !== undefined) results.set(event.id, event)
         break
       case "turn-failed":
+      case "turn-ended":
         flushAssistant()
         break
     }
@@ -100,7 +104,8 @@ export const agentLoopPlugin = () =>
 
     const runSteps = Effect.fnUntraced(function*(
       { session, provider, model }: RunTurnOptions,
-      maxSteps: number
+      maxSteps: number,
+      pendingTools: Map<string, string>
     ) {
       const onOutput = yield* TurnOutput
       for (let step = 1; step <= maxSteps; step++) {
@@ -154,6 +159,7 @@ export const agentLoopPlugin = () =>
             Effect.tap(() =>
               Effect.sync(() => {
                 committed = true
+                for (const { id, name } of event.calls ?? []) pendingTools.set(id, name)
               })
             ),
             Effect.uninterruptible
@@ -213,21 +219,24 @@ export const agentLoopPlugin = () =>
         ))
         yield* Effect.forEach(
           outcome.prepared,
-          Effect.fnUntraced(function*({ id, name, input }) {
-            let result: ToolResultEvent["result"]
-            if (Result.isFailure(input)) {
-              result = { kind: "failure", message: "Tool arguments must be JSON" }
-            } else if (!advertised.has(name)) {
-              result = { kind: "failure", message: `Tool was not offered to the model: ${name}` }
-            } else {
-              const executed = yield* Effect.result(tools.execute(name, input.success))
-              result = Result.isSuccess(executed)
-                ? { kind: "success", value: executed.success }
-                : { kind: "failure", message: executed.failure.message }
-            }
-            const event: ToolResultEvent = { kind: "tool-result", id, name, result }
-            yield* session.append(event)
-          }),
+          ({ id, name, input }) =>
+            Effect.uninterruptibleMask((restore) =>
+              Effect.gen(function*() {
+                let result: ToolResultEvent["result"]
+                if (Result.isFailure(input)) {
+                  result = { kind: "failure", message: "Tool arguments must be JSON" }
+                } else if (!advertised.has(name)) {
+                  result = { kind: "failure", message: `Tool was not offered to the model: ${name}` }
+                } else {
+                  const executed = yield* restore(Effect.result(tools.execute(name, input.success)))
+                  result = Result.isSuccess(executed)
+                    ? { kind: "success", value: executed.success }
+                    : { kind: "failure", message: executed.failure.message }
+                }
+                yield* session.append({ kind: "tool-result", id, name, result })
+                pendingTools.delete(id)
+              })
+            ),
           { discard: true }
         )
       }
@@ -243,13 +252,30 @@ export const agentLoopPlugin = () =>
             return yield* new AgentLoopError({ message: "maxSteps must be a positive safe integer" })
           }
           return yield* Effect.uninterruptibleMask((restore) =>
-            session.append({ kind: "user", text }).pipe(
-              Effect.andThen(
-                restore(runSteps(options, maxSteps)).pipe(
-                  Effect.onExit((exit) => Exit.isFailure(exit) ? session.append({ kind: "turn-failed" }) : Effect.void)
-                )
+            Effect.gen(function*() {
+              const turnId = options.turnId ?? TurnId.make(randomUUID())
+              const pendingTools = new Map<string, string>()
+              yield* session.append({ kind: "turn-started", turnId })
+              return yield* session.append({ kind: "user", text }).pipe(
+                Effect.andThen(restore(runSteps(options, maxSteps, pendingTools))),
+                Effect.onExit(Effect.fnUntraced(function*(exit) {
+                  for (const [id, name] of pendingTools) {
+                    yield* session.append({
+                      kind: "tool-result",
+                      id,
+                      name,
+                      result: { kind: "failure", message: incompleteToolCall }
+                    })
+                  }
+                  const status = Exit.isSuccess(exit)
+                    ? "completed"
+                    : Cause.hasInterruptsOnly(exit.cause)
+                    ? "interrupted"
+                    : "failed"
+                  yield* session.append({ kind: "turn-ended", turnId, status })
+                }))
               )
-            )
+            })
           )
         }))
       }

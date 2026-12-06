@@ -49,11 +49,12 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 
 - `submit(text)` 将消息放进 Inbox，返回消息 ID 和 `await`。Driver 用 `Deferred` 将本轮的回复、错误或中断传给 `await`。它在提交时保存 Effect Context，执行时恢复，因此排队消息能使用各自的 `withOutput` 回调。
 - `send(text)` 提交并等待回复。如果调用方中断 `send`，Driver 会撤回仍在排队的消息，或中断该消息对应的 Turn Fiber。单独中断 `submission.await` 只会结束这次等待。
+- `activeTurn` 返回当前 Turn 的 ID，空闲时返回 `undefined`。`cancelTurn(turnId)` 找到活动轮次时发出中止请求，等待该 Fiber 收尾后返回 `true`。ID 已过期或 Agent 空闲时返回 `false`。普通排队消息继续按顺序执行。
 - `inbox.list`、`update` 和 `remove` 操作待处理消息。`claim` 将消息移出 Inbox。领取之后，`update` 返回 `false`，`remove` 返回 `undefined`。成功撤回时，等待回复的调用者收到 `AgentError`。
 - Driver 的 `admission` 信号量让消息和提交信息一起登记、领取或撤回。`runTurn` 仍使用 `session.turns`，保证同一个 Session 同时只执行一轮，包括直接调用 `runTurn` 的情况。
 - Agent 的 Scope 关闭时，中断 Driver 和当前 Turn，并清空 Inbox。仍在排队的提交以 `AgentError` 结束。
 
-`runTurn` 将领取的输入追加为用户消息，从 Session 历史组装每次模型请求。带 `withOutput` 的调用逐段输出正文和 reasoning。流式请求中断时会保存已接收的内容，轮次失败或中断目前都以 `turn-failed` 结尾。工具在模型响应结束后串行执行，结果按调用 ID 写回。`maxSteps` 默认是 16。[AgentLoop](../packages/agent-runtime/src/AgentLoop.ts) · [Driver 测试](../test/agent/agents.test.ts)
+`runTurn` 将领取的输入追加为用户消息，从 Session 历史组装每次模型请求。带 `withOutput` 的调用逐段输出正文和 reasoning。中止时，Loop 保存已接收的内容，并为已记录但尚无结果的工具调用补齐结果。`Session.records` 中的 `turn-started` 和 `turn-ended` 共享同一个 Turn ID，结束状态为 `completed`、`failed` 或 `interrupted`。`Session.history` 继续提供原有的对话投影，失败或中断会映射为 `turn-failed`。工具在模型响应结束后串行执行。`maxSteps` 默认是 16。[AgentLoop](../packages/agent-runtime/src/AgentLoop.ts) · [中止测试](../test/agent/agent-loop.test.ts)
 
 ## 插话、撤回、中止和撤销
 
@@ -64,7 +65,7 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 | 撤回 `inbox.remove(id)`                    | 待处理消息                | 结束这条消息的排队和结果等待                 | 已实现                          |
 | 改变消费时机 `inbox.move(id, "next-step")` | 待处理消息                | 保留原 ID，让 Loop 在步骤边界领取它          | Inbox 已支持，Driver 接入待实现 |
 | 插话 `steer(text)`                         | 新输入                    | 为正在执行的 Turn 提交一条 `next-step` 消息  | 待实现                          |
-| 中止 `cancelTurn(turnId)`                  | 指定的活动 Turn           | 停止执行，等收尾，保留已产生的输出和工具记录 | 待实现                          |
+| 中止 `cancelTurn(turnId)`                  | 指定的活动 Turn           | 停止执行，等收尾，保留已产生的输出和工具记录 | 已实现                          |
 | 撤销 `revert`                              | 最近一个已结算的可见 Turn | 追加引用原 Turn 的撤销事件，更新后续上下文   | 待实现                          |
 
 ### 分步计划

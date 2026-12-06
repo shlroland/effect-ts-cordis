@@ -34,7 +34,8 @@ export {
   type SessionRecord,
   Sessions,
   sessionsPlugin,
-  type ToolResult
+  type ToolResult,
+  TurnId
 } from "./Session.ts"
 export {
   type PromptContext,
