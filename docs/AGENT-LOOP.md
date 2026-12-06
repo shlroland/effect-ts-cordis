@@ -1,6 +1,6 @@
 # AgentLoop 取舍
 
-状态：目标形状。当前代码是第一刀，还不是这个形状。[当前循环](../packages/agent-runtime/src/AgentLoop.ts) · [决定](adr/0004-one-agent-loop-driver.md)
+本文记录 AgentLoop 的设计取舍和当前 Driver 的实现。[决定](adr/0004-one-agent-loop-driver.md)
 
 四家循环是同一个骨架上的策略差别，不各写一套。驱动保持一份 `Sessions`、`Tools` 和 `Llm`。循环是挂在 Instance Scope 里的一个 Effect：收件箱有工作就走一步，流式请求，把结果写入日志，再决定继续或停止。插件卸载时，这一轮的工具 fiber 随 Scope 收掉。
 
@@ -43,6 +43,42 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 
 要对照行为时只切换两项，不复制循环：工具是「流里就开工」还是「整段结束再跑」；插话是「步边界插入」「等这轮停」，还是「掐断当前流」。掐断当前流等流式循环跑通再加。
 
-## 当前第一刀
+## 当前 Driver 实现
 
-[AgentLoop.ts](../packages/agent-runtime/src/AgentLoop.ts) 已经有 `runTurn`：从 `Session.history` 组 prompt，调用一次性 `Llm.generate`，同一条回复里的工具串行执行，结果按调用 ID 写回。`maxSteps` 默认 16。失败追加 `turn-failed`。这还没有模型事件流、`next-turn` / `next-step` 收件箱，也还没有流内 fork。没有事件流就做不出边收边跑的工具。
+`Agents.create` 为每个 Agent 创建一个 Session 和一个 Driver。Driver 在 Agent 的 Scope 内运行。每次从 Inbox 领取一条 `next-turn` 消息，启动一个 Turn Fiber，等它结束后再领取下一条。Inbox 用 `Ref` 保存待处理消息。空闲的 Driver 等待容量为 1 的 Queue 通知，醒来后读取最新的 Inbox。[Driver](../packages/agent-runtime/src/AgentLoopDriver.ts) · [Inbox](../packages/agent-runtime/src/Inbox.ts)
+
+- `submit(text)` 将消息放进 Inbox，返回消息 ID 和 `await`。Driver 用 `Deferred` 将本轮的回复、错误或中断传给 `await`。它在提交时保存 Effect Context，执行时恢复，因此排队消息能使用各自的 `withOutput` 回调。
+- `send(text)` 提交并等待回复。如果调用方中断 `send`，Driver 会撤回仍在排队的消息，或中断该消息对应的 Turn Fiber。单独中断 `submission.await` 只会结束这次等待。
+- `inbox.list`、`update` 和 `remove` 操作待处理消息。`claim` 将消息移出 Inbox。领取之后，`update` 返回 `false`，`remove` 返回 `undefined`。成功撤回时，等待回复的调用者收到 `AgentError`。
+- Driver 的 `admission` 信号量让消息和提交信息一起登记、领取或撤回。`runTurn` 仍使用 `session.turns`，保证同一个 Session 同时只执行一轮，包括直接调用 `runTurn` 的情况。
+- Agent 的 Scope 关闭时，中断 Driver 和当前 Turn，并清空 Inbox。仍在排队的提交以 `AgentError` 结束。
+
+`runTurn` 将领取的输入追加为用户消息，从 Session 历史组装每次模型请求。带 `withOutput` 的调用逐段输出正文和 reasoning。流式请求中断时会保存已接收的内容，轮次失败或中断目前都以 `turn-failed` 结尾。工具在模型响应结束后串行执行，结果按调用 ID 写回。`maxSteps` 默认是 16。[AgentLoop](../packages/agent-runtime/src/AgentLoop.ts) · [Driver 测试](../test/agent/agents.test.ts)
+
+## 插话、撤回、中止和撤销
+
+当前 Inbox 是进程内的待处理状态。Loop 接纳输入时，才把这条用户消息写入 Session。将来持久化 Inbox 时，提交、编辑、改变消费时机、撤回和领取都应追加事件，由投影算出待处理消息、当前正文和消费时机。DSH 的 `agent/inbox/spliced` 也通过新事件记录队列变化。
+
+| 操作                                       | 作用对象                  | 行为                                         | 当前状态                        |
+| ------------------------------------------ | ------------------------- | -------------------------------------------- | ------------------------------- |
+| 撤回 `inbox.remove(id)`                    | 待处理消息                | 结束这条消息的排队和结果等待                 | 已实现                          |
+| 改变消费时机 `inbox.move(id, "next-step")` | 待处理消息                | 保留原 ID，让 Loop 在步骤边界领取它          | Inbox 已支持，Driver 接入待实现 |
+| 插话 `steer(text)`                         | 新输入                    | 为正在执行的 Turn 提交一条 `next-step` 消息  | 待实现                          |
+| 中止 `cancelTurn(turnId)`                  | 指定的活动 Turn           | 停止执行，等收尾，保留已产生的输出和工具记录 | 待实现                          |
+| 撤销 `revert`                              | 最近一个已结算的可见 Turn | 追加引用原 Turn 的撤销事件，更新后续上下文   | 待实现                          |
+
+### 分步计划
+
+1. **先做按轮中止。** 给活动 Turn 一个稳定 ID。Driver 按 ID 中断对应的 Fiber，并等 Loop 写完结算记录后返回。区分完成、失败和中止，保存已接收的正文和 reasoning，给已经记录但尚未结算的工具调用补上结果。验收时中途停止流式生成，确认半截输出仍可读取，并验证迟到的停止请求不会影响下一轮。
+2. **再接步边界插话。** `steer(text)` 提交新的 `next-step` 输入，`inbox.move(id, "next-step")` 提前接纳已有的排队输入并保留它的 ID。两条路径共用同一个领取点。当前模型响应和工具结算完成后，Loop 才接纳插话并组装下一次请求。已领取的消息已经进入执行，界面收到编辑或撤回失败后应保留用户的草稿。验收时先排队一条普通消息，再提交插话，确认插话进入当前 Turn，普通消息等下一轮。
+3. **最后做追加式撤销。** 第一版接受最近一个已结算且可见的 Turn 作为目标，追加一条引用它的撤销事件。验收时检查原始记录仍在，下一次模型请求排除整轮输入、输出及配对的工具记录。如果以后提供「停止并重来」，由 Driver 在同一个调度操作里完成中止、结算、撤销和接纳替换输入，避免其他排队消息在中间被领取。
+
+每一步独立验收后再进入下一步。这里的日志约定描述追加与重放语义，存储后端和 Inbox 持久化留待单独设计。
+
+### Session 采用追加式日志
+
+Session 已写入的事件保留原有内容和顺序。类似 `git revert`，撤销通过新事件记录，目标用稳定的 Turn ID 标识。`Session.records` 保留原事件和撤销事件。对话视图可以标记已撤销内容，后续模型请求按投影构造上下文。
+
+例如，用户先发「介绍上海」，对应的 Turn 已经留下了回答。用户随后想换成「介绍杭州」，可以追加一次撤销，再提交新消息。如果需要从模型上下文排除原输入和对应回答，撤销单位应覆盖完整的 Turn，保留工具调用与结果的配对。对待处理消息的编辑则可以追加一条引用原消息 ID 的事件，更新 Inbox 投影。
+
+撤销改变后续投影。工具已经对外产生的副作用依然存在。需要恢复外部状态时，由工具执行相应的补偿操作，并追加其执行结果。

@@ -6,4 +6,6 @@ Native AgentLoop keeps one driver over `Sessions`, `Tools`, and `Llm`. It does n
 
 Two switches are enough to compare behavior: tool start (`on-call` or `after-message`) and input admission (`next-step`, `next-turn`, or later stream preemption). Compaction failure must not discard a completed answer. Retry the same step only before any output exists.
 
-The current `runTurn` is the first slice: one-shot generation and serial tool execution. It is not this target yet. The comparison and the target shape are in [AGENT-LOOP.md](../AGENT-LOOP.md).
+Session records form an append-only log. A revert appends an event that references earlier records and affects subsequent projections. The original records and the revert remain in the log. A persistent Inbox follows the same rule for edits, target changes, withdrawals, and claims.
+
+The current Driver consumes `next-turn` messages and supports one-shot or streaming generation followed by serial tool execution. The implementation status and the semantics of steering, cancellation, withdrawal, and revert are in [AGENT-LOOP.md](../AGENT-LOOP.md).

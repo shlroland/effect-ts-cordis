@@ -1,22 +1,18 @@
 import { Plugin } from "@etsc/core"
-import { Effect, Exit, Fiber, Schema, Scope } from "effect"
+import { Effect, Exit, Scope } from "effect"
 import { AgentLoop, type RunTurnOptions } from "./AgentLoop.ts"
+import { type AgentDriver, AgentError, makeAgentLoopDriver } from "./AgentLoopDriver.ts"
 import { type Session, Sessions } from "./Session.ts"
+
+export { AgentError, type AgentSubmission } from "./AgentLoopDriver.ts"
 
 const isScopeClosed = (scope: Scope.Scope): boolean => scope.state._tag === "Closed"
 
-export class AgentError extends Schema.TaggedError<AgentError>()("AgentError", {
-  message: Schema.String
-}) {}
-
 export type CreateAgentOptions = Omit<RunTurnOptions, "session" | "text">
 
-type SendError = AgentError | Effect.Error<ReturnType<typeof AgentLoop.Service.runTurn>>
-
-export interface Agent {
+export interface Agent extends AgentDriver {
   readonly id: Session["id"]
   readonly session: Session
-  readonly send: (text: string) => Effect.Effect<string, SendError>
   readonly dispose: Effect.Effect<void>
 }
 
@@ -48,22 +44,18 @@ export const agentsPlugin = () =>
             const selection = { ...options }
             const session = yield* sessions.open
             const scope = yield* Scope.fork(pluginScope)
+            yield* Scope.addFinalizer(scope, Effect.sync(() => agents.delete(session.id)))
+            const driver = yield* makeAgentLoopDriver(
+              scope,
+              session.id,
+              (text) => loop.runTurn({ ...selection, session, text })
+            )
             const agent: Agent = {
+              ...driver,
               id: session.id,
               session,
-              send: (text) =>
-                Effect.uninterruptibleMask((restore) =>
-                  Effect.gen(function*() {
-                    if (isScopeClosed(scope)) {
-                      return yield* new AgentError({ message: `Agent ${session.id} is closed` })
-                    }
-                    const turn = yield* Effect.forkIn(loop.runTurn({ ...selection, session, text }), scope)
-                    return yield* restore(Fiber.join(turn)).pipe(Effect.onInterrupt(() => Fiber.interrupt(turn)))
-                  })
-                ),
               dispose: Scope.close(scope, Exit.void)
             }
-            yield* Scope.addFinalizer(scope, Effect.sync(() => agents.delete(agent.id)))
             return yield* Effect.suspend(() => {
               if (isScopeClosed(scope)) {
                 return new AgentError({ message: "Cannot create an agent in a closed scope" })

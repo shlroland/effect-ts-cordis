@@ -15,7 +15,14 @@ export {
   type RunTurnOptions,
   withOutput
 } from "./AgentLoop.ts"
-export { type Agent, AgentError, Agents, agentsPlugin, type CreateAgentOptions } from "./Agents.ts"
+export {
+  type Agent,
+  AgentError,
+  Agents,
+  agentsPlugin,
+  type AgentSubmission,
+  type CreateAgentOptions
+} from "./Agents.ts"
 export { type Inbox, type InboxTarget, makeInbox, type PendingMessage, PendingMessageId } from "./Inbox.ts"
 export { Llm, LlmError, llmPlugin, type LlmProvider, type LlmRequest, type LlmResponse } from "./Llm.ts"
 export {
