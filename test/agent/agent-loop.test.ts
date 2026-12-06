@@ -164,9 +164,11 @@ test("cancelling a turn records its partial reply and a late cancellation leaves
       { type: "text", text: "reply" }
     ])
     const next = yield* agent.submit("Continue.")
+    const steering = yield* agent.steer("Never admitted.")
     expect(yield* agent.cancelTurn(TurnId.make(next.id))).toBe(false)
     expect(yield* agent.cancelTurn(activeTurn)).toBe(true)
     expect(Exit.hasInterrupts(yield* Effect.exit(turn.await))).toBe(true)
+    expect(yield* Effect.flip(steering.await)).toMatchObject({ _tag: "AgentError" })
     expect((yield* agent.session.history).slice(0, 3)).toEqual([
       { kind: "user", text: "Start." },
       {

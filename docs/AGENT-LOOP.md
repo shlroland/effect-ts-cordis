@@ -50,6 +50,8 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 - `submit(text)` 将消息放进 Inbox，返回消息 ID 和 `await`。Driver 用 `Deferred` 将本轮的回复、错误或中断传给 `await`。它在提交时保存 Effect Context，执行时恢复，因此排队消息能使用各自的 `withOutput` 回调。
 - `send(text)` 提交并等待回复。如果调用方中断 `send`，Driver 会撤回仍在排队的消息，或中断该消息对应的 Turn Fiber。单独中断 `submission.await` 只会结束这次等待。
 - `activeTurn` 返回当前 Turn 的 ID，空闲时返回 `undefined`。`cancelTurn(turnId)` 找到活动轮次时发出中止请求，等待该 Fiber 收尾后返回 `true`。ID 已过期或 Agent 空闲时返回 `false`。普通排队消息继续按顺序执行。
+- `steer(text)` 为活动 Turn 排入一条 `next-step` 消息。`inbox.move(id, "next-step")` 可提前接纳已排队的消息，保留 ID。两者在当前模型响应和工具结算后，由 Loop 一起领取并写入 Session。即使当前响应已经是纯文本回复，有插话且还有步数时也会继续请求模型。已领取的插话共享本轮的最终结果，流式输出沿用本轮发起者的 `withOutput`。
+- 空闲或停止接纳插话时，`steer` 返回 `AgentError`，提前排队返回 `false`。Turn 中止、失败或用完步数时，尚未领取的 `next-step` 退出队列，其等待方收到 `AgentError`。`next-turn` 消息按队列继续执行。
 - `inbox.list`、`update` 和 `remove` 操作待处理消息。`claim` 将消息移出 Inbox。领取之后，`update` 返回 `false`，`remove` 返回 `undefined`。成功撤回时，等待回复的调用者收到 `AgentError`。
 - Driver 的 `admission` 信号量让消息和提交信息一起登记、领取或撤回。`runTurn` 仍使用 `session.turns`，保证同一个 Session 同时只执行一轮，包括直接调用 `runTurn` 的情况。
 - Agent 的 Scope 关闭时，中断 Driver 和当前 Turn，并清空 Inbox。仍在排队的提交以 `AgentError` 结束。
@@ -60,13 +62,13 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 
 当前 Inbox 是进程内的待处理状态。Loop 接纳输入时，才把这条用户消息写入 Session。将来持久化 Inbox 时，提交、编辑、改变消费时机、撤回和领取都应追加事件，由投影算出待处理消息、当前正文和消费时机。DSH 的 `agent/inbox/spliced` 也通过新事件记录队列变化。
 
-| 操作                                       | 作用对象                  | 行为                                         | 当前状态                        |
-| ------------------------------------------ | ------------------------- | -------------------------------------------- | ------------------------------- |
-| 撤回 `inbox.remove(id)`                    | 待处理消息                | 结束这条消息的排队和结果等待                 | 已实现                          |
-| 改变消费时机 `inbox.move(id, "next-step")` | 待处理消息                | 保留原 ID，让 Loop 在步骤边界领取它          | Inbox 已支持，Driver 接入待实现 |
-| 插话 `steer(text)`                         | 新输入                    | 为正在执行的 Turn 提交一条 `next-step` 消息  | 待实现                          |
-| 中止 `cancelTurn(turnId)`                  | 指定的活动 Turn           | 停止执行，等收尾，保留已产生的输出和工具记录 | 已实现                          |
-| 撤销 `revert`                              | 最近一个已结算的可见 Turn | 追加引用原 Turn 的撤销事件，更新后续上下文   | 待实现                          |
+| 操作                                       | 作用对象                  | 行为                                         | 当前状态 |
+| ------------------------------------------ | ------------------------- | -------------------------------------------- | -------- |
+| 撤回 `inbox.remove(id)`                    | 待处理消息                | 结束这条消息的排队和结果等待                 | 已实现   |
+| 改变消费时机 `inbox.move(id, "next-step")` | 待处理消息                | 保留原 ID，让 Loop 在步骤边界领取它          | 已实现   |
+| 插话 `steer(text)`                         | 新输入                    | 为正在执行的 Turn 提交一条 `next-step` 消息  | 已实现   |
+| 中止 `cancelTurn(turnId)`                  | 指定的活动 Turn           | 停止执行，等收尾，保留已产生的输出和工具记录 | 已实现   |
+| 撤销 `revert`                              | 最近一个已结算的可见 Turn | 追加引用原 Turn 的撤销事件，更新后续上下文   | 待实现   |
 
 ### 分步计划
 

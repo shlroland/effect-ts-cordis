@@ -16,6 +16,8 @@ export interface RunTurnOptions extends Pick<LlmRequest, "provider" | "model"> {
   readonly text: string
   readonly maxSteps?: number
   readonly turnId?: TurnId
+  /** Claim inputs for the next model request. Close steering on a final reply when the inbox is empty. */
+  readonly takeSteering?: (finishing: boolean) => Effect.Effect<ReadonlyArray<string>>
 }
 
 type AssistantEvent = Extract<SessionEvent, { kind: "assistant" }>
@@ -103,7 +105,7 @@ export const agentLoopPlugin = () =>
     const tools = yield* Tools
 
     const runSteps = Effect.fnUntraced(function*(
-      { session, provider, model }: RunTurnOptions,
+      { session, provider, model, takeSteering }: RunTurnOptions,
       maxSteps: number,
       pendingTools: Map<string, string>
     ) {
@@ -210,35 +212,44 @@ export const agentLoopPlugin = () =>
             })
             : Effect.void
         ))
-        if (outcome.kind === "reply") {
-          return outcome.text
+        if (outcome.kind === "tools") {
+          const advertised = new Set(available.map(({ name }) =>
+            name
+          ))
+          yield* Effect.forEach(
+            outcome.prepared,
+            ({ id, name, input }) =>
+              Effect.uninterruptibleMask((restore) =>
+                Effect.gen(function*() {
+                  let result: ToolResultEvent["result"]
+                  if (Result.isFailure(input)) {
+                    result = { kind: "failure", message: "Tool arguments must be JSON" }
+                  } else if (!advertised.has(name)) {
+                    result = { kind: "failure", message: `Tool was not offered to the model: ${name}` }
+                  } else {
+                    const executed = yield* restore(Effect.result(tools.execute(name, input.success)))
+                    result = Result.isSuccess(executed)
+                      ? { kind: "success", value: executed.success }
+                      : { kind: "failure", message: executed.failure.message }
+                  }
+                  yield* session.append({ kind: "tool-result", id, name, result })
+                  pendingTools.delete(id)
+                })
+              ),
+            { discard: true }
+          )
         }
 
-        const advertised = new Set(available.map(({ name }) =>
-          name
-        ))
-        yield* Effect.forEach(
-          outcome.prepared,
-          ({ id, name, input }) =>
-            Effect.uninterruptibleMask((restore) =>
-              Effect.gen(function*() {
-                let result: ToolResultEvent["result"]
-                if (Result.isFailure(input)) {
-                  result = { kind: "failure", message: "Tool arguments must be JSON" }
-                } else if (!advertised.has(name)) {
-                  result = { kind: "failure", message: `Tool was not offered to the model: ${name}` }
-                } else {
-                  const executed = yield* restore(Effect.result(tools.execute(name, input.success)))
-                  result = Result.isSuccess(executed)
-                    ? { kind: "success", value: executed.success }
-                    : { kind: "failure", message: executed.failure.message }
-                }
-                yield* session.append({ kind: "tool-result", id, name, result })
-                pendingTools.delete(id)
-              })
+        const finishing = outcome.kind === "reply"
+        const steering = takeSteering !== undefined && step < maxSteps
+          ? yield* takeSteering(finishing).pipe(
+            Effect.tap((messages) =>
+              Effect.forEach(messages, (text) => session.append({ kind: "user", text }), { discard: true })
             ),
-          { discard: true }
-        )
+            Effect.uninterruptible
+          )
+          : []
+        if (finishing && steering.length === 0) return outcome.text
       }
       return yield* new AgentLoopError({ message: `Turn reached its ${maxSteps}-step limit` })
     })
