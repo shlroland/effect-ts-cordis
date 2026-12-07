@@ -1,6 +1,18 @@
-import { type Context, Deferred, Effect, Fiber, Schema, Scope, Semaphore } from "effect"
+import {
+  type Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Schema,
+  Scope,
+  Semaphore,
+  Stream,
+  SubscriptionRef
+} from "effect"
 import type { AgentLoop, RunTurnOptions } from "./AgentLoop.ts"
-import { type Inbox, type InboxTarget, makeInbox, type PendingMessageId } from "./Inbox.ts"
+import { type Inbox, type InboxTarget, makeInbox, type PendingMessage, type PendingMessageId } from "./Inbox.ts"
 import { TurnId } from "./Session.ts"
 
 export class AgentError extends Schema.TaggedError<AgentError>()("AgentError", {
@@ -15,10 +27,17 @@ export interface AgentSubmission {
   readonly await: Effect.Effect<string, SendError>
 }
 
+export interface AgentState {
+  readonly inbox: ReadonlyArray<PendingMessage>
+  readonly activeTurn: TurnId | undefined
+}
+
 export interface AgentDriver {
   readonly inbox: Pick<Inbox, "list" | "update" | "move" | "remove">
   readonly activeTurn: Effect.Effect<TurnId | undefined>
-  /** Request interruption of the matching active turn and wait for its fiber to settle. */
+  /** Current scheduling state followed by updates until the agent is disposed. */
+  readonly observeState: Stream.Stream<AgentState>
+  /** Request interruption of the matching active turn and wait for the Driver to settle it. */
   readonly cancelTurn: (id: TurnId) => Effect.Effect<boolean>
   readonly submit: (text: string) => Effect.Effect<AgentSubmission, AgentError>
   readonly steer: (text: string) => Effect.Effect<AgentSubmission, AgentError>
@@ -39,14 +58,32 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
 ): Effect.fn.Return<AgentDriver> {
   const inbox = yield* makeInbox
   const admission = yield* Semaphore.make(1)
+  const state = yield* SubscriptionRef.make<AgentState | undefined>(Object.freeze({
+    inbox: Object.freeze([]),
+    activeTurn: undefined
+  }))
   const submissions = new Map<PendingMessageId, Submission>()
   const closed = new AgentError({ message: `Agent ${agentId} is closed` })
   let active: {
     id: TurnId
     fiber: Fiber.Fiber<string, RunTurnError>
+    settled: Deferred.Deferred<void>
     replies: Map<PendingMessageId, Submission["reply"]>
     acceptsSteering: boolean
   } | undefined
+
+  // Read the inbox and turn together while holding admission.
+  const publishState = inbox.list.pipe(Effect.flatMap((messages) =>
+    SubscriptionRef.updateSome(state, (previous) => {
+      const activeTurn = active?.id
+      if (previous === undefined) return Option.none()
+      if (
+        previous.activeTurn === activeTurn && previous.inbox.length === messages.length &&
+        messages.every((message, index) => message === previous.inbox[index])
+      ) return Option.none()
+      return Option.some(Object.freeze({ inbox: Object.freeze(messages), activeTurn }))
+    })
+  ))
 
   // Update the Inbox and its submission metadata under the same permit.
   const submit = Effect.fnUntraced(
@@ -59,6 +96,7 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
       const reply = yield* Deferred.make<string, SendError>()
       const { id } = yield* inbox.enqueue(text, target)
       submissions.set(id, { context, reply })
+      yield* publishState
       return { id, await: Deferred.await(reply) }
     },
     admission.withPermit,
@@ -70,6 +108,7 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
     if (message === undefined) return undefined
     const submission = submissions.get(id)
     submissions.delete(id)
+    yield* publishState
     if (submission !== undefined) {
       yield* Deferred.fail(submission.reply, new AgentError({ message: `Message ${id} was withdrawn` }))
     }
@@ -78,14 +117,16 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
 
   const stop = (turn: NonNullable<typeof active>) => {
     turn.acceptsSteering = false
-    return Fiber.interrupt(turn.fiber)
+    return Fiber.interrupt(turn.fiber).pipe(Effect.andThen(Deferred.await(turn.settled)))
   }
 
   const interruptSubmission = Effect.fnUntraced(function*(id: PendingMessageId) {
-    const turn = yield* admission.withPermit(Effect.gen(function*() {
-      if (active?.replies.has(id)) return active
-      yield* withdraw(id)
-    }))
+    const turn = yield* admission.withPermit(
+      Effect.gen(function*() {
+        if (active?.replies.has(id)) return active
+        yield* withdraw(id)
+      }).pipe(Effect.uninterruptible)
+    )
     if (turn !== undefined) yield* Effect.suspend(() => stop(turn))
   })
 
@@ -99,33 +140,33 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
     const id = TurnId.make(message.id)
     const replies = new Map([[message.id, submission.reply]])
     const takeSteering = (finishing: boolean) =>
-      admission.withPermit(Effect.gen(function*() {
-        const turn = active
-        if (turn?.id !== id || !turn.acceptsSteering) return []
-        const messages = yield* inbox.claim("next-step", "all")
-        if (finishing && messages.length === 0) turn.acceptsSteering = false
-        for (const message of messages) {
-          const submission = submissions.get(message.id)
-          if (submission === undefined) return yield* Effect.die(`Missing submission for message ${message.id}`)
-          submissions.delete(message.id)
-          replies.set(message.id, submission.reply)
-        }
-        return messages.map(({ text }) => text)
-      }))
+      admission.withPermit(
+        Effect.gen(function*() {
+          const turn = active
+          if (turn?.id !== id || !turn.acceptsSteering) return []
+          const messages = yield* inbox.claim("next-step", "all")
+          if (finishing && messages.length === 0) turn.acceptsSteering = false
+          for (const message of messages) {
+            const submission = submissions.get(message.id)
+            if (submission === undefined) return yield* Effect.die(`Missing submission for message ${message.id}`)
+            submissions.delete(message.id)
+            replies.set(message.id, submission.reply)
+          }
+          yield* publishState
+          return messages.map(({ text }) => text)
+        }).pipe(Effect.uninterruptible)
+      )
     const fiber = yield* Effect.forkIn(
       runTurn({ text: message.text, turnId: id, takeSteering }).pipe(
         Effect.updateContext((_: Context.Context<never>) => submission.context)
       ),
       scope
     )
-    yield* Effect.sync(() => {
-      active = { id, fiber, replies, acceptsSteering: true }
-      fiber.addObserver((exit) => {
-        active = undefined
-        for (const reply of replies.values()) Deferred.doneUnsafe(reply, exit)
-      })
-    })
-    return fiber
+    const settled = yield* Deferred.make<void>()
+    const turn = { id, fiber, settled, replies, acceptsSteering: true }
+    active = turn
+    yield* publishState
+    return turn
   })).pipe(Effect.uninterruptible)
 
   yield* Scope.addFinalizer(
@@ -134,39 +175,51 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
       yield* inbox.clear()
       yield* Effect.forEach(submissions.values(), ({ reply }) => Deferred.fail(reply, closed), { discard: true })
       submissions.clear()
+      yield* SubscriptionRef.set(state, undefined)
     }))
   )
   yield* Effect.forkIn(
-    Effect.forever(Effect.gen(function*() {
-      const turn = yield* startNext
-      if (turn === undefined) yield* inbox.awaitChange
-      else {
-        yield* Fiber.await(turn)
+    Effect.forever(Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function*() {
+        const turn = yield* startNext
+        if (turn === undefined) return yield* restore(inbox.awaitChange)
+        const waited = yield* restore(Fiber.await(turn.fiber)).pipe(
+          Effect.onInterrupt(() => Fiber.interrupt(turn.fiber)),
+          Effect.exit
+        )
+        const exit = Exit.isSuccess(waited) ? waited.value : yield* Fiber.await(turn.fiber)
         yield* admission.withPermit(Effect.gen(function*() {
-          for (const { id } of yield* inbox.clear("next-step")) {
+          active = undefined
+          const discarded = yield* inbox.clear("next-step")
+          yield* publishState
+          for (const { id } of discarded) {
             const submission = submissions.get(id)
             submissions.delete(id)
             if (submission !== undefined) {
               yield* Deferred.fail(submission.reply, new AgentError({ message: `Turn ended before accepting ${id}` }))
             }
           }
-        })).pipe(Effect.uninterruptible)
-      }
-    })),
+          yield* Effect.forEach(turn.replies.values(), (reply) => Deferred.done(reply, exit), { discard: true })
+          yield* Deferred.succeed(turn.settled, undefined)
+        }))
+      })
+    )),
     scope
   )
 
   return {
     activeTurn: Effect.sync(() => active?.id),
+    observeState: SubscriptionRef.changes(state).pipe(Stream.takeWhile((snapshot) => snapshot !== undefined)),
     cancelTurn: (id) => Effect.suspend(() => active?.id === id ? Effect.as(stop(active), true) : Effect.succeed(false)),
     inbox: {
       list: inbox.list,
-      update: inbox.update,
+      update: (id, text) =>
+        inbox.update(id, text).pipe(Effect.tap(() => publishState), Effect.uninterruptible, admission.withPermit),
       move: (id, target) =>
         admission.withPermit(
           Effect.suspend(() =>
             target === "next-step" && !active?.acceptsSteering ? Effect.succeed(false) : inbox.move(id, target)
-          )
+          ).pipe(Effect.tap(() => publishState), Effect.uninterruptible)
         ),
       remove: (id) => withdraw(id).pipe(admission.withPermit, Effect.uninterruptible)
     },

@@ -85,7 +85,7 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 
 一次回退创建空的新段，引用当前段中目标 `turn-started` 之前的历史，再切换当前段。原有历史段仍然保留。例如原来有 A、B、C，回退 C 后发送 D，新段包含 D，并继承 A、B。再回退 D 后发送 E，当前历史为 A、B、E，原始记录仍包含 A、B、C、D、E。
 
-- `SessionState` 使用一个 `Ref` 管理 `currentSegmentId`、`segments` 和 `nextSeq`。创建段与切换指针原子完成。记录序号在整个 Session 内递增，回退后继续使用新序号。
+- 原生 Session 使用一个 `SubscriptionRef<SessionState>` 管理 `currentSegmentId`、`segments` 和 `nextSeq`。创建段与切换指针原子完成。记录序号在整个 Session 内递增，回退后继续使用新序号。
 - `Session.records` 返回所有段的原始记录，`Session.historyState` 返回独立的状态快照。`Session.currentRecords` 从当前段追溯继承边界，每次沿引用取截止序号的较小值，拼出有效历史。`Session.history` 继续使用现有的消息投影。
 - `Session.revertBefore(turnId)` 与 `runTurn` 共用 `session.turns`。活动轮次占用许可时返回 `SessionError`，空闲时检查目标是否为最近一个已结算的可见 Turn，再切换版本。已中止和失败的完整轮次也可以回退。待处理 Inbox 继续按原有调度策略消费。
 - 混跑时，`session.forkBefore(turnStartSeq)` 接受最近一个已结算的 ETSC `turn-started` 或 DSH `turn/start` 记录的 `seq`。DSH 用该序号之前的日志创建新 Session，调用方用返回的 ID 继续对话。原始会话和分叉都可通过 `Sessions`、`ctx.sessions` 查询。原会话的日志保留完整。
@@ -93,3 +93,12 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 - 用原版 DSH AgentLoop 续跑时，`ctx.agents.create()` 接收分叉日志作为 `seed`，并为新 Agent 和 Session 分配可用的 ID。DSH 日志会继承分叉点的待处理输入。重试时在 `setup` 中用 `agent.inbox.remove()` 移除被替换的那条消息，再发送新输入。示例检查了下一次模型请求和旧会话的完整日志。[DSH 续跑验证](../examples/mixed-runtime/Dsh.ts)
 
 撤销改变后续投影。工具已经对外产生的副作用依然存在。需要恢复外部状态时，由工具执行相应的补偿操作，并追加其执行结果。
+
+## 运行时观察与跨端事件
+
+- 原生 `Session.observeHistory` 先给出当前对话历史，之后在记录追加或当前历史段切换时发送新快照。它与 `Session.history` 使用同一套投影。回退会更新这个视图，原始日志继续保留。DSH-backed Session 的调用方可以先检查 `observeHistory` 是否存在。
+- `Agent.observeState` 先给出 `{ inbox, activeTurn }`，之后随队列和轮次变化更新。Driver 领走消息并启动轮次时一起发布两个字段。轮次结束时，Driver 先发布结算后的状态，再交付回复或确认中止。Agent 释放后，订阅流结束。
+
+`SubscriptionRef` 提供进程内的当前值和后续变化。WebUI 等跨端客户端通过宿主的传输层接收可序列化的快照。以后可以由 sidecar 将观察流接入 SSE 或 WebSocket，连接和重连时先发送当前快照。DSH 的 `session.observeState` 也提供这种使用语义，它在 Session 日志或 Agent 状态变化后重新取样，再经 Gateway 推送。
+
+后续按消费者需求补运行时事件。比如队列快照只显示某条消息已经离开队列，`claimed` 或 `withdrawn` 事件可以说明原因。轮次结算可以读取 Session 已有的 `turn-ended.status`。需要跨端传递这些动作时，由宿主将事件映射成可序列化的消息。需要在断线后补读的事实适合使用带序号的日志。逐段助手输出用独立的输出流，执行前审批或失败重试由 Loop 在相应位置调用钩子。

@@ -1,7 +1,7 @@
 import { type SessionEvent, Sessions, TurnId } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option, Queue, Stream } from "effect"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 
@@ -26,6 +26,40 @@ test("TOML-mounted sessions keep independent, ordered snapshots", async () => {
     if (call?.kind === "tool-call") Object.assign(call, { name: "changed by reader" })
     expect(yield* first.history).toEqual(expected)
     expect(yield* second.history).toEqual([])
+  })))
+})
+
+test("observers receive current session history, committed appends and reverts", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { launched } = yield* boot({ profileDir: join(import.meta.dir, "profile") })
+    const sessions = yield* launched.registry.get(Sessions)
+    const session = yield* sessions.open
+    const observe = session.observeHistory
+    if (observe === undefined) throw new Error("Expected native Session history observation")
+    const retained = { kind: "user", text: "Keep this" } as const
+    yield* session.append(retained)
+    const updates = yield* Queue.unbounded<ReadonlyArray<SessionEvent>>()
+    yield* observe.pipe(Stream.runForEach((history) => Queue.offer(updates, history)), Effect.forkScoped)
+    expect(yield* Queue.take(updates)).toEqual([retained])
+
+    const turnId = TurnId.make(randomUUID())
+    const discarded = { kind: "user", text: "Discard this" } as const
+    yield* session.append({ kind: "turn-started", turnId })
+    yield* session.append(discarded)
+    yield* session.append({ kind: "turn-ended", turnId, status: "completed" })
+    expect(yield* Queue.take(updates)).toEqual([retained])
+    expect(yield* Queue.take(updates)).toEqual([retained, discarded])
+    expect(yield* Queue.take(updates)).toEqual([retained, discarded])
+    expect(yield* Stream.runHead(observe)).toEqual(Option.some([retained, discarded]))
+
+    const records = yield* session.records
+    expect(yield* session.revertBefore(TurnId.make(randomUUID())).pipe(Effect.flip)).toMatchObject({
+      _tag: "SessionError"
+    })
+    yield* session.revertBefore(turnId)
+    expect(yield* Queue.take(updates)).toEqual([retained])
+    expect(yield* session.records).toEqual(records)
+    expect(yield* Stream.runHead(observe)).toEqual(Option.some([retained]))
   })))
 })
 

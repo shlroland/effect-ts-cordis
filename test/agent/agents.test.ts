@@ -1,7 +1,7 @@
-import { Agents, Llm, Sessions, Tools, withOutput } from "@etsc/agent-runtime"
+import { Agents, type AgentState, Llm, Sessions, Tools, TurnId, withOutput } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
-import { Deferred, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Option, Queue, Schema, Scope, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 import { join } from "node:path"
 
@@ -117,6 +117,70 @@ test("the driver admits queued submissions in order with their own output callba
     expect(secondOutput).toEqual(["edited second"])
     expect(thirdOutput).toEqual(["third"])
     expect(yield* agent.inbox.list).toEqual([])
+  })))
+})
+
+test("agent observers see queue edits and an atomic transition from pending message to active turn", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { launched } = yield* boot({ profileDir: join(import.meta.dir, "profile") })
+    const agents = yield* launched.registry.get(Agents)
+    const llm = yield* launched.registry.get(Llm)
+    const modelStarted = yield* Queue.unbounded<void>()
+    const release = yield* Deferred.make<void>()
+    const provider = yield* LanguageModel.make({
+      generateText: () =>
+        Queue.offer(modelStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as([{ type: "text", text: "done" }])
+        ),
+      streamText: () => Stream.empty
+    })
+    yield* llm.registerProvider("test", () => Effect.succeed(provider))
+    const agent = yield* agents.create({ provider: "test", model: "test-model" })
+    const states = yield* Queue.unbounded<AgentState>()
+    const observer = yield* agent.observeState.pipe(
+      Stream.runForEach((state) => Queue.offer(states, state)),
+      Effect.forkScoped
+    )
+    const next = Queue.take(states)
+    expect(yield* next).toEqual({ inbox: [], activeTurn: undefined })
+
+    const first = yield* agent.submit("first")
+    const firstTurn = TurnId.make(first.id)
+    expect(yield* next).toMatchObject({ inbox: [{ id: first.id }], activeTurn: undefined })
+    expect(yield* next).toEqual({ inbox: [], activeTurn: firstTurn })
+    yield* Queue.take(modelStarted)
+
+    const second = yield* agent.submit("second")
+    expect(yield* next).toMatchObject({ inbox: [{ id: second.id, text: "second" }], activeTurn: firstTurn })
+    expect(yield* agent.inbox.update(second.id, "edited")).toBe(true)
+    const edited = yield* next
+    expect(edited).toMatchObject({ inbox: [{ id: second.id, text: "edited" }], activeTurn: firstTurn })
+    expect(yield* Stream.runHead(agent.observeState)).toEqual(Option.some(edited))
+
+    const withdrawn = yield* agent.submit("withdrawn")
+    expect(yield* next).toMatchObject({ inbox: [{ id: second.id }, { id: withdrawn.id }], activeTurn: firstTurn })
+    expect(yield* agent.inbox.remove(withdrawn.id)).toMatchObject({ id: withdrawn.id })
+    expect(yield* next).toEqual(edited)
+    const steered = yield* agent.submit("steered")
+    expect(yield* next).toMatchObject({ inbox: [{ id: second.id }, { id: steered.id, target: "next-turn" }] })
+    expect(yield* agent.inbox.move(steered.id, "next-step")).toBe(true)
+    expect(yield* next).toMatchObject({ inbox: [{ id: second.id }, { id: steered.id, target: "next-step" }] })
+
+    expect(yield* agent.cancelTurn(firstTurn)).toBe(true)
+    const afterCancel = yield* Stream.runHead(agent.observeState)
+    expect(Option.isSome(afterCancel) && afterCancel.value.activeTurn !== firstTurn).toBe(true)
+    expect(yield* next).toMatchObject({ inbox: [{ id: second.id, text: "edited" }], activeTurn: undefined })
+    expect(yield* next).toEqual({ inbox: [], activeTurn: TurnId.make(second.id) })
+    yield* Queue.take(modelStarted)
+    yield* Deferred.succeed(release, undefined)
+    expect(yield* second.await).toBe("done")
+    expect(yield* Stream.runHead(agent.observeState)).toEqual(Option.some({ inbox: [], activeTurn: undefined }))
+    expect(yield* next).toEqual({ inbox: [], activeTurn: undefined })
+
+    yield* agent.dispose
+    yield* Fiber.join(observer)
+    expect(yield* Stream.runHead(agent.observeState)).toEqual(Option.none())
   })))
 })
 

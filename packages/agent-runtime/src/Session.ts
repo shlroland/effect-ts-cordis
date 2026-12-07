@@ -1,5 +1,5 @@
 import { Plugin } from "@etsc/core"
-import { Effect, Ref, Result, Schema, Semaphore } from "effect"
+import { Effect, Option, Result, Schema, Semaphore, Stream, SubscriptionRef } from "effect"
 import { randomUUID } from "node:crypto"
 import { readMessageRecord } from "./SessionHistory.ts"
 
@@ -77,6 +77,8 @@ export interface Session {
   readonly id: string
   readonly append: (event: SessionEvent) => Effect.Effect<void, SessionError>
   readonly history: Effect.Effect<ReadonlyArray<SessionEvent>, SessionError>
+  /** Current history followed by snapshots after records are committed or the active segment changes. */
+  readonly observeHistory?: Stream.Stream<ReadonlyArray<SessionEvent>, SessionError>
   readonly appendEvent: (
     type: string,
     data: Schema.Json,
@@ -104,21 +106,23 @@ export function sessionView(
 ): Session {
   return {
     ...session,
-    history: session.currentRecords.pipe(Effect.flatMap((log) =>
-      Effect.try({
-        try: () =>
-          log.flatMap((record): ReadonlyArray<SessionEvent> => {
-            const event = record.type === nativeEventRecord
-              ? Schema.decodeUnknownSync(Event)(record.data)
-              : readMessageRecord(record)
-            if (event === undefined || event.kind === "turn-started") return []
-            if (event.kind === "turn-ended") return event.status === "completed" ? [] : [{ kind: "turn-failed" }]
-            return [event]
-          }),
-        catch: sessionError
-      })
-    ))
+    history: session.currentRecords.pipe(Effect.flatMap(projectHistory))
   }
+}
+
+function projectHistory(log: ReadonlyArray<SessionRecord>) {
+  return Effect.try({
+    try: () =>
+      log.flatMap((record): ReadonlyArray<SessionEvent> => {
+        const event = record.type === nativeEventRecord
+          ? Schema.decodeUnknownSync(Event)(record.data)
+          : readMessageRecord(record)
+        if (event === undefined || event.kind === "turn-started") return []
+        if (event.kind === "turn-ended") return event.status === "completed" ? [] : [{ kind: "turn-failed" }]
+        return [event]
+      }),
+    catch: sessionError
+  })
 }
 
 function resolveRecords(state: SessionState): ReadonlyArray<SessionRecord> {
@@ -170,19 +174,21 @@ const nativeSessions = Plugin.effect(Sessions, function*() {
     open: Effect.gen(function*() {
       const id = randomUUID()
       const initialId = HistorySegmentId.make(randomUUID())
-      const state = yield* Ref.make<SessionState>({
+      const state = yield* SubscriptionRef.make<SessionState>({
         currentSegmentId: initialId,
         segments: new Map([[initialId, { id: initialId, base: null, records: [] }]]),
         nextSeq: 0
       })
       const turns = yield* Semaphore.make(1)
-      const records = Ref.get(state).pipe(
+      const snapshot = SubscriptionRef.get(state)
+      const currentRecords = (state: SessionState) => structuredClone(resolveRecords(state))
+      const records = snapshot.pipe(
         Effect.map(({ segments }) =>
           structuredClone(Array.from(segments.values()).flatMap((segment) => segment.records))
         )
       )
       const appendEvent: Session["appendEvent"] = (type, data, intent) =>
-        Ref.update(state, (snapshot) => {
+        SubscriptionRef.update(state, (snapshot) => {
           const event = {
             ...structuredClone(intent),
             type,
@@ -200,9 +206,9 @@ const nativeSessions = Plugin.effect(Sessions, function*() {
           const result = yield* turns.withPermitsIfAvailable(1)(
             Effect.gen(function*() {
               const newSegmentId = yield* Effect.sync(() => HistorySegmentId.make(randomUUID()))
-              const update = yield* Ref.modify(state, (snapshot) => {
+              const update = yield* SubscriptionRef.modifySome(state, (snapshot) => {
                 const next = revertState(snapshot, turnId, newSegmentId)
-                return [next, Result.isSuccess(next) ? next.success : snapshot]
+                return [next, Result.isSuccess(next) ? Option.some(next.success) : Option.none()]
               })
               yield* Effect.fromResult(update)
             })
@@ -212,8 +218,12 @@ const nativeSessions = Plugin.effect(Sessions, function*() {
       const session = sessionView({
         id,
         records,
-        currentRecords: Ref.get(state).pipe(Effect.map((snapshot) => structuredClone(resolveRecords(snapshot)))),
-        historyState: Ref.get(state).pipe(Effect.map((snapshot) => structuredClone(snapshot))),
+        currentRecords: snapshot.pipe(Effect.map(currentRecords)),
+        historyState: snapshot.pipe(Effect.map((snapshot) => structuredClone(snapshot))),
+        observeHistory: SubscriptionRef.changes(state).pipe(
+          Stream.map(currentRecords),
+          Stream.mapEffect(projectHistory)
+        ),
         appendEvent,
         append: (event) => appendEvent(nativeEventRecord, event),
         turns,

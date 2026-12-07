@@ -4,7 +4,7 @@ import { AgentLoop, type RunTurnOptions } from "./AgentLoop.ts"
 import { type AgentDriver, AgentError, makeAgentLoopDriver } from "./AgentLoopDriver.ts"
 import { type Session, Sessions } from "./Session.ts"
 
-export { AgentError, type AgentSubmission } from "./AgentLoopDriver.ts"
+export { AgentError, type AgentState, type AgentSubmission } from "./AgentLoopDriver.ts"
 
 const isScopeClosed = (scope: Scope.Scope): boolean => scope.state._tag === "Closed"
 
