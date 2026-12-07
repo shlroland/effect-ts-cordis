@@ -121,6 +121,16 @@ export const assemble = (options: AssembleOptions): Context => {
     return Exit.isSuccess(Effect.runSync(Effect.exit(registry.get(tag, realm))))
   }
 
+  const reflectProps: Context["reflect"]["props"] = new Proxy(Object.create(null), {
+    get(_target, name) {
+      if (typeof name !== "string") return undefined
+      const hooks = accessorProps.get(name)
+      if (hooks !== undefined) return { type: "accessor", ...hooks }
+      if (mixinProps.has(name)) return { type: "accessor" }
+      if (declaredServices.has(name) || hasProvided.call(ctx, name)) return { type: "service" }
+    }
+  })
+
   const self = {
     get [contextRoot]() {
       return parentContext?.[contextRoot] ?? ctx
@@ -144,6 +154,7 @@ export const assemble = (options: AssembleOptions): Context => {
     },
     reflect: {
       provide,
+      props: reflectProps,
       store: createRealmStore(registry, () => ctx[contextRoot], components),
       notify: (names: ReadonlyArray<string>) => {
         if (names.length > 0) Effect.runSync(registry.notify())

@@ -1,11 +1,13 @@
-import { createUserMessage } from "@deepseek-ai/dsh-llm"
+import { createAssistantMessage, createToolResultMessage, createUserMessage, ToolCallId } from "@deepseek-ai/dsh-llm"
 import { SessionId, SessionStore } from "@deepseek-ai/dsh-session"
 import { SessionProjectionRegistry } from "@deepseek-ai/dsh-session-projection"
-import { Sessions, Tools } from "@etsc/agent-runtime"
+import { AgentLoop, Llm, Sessions, Tools, TurnId } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Cordis, Instance, Plugin } from "@etsc/core"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
+import { LanguageModel } from "effect/ai"
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { withMixedRuntimeProfile } from "./Profile.ts"
 
@@ -76,6 +78,79 @@ export function verifyMixedRuntime(format: "toml" | "dsh") {
       yield* Effect.promise(() => cordisPlugin.dispose())
       assert.equal(yield* native.get(cordisId), undefined)
 
+      const keeper = dshSession.deriveMessages()
+      const forkBefore = session.forkBefore
+      assert(forkBefore)
+      const { seq: turnStart } = dshSession.append("turn/start", { turn: 1 })
+      yield* session.append({ kind: "user", text: "Replace this turn" })
+      const callId = ToolCallId("discarded-tool")
+      dshSession.append("assistant/message", {
+        turn: 1,
+        step: 1,
+        message: createAssistantMessage({
+          content: [{ type: "tool-call", id: callId, name: "uppercase", arguments: "{}" }],
+          source: { provider: "example", model: "example" }
+        }),
+        stream: []
+      }, { surfaceOp: "append" })
+      dshSession.append("tool/result", {
+        turn: 1,
+        step: 1,
+        message: createToolResultMessage({ callId, content: [{ type: "text", text: "OLD" }], isError: false })
+      }, { surfaceOp: "append" })
+      assert.equal((yield* forkBefore(turnStart).pipe(Effect.flip))._tag, "SessionError")
+      dshSession.append("turn/end", { turn: 1, reason: { kind: "completed" } })
+      assert.equal((yield* forkBefore(turnStart + 1).pipe(Effect.flip))._tag, "SessionError")
+      assert.equal(dsh.list().length, 1)
+
+      const original = dshSession.snapshotEvents()
+      const continuation = yield* forkBefore(turnStart)
+      assert.notEqual(continuation.id, session.id)
+      assert.equal(yield* native.get(continuation.id), continuation)
+      const dshContinuation = dsh.get(SessionId(continuation.id))
+      assert(dshContinuation)
+      assert.equal(dshContinuation.inheritedEventCount, turnStart)
+      assert.deepEqual(dshContinuation.deriveMessages(), keeper)
+      assert.equal(projection.stateOf(dshContinuation), 2)
+      assert.deepEqual(yield* continuation.records, dshContinuation.snapshotEvents())
+
+      const loop = yield* launched.registry.get(AgentLoop)
+      const llm = yield* launched.registry.get(Llm)
+      const model = yield* LanguageModel.make({
+        generateText: ({ prompt }) =>
+          Effect.sync(() => {
+            const conversation = prompt.content.flatMap(({ role, content }) =>
+              role === "system" ? [] : [[role, content.map((part) => part.type === "text" ? part.text : part.type)]]
+            )
+            assert.deepEqual(conversation, [
+              ["user", ["from Effect"]],
+              ["user", ["from DSH"]],
+              ["assistant", ["from the native handler"]],
+              ["user", ["New input"]]
+            ])
+            return [{ type: "text", text: "New reply" }]
+          }),
+        streamText: () => Stream.empty
+      })
+      yield* llm.registerProvider("example", () => Effect.succeed(model))
+      assert.equal(
+        yield* loop.runTurn({ provider: "example", model: "example", session: continuation, text: "New input" }),
+        "New reply"
+      )
+      assert.deepEqual(yield* session.records, original)
+      assert.deepEqual(dshSession.snapshotEvents(), original)
+
+      const first = yield* native.open
+      const firstId = TurnId.make(randomUUID())
+      yield* first.append({ kind: "turn-started", turnId: firstId })
+      yield* first.append({ kind: "user", text: "Start over" })
+      yield* first.append({ kind: "turn-ended", turnId: firstId, status: "interrupted" })
+      assert(first.forkBefore)
+      assert.equal((yield* first.turns.withPermit(first.forkBefore(0)).pipe(Effect.flip))._tag, "SessionError")
+      const restarted = yield* first.forkBefore(0)
+      assert.deepEqual(yield* restarted.history, [])
+      assert.deepEqual(dsh.get(SessionId(restarted.id))?.deriveMessages(), [])
+
       const child = (yield* launched.root.children).find(({ name }) => name === "workspace-dependencies")
       assert(child)
       yield* Instance.dispose(child)
@@ -87,6 +162,6 @@ export function verifyMixedRuntime(format: "toml" | "dsh") {
 if (import.meta.main) {
   for (const format of ["toml", "dsh"] as const) {
     await verifyMixedRuntime(format)
-    process.stdout.write(`${format} shared tools and session log verified\n`)
+    process.stdout.write(`${format} shared tools, session log and fork verified\n`)
   }
 }

@@ -4,6 +4,7 @@ import { Instance } from "@etsc/core"
 import { expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
 import { join } from "node:path"
+import { makeTools } from "../../packages/agent-runtime/src/Tools.ts"
 
 test("a tool is discoverable and callable for the lifetime of its provider plugin", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
@@ -65,5 +66,44 @@ test("tool handlers receive only validated inputs, including transformed async r
     const listed = yield* tools.list
     expect(listed.find(({ name }) => name === "uppercase")?.inputSchema.required).toEqual(["text"])
     expect(listed.find(({ name }) => name === "trim")?.inputSchema).toEqual({ type: "string" })
+  })))
+})
+
+test("scoped tool resolution shares native registrations and drops replaced entries", async () => {
+  const parent = {}
+  const child = {}
+  const registry = makeTools({
+    adapt: (tool) => tool,
+    execute: (tool, input) => tool.run(input),
+    scopeChainOf: (scope) => scope === undefined ? [] : scope === child ? [child, parent] : [scope]
+  })
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    yield* registry.service.register({
+      name: "echo",
+      description: "Global",
+      inputSchema: Schema.toStandardSchemaV1(Schema.String),
+      run: Effect.succeed
+    })
+    expect(registry.view(child).visible.get("echo")?.description).toBe("Global")
+    const unrestrict = registry.restrict(parent, { deny: ["echo"] })
+    expect(registry.view(child).knownNames.has("echo")).toBe(true)
+    expect(registry.view(child).visible.has("echo")).toBe(false)
+    expect(yield* registry.service.execute("echo", "global input")).toBe("global input")
+
+    const scopedTool = { name: "echo", description: "Scoped", inputSchema: {}, run: () => Effect.succeed("scoped") }
+    const removeScoped = registry.insert(scopedTool, child)
+    registry.insert({ ...scopedTool, name: "conditional" }, child)
+    const signal = new AbortController().signal
+    const resolved = yield* Effect.promise(() =>
+      registry.resolve(child, signal, ({ name }) => name === "conditional" ? Promise.resolve(false) : undefined)
+    )
+    expect([...resolved.view(child).keys()]).toEqual(["echo"])
+    expect(resolved.view(child).get("echo")?.description).toBe("Scoped")
+    expect(resolved.view(parent).size).toBe(0)
+
+    removeScoped()
+    unrestrict()
+    expect(registry.view(child).visible.get("echo")?.description).toBe("Global")
+    expect(resolved.view(child).size).toBe(0)
   })))
 })

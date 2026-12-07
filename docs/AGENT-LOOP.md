@@ -69,6 +69,7 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 | 插话 `steer(text)`                         | 新输入                    | 为正在执行的 Turn 提交一条 `next-step` 消息  | 已实现                 |
 | 中止 `cancelTurn(turnId)`                  | 指定的活动 Turn           | 停止执行，等收尾，保留已产生的输出和工具记录 | 已实现                 |
 | 回退 `session.revertBefore(turnId)`        | 最近一个已结算的可见 Turn | 创建历史段并切换当前历史                     | 已实现（原生 Session） |
+| 分叉 `session.forkBefore(turnStartSeq)`    | 最近一个已结算的 Turn     | 从该轮开始前的历史创建新 Session             | 已实现（DSH 混跑）     |
 
 ### 分步计划
 
@@ -87,6 +88,8 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 - `SessionState` 使用一个 `Ref` 管理 `currentSegmentId`、`segments` 和 `nextSeq`。创建段与切换指针原子完成。记录序号在整个 Session 内递增，回退后继续使用新序号。
 - `Session.records` 返回所有段的原始记录，`Session.historyState` 返回独立的状态快照。`Session.currentRecords` 从当前段追溯继承边界，每次沿引用取截止序号的较小值，拼出有效历史。`Session.history` 继续使用现有的消息投影。
 - `Session.revertBefore(turnId)` 与 `runTurn` 共用 `session.turns`。活动轮次占用许可时返回 `SessionError`，空闲时检查目标是否为最近一个已结算的可见 Turn，再切换版本。已中止和失败的完整轮次也可以回退。待处理 Inbox 继续按原有调度策略消费。
-- DSH-backed Session 继续从 DSH 的事件日志构造 `currentRecords` 和 `history`。历史版本快照和回退需要由 DSH 的 Session 存储支持，目前通过 `SessionError` 报告能力不可用。
+- 混跑时，`session.forkBefore(turnStartSeq)` 接受最近一个已结算的 ETSC `turn-started` 或 DSH `turn/start` 记录的 `seq`。DSH 用该序号之前的日志创建新 Session，调用方用返回的 ID 继续对话。原始会话和分叉都可通过 `Sessions`、`ctx.sessions` 查询。原会话的日志保留完整。
+- DSH 的公开消息投影可以修改消息内容，无法移除整轮消息。DSH-backed Session 的 `revertBefore` 和 `historyState` 因此仍返回 `SessionError`。混跑示例用 DSH 的 `deriveMessages()` 和 ETSC 的 `AgentLoop.runTurn()` 验证新会话的历史。[混跑验证](../examples/mixed-runtime/Run.ts)
+- 用原版 DSH AgentLoop 续跑时，`ctx.agents.create()` 接收分叉日志作为 `seed`，并为新 Agent 和 Session 分配可用的 ID。DSH 日志会继承分叉点的待处理输入。重试时在 `setup` 中用 `agent.inbox.remove()` 移除被替换的那条消息，再发送新输入。示例检查了下一次模型请求和旧会话的完整日志。[DSH 续跑验证](../examples/mixed-runtime/Dsh.ts)
 
 撤销改变后续投影。工具已经对外产生的副作用依然存在。需要恢复外部状态时，由工具执行相应的补偿操作，并追加其执行结果。

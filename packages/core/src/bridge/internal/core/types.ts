@@ -82,6 +82,7 @@ export interface Context {
   readonly fiber: CordisFiber
   readonly registry: ComponentRegistry
   readonly reflect: {
+    readonly props: Readonly<Record<string, { readonly type: "accessor" | "service" } | undefined>>
     readonly store: Record<symbol, unknown>
     readonly provide: (name: string, value?: unknown, check?: () => boolean) => () => Promise<void>
     readonly notify: (names: ReadonlyArray<string>) => void

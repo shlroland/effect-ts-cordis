@@ -6,13 +6,13 @@
 
 ## 原生 Tools 和 AgentLoop
 
-混跑模式用 `cordisTools` 发布 `ctx.tools`、接入 DSH `systemPrompt` 并复用 DSH 执行器。这些接法是为了让原版 DSH 插件沿用已有接口。工具注册表由我们的 `Tools.ts` 持有，两边共享同一份工具记录，注册方卸载时清理自己注册的工具。纯 Effect 模式提供 `register`、`list`、`execute`，用 Standard Schema 校验参数后运行工具 handler。[Tools 实现](../packages/agent-runtime/src/Tools.ts)
+混跑模式用 `cordisTools` 发布 `ctx.tools`、接入 DSH `systemPrompt` 并复用 DSH 执行器。这些接法是为了让原版 DSH 插件沿用已有接口。两边使用 `Tools.ts` 的同一张注册表。作用域继承、同名覆盖、`allow` / `deny` 和每步工具集解析也由该注册表处理。Cordis 适配器传入 DSH 的作用域链和 `when` 条件，并将结果转成 DSH 的工具定义。注册方卸载时清理自己注册的工具。纯 Effect 模式提供 `register`、`list`、`execute`，用 Standard Schema 校验参数后运行工具 handler。[原生 Tools](../packages/agent-runtime/src/Tools.ts) · [Cordis Tools 适配](../packages/agent-runtime/src/compat/CordisTools.ts)
 
 后续实现原生能力时，以 DSH 固定提交 `4b399c39` 为行为对照。先看 DSH 如何从工具注册走到模型请求和执行，再用 Effect 接口表达原生侧需要的行为。重点对照注册和卸载、scope 继承与覆盖、`allow` / `deny`、`when`、调用前检查和结果回填。DSH 插件继续通过兼容入口使用这些能力。[DSH Tools](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/core/tools/src/index.ts) · [DSH 执行流水线](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/core/tools/src/pipeline.ts) · [DSH AgentLoop](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/core/agent-loop/src/index.ts)
 
 1. 第一版 `AgentLoop.runTurn` 接收一个 `Session` 和用户消息，每步从会话日志重建对话，组装系统提示并向模型提供工具描述。工具调用串行执行，结果按调用 ID 写回会话，供下一步和后续轮次使用。`maxSteps` 默认 16。[原生 AgentLoop](../packages/agent-runtime/src/AgentLoop.ts) · [轮次测试](../test/agent/agent-loop.test.ts)
-2. 子 agent 需要不同的工具权限时，给原生侧增加按 agent 解析的工具集。模型请求和执行查询使用同一份已解析工具集。对标 DSH 验证工具继承、限制、生效条件和卸载后的可见性。[混跑侧的工具集解析](../packages/agent-runtime/src/Tools.ts#L404)
-3. 有逐次审批需求时，在共同的执行入口加 guard。工具集决定本步可以使用哪些工具，guard 决定是否放行某一次带具体参数的调用。[现有 guard](../packages/agent-runtime/src/Tools.ts#L462)
+2. 子 agent 需要不同的工具权限时，给原生侧增加按 agent 解析的工具集。模型请求和执行查询使用同一份已解析工具集。对标 DSH 验证工具继承、限制、生效条件和卸载后的可见性。[共享工具集解析](../packages/agent-runtime/src/Tools.ts#L143)
+3. 有逐次审批需求时，在共同的执行入口加 guard。工具集决定本步可以使用哪些工具，guard 决定是否放行某一次带具体参数的调用。[现有 guard](../packages/agent-runtime/src/compat/CordisTools.ts)
 
 AgentLoop 或执行器负责批量调用的并行度、失败后的继续策略和结果回填顺序。Session 管会话生命周期和记录。不另写 Pi、OpenCode 或 Codex 循环。四家差异和要合成的目标形状见 [AgentLoop 取舍](AGENT-LOOP.md)。
 
@@ -35,9 +35,11 @@ bun run examples/mixed-runtime/Run.ts
 
 ## 会话和投影
 
-`Session.ts` 统一提供 `sessionsPlugin`。纯 Effect 应用调用 `sessionsPlugin()`，使用原生内存会话。混跑 profile 调用 `sessionsPlugin(dshOptions)`，让 Effect 的 `Sessions.open`、`get`、`list` 使用 DSH `SessionStore`，DSH 插件继续通过 `ctx.sessions` 管理同一批会话。`Session.records` 读取完整日志，`Session.history` 提供面向 Effect 的文本和事件视图。通过 `append` 写入的用户消息使用 DSH 原生的 `user/message`。缺少 DSH 模型和轮次元数据的原生事件作为 `plugin:etsc/session-event` 写入同一本日志。[会话实现](../packages/agent-runtime/src/Session.ts)
+纯 Effect 应用调用 `sessionsPlugin()`，使用 `Session.ts` 的原生内存会话。混跑 profile 调用 `sessionsPlugin(dshOptions)`，由 `compat/CordisSessions.ts` 让 Effect 的 `Sessions.open`、`get`、`list` 使用 DSH `SessionStore`，DSH 插件继续通过 `ctx.sessions` 管理同一批会话。`Session.records` 读取完整日志，`Session.history` 提供面向 Effect 的文本和事件视图。通过 `append` 写入的用户消息使用 DSH 原生的 `user/message`。缺少 DSH 模型和轮次元数据的原生事件作为 `plugin:etsc/session-event` 写入同一本日志。[原生 Session](../packages/agent-runtime/src/Session.ts) · [Cordis Session 适配](../packages/agent-runtime/src/compat/CordisSessions.ts)
 
 示例断言 Effect 和 Cordis 能按同一 ID 查找会话，并用同一个 `sessionProjections` 服务计数两边写入的消息。Cordis 插件卸载时，它创建的会话也会从 Effect 查询中消失。完整 DSH `base` profile 的依赖组合仍待验证。
+
+混跑插件通过 `DshSessionsOptions.prepareFork` 接入 DSH 的 `buildForkSeed()` 和 `SessionStore.prepare()`。`session.forkBefore(turnStartSeq)` 从最近一个已结算轮次之前的日志创建新会话。分叉和 `Sessions.open` 共用进入、发布和释放会话的逻辑。混跑示例验证同一份分叉日志能被两边读取，下一次 ETSC 模型请求排除被撤销轮次的输入、回复和工具记录。[分叉适配](../examples/mixed-runtime/runtime/Sessions.ts) · [历史行为](AGENT-LOOP.md#session-历史段与投影)
 
 ### 原生 Session 对标目标
 
