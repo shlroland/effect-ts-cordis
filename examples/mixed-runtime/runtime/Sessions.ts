@@ -7,7 +7,7 @@ import {
   SessionSeq,
   SessionStore
 } from "@deepseek-ai/dsh-session"
-import { type SessionEvent as NativeSessionEvent, sessionsPlugin } from "@etsc/agent-runtime"
+import { type SessionEvent as NativeSessionEvent, sessionManagerPlugin } from "@etsc/agent-runtime"
 
 declare module "@deepseek-ai/dsh-session/types" {
   interface PluginRecordMap {
@@ -15,7 +15,7 @@ declare module "@deepseek-ai/dsh-session/types" {
   }
 }
 
-export const sessions = sessionsPlugin({
+export const sessions = sessionManagerPlugin({
   createUserMessage: (text) => createUserMessage({ content: [{ type: "text", text }], source: { kind: "user" } }),
   appendNativeRecord: (session, type, event) => {
     if (!(session instanceof Session)) throw new TypeError("Expected a DSH Session")

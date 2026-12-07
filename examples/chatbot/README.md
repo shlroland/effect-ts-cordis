@@ -16,3 +16,15 @@ DEEPSEEK_MODEL="deepseek-flash" \
 ```
 
 每行输入触发一次 `AgentLoop.runTurn`。同一进程中的多轮对话共享一个内存 Session。输入 `/exit` 或发送 EOF 结束对话。系统提示由 [`profile.toml`](profile.toml) 提供。
+
+要在重启后续聊，在 `profile.toml` 的运行时插件配置中加入 `sessionPersistence`。相对路径从启动目录解析。
+
+```toml
+config = { systemPrompt = "You are a concise, helpful assistant. Respond in the user's language.", sessionPersistence = { root = ".etsc/sessions" } }
+```
+
+启动时会打印 Session ID。退出后带上同一个 ID 即可继续。
+
+```sh
+bun run examples/chatbot/Run.ts <session-id>
+```

@@ -2,7 +2,7 @@
 
 本文记录 AgentLoop 的设计取舍和当前 Driver 的实现。[决定](adr/0004-one-agent-loop-driver.md)
 
-四家循环是同一个骨架上的策略差别，不各写一套。驱动保持一份 `Sessions`、`Tools` 和 `Llm`。循环是挂在 Instance Scope 里的一个 Effect：收件箱有工作就走一步，流式请求，把结果写入日志，再决定继续或停止。插件卸载时，这一轮的工具 fiber 随 Scope 收掉。
+四家循环是同一个骨架上的策略差别，不各写一套。驱动保持一份 `SessionManager`、`Tools` 和 `Llm`。循环是挂在 Instance Scope 里的一个 Effect：收件箱有工作就走一步，流式请求，把结果写入日志，再决定继续或停止。插件卸载时，这一轮的工具 fiber 随 Scope 收掉。
 
 对照来源：本地 DSH 的 `ReactLoopAgent`；Pi `packages/agent/src/agent-loop.ts`（`badlogic/pi-mono` `0aadb223`）；OpenCode `v2.0.11` `ab60f08c69` 的 `packages/core/src/session/runner/`；Codex `main` 的 `codex-rs/core/src/session/turn.rs`（2026-12-04 读取）。
 
@@ -77,7 +77,7 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 2. **再接步边界插话。** `steer(text)` 提交新的 `next-step` 输入，`inbox.move(id, "next-step")` 提前接纳已有的排队输入并保留它的 ID。两条路径共用同一个领取点。当前模型响应和工具结算完成后，Loop 才接纳插话并组装下一次请求。已领取的消息已经进入执行，界面收到编辑或撤回失败后应保留用户的草稿。验收时先排队一条普通消息，再提交插话，确认插话进入当前 Turn，普通消息等下一轮。
 3. **最后做历史版本回退。** 第一版接受最近一个已结算且可见的 Turn 作为目标，创建一个继承目标轮之前历史的新段，再切换当前段。验收时检查原始记录仍在，下一次模型请求排除整轮输入、输出及配对的工具记录。如果以后提供「停止并重来」，由 Driver 在同一个调度操作里完成中止、结算、回退和接纳替换输入，避免其他排队消息在中间被领取。
 
-每一步独立验收后再进入下一步。这里的日志约定描述追加与重放语义，存储后端和 Inbox 持久化留待单独设计。
+每一步独立验收后再进入下一步。会话日志的存储方案见下节。Inbox 持久化留待单独设计。
 
 ### Session 历史段与投影
 
@@ -88,11 +88,22 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 - 原生 Session 使用一个 `SubscriptionRef<SessionState>` 管理 `currentSegmentId`、`segments` 和 `nextSeq`。创建段与切换指针原子完成。记录序号在整个 Session 内递增，回退后继续使用新序号。
 - `Session.records` 返回所有段的原始记录，`Session.historyState` 返回独立的状态快照。`Session.currentRecords` 从当前段追溯继承边界，每次沿引用取截止序号的较小值，拼出有效历史。`Session.history` 继续使用现有的消息投影。
 - `Session.revertBefore(turnId)` 与 `runTurn` 共用 `session.turns`。活动轮次占用许可时返回 `SessionError`，空闲时检查目标是否为最近一个已结算的可见 Turn，再切换版本。已中止和失败的完整轮次也可以回退。待处理 Inbox 继续按原有调度策略消费。
-- 混跑时，`session.forkBefore(turnStartSeq)` 接受最近一个已结算的 ETSC `turn-started` 或 DSH `turn/start` 记录的 `seq`。DSH 用该序号之前的日志创建新 Session，调用方用返回的 ID 继续对话。原始会话和分叉都可通过 `Sessions`、`ctx.sessions` 查询。原会话的日志保留完整。
+- 混跑时，`session.forkBefore(turnStartSeq)` 接受最近一个已结算的 ETSC `turn-started` 或 DSH `turn/start` 记录的 `seq`。DSH 用该序号之前的日志创建新 Session，调用方用返回的 ID 继续对话。原始会话和分叉都可通过 `SessionManager`、`ctx.sessions` 查询。原会话的日志保留完整。
 - DSH 的公开消息投影可以修改消息内容，无法移除整轮消息。DSH-backed Session 的 `revertBefore` 和 `historyState` 因此仍返回 `SessionError`。混跑示例用 DSH 的 `deriveMessages()` 和 ETSC 的 `AgentLoop.runTurn()` 验证新会话的历史。[混跑验证](../examples/mixed-runtime/Run.ts)
 - 用原版 DSH AgentLoop 续跑时，`ctx.agents.create()` 接收分叉日志作为 `seed`，并为新 Agent 和 Session 分配可用的 ID。DSH 日志会继承分叉点的待处理输入。重试时在 `setup` 中用 `agent.inbox.remove()` 移除被替换的那条消息，再发送新输入。示例检查了下一次模型请求和旧会话的完整日志。[DSH 续跑验证](../examples/mixed-runtime/Dsh.ts)
 
 撤销改变后续投影。工具已经对外产生的副作用依然存在。需要恢复外部状态时，由工具执行相应的补偿操作，并追加其执行结果。
+
+## Session 持久化
+
+`SessionManager.create` 创建新会话。`SessionManager.resume(id)` 打开旧日志并重放为 `Session`。`get` 和 `list` 查看当前进程中已打开的会话。通过 `SessionPersistence.list` 可获取已存日志的 ID。`Agents.create({ provider, model, sessionId })` 让 Agent 接着使用旧会话。
+
+日志保存初始历史段、会话记录和回退操作。回退创建新段并在同一条日志记录里切换当前段。恢复时，Session 用日志计算当前历史，并为崩溃时未结束的轮次补上中止记录。结果未知的工具调用会补一条失败结果。
+
+- 原生运行时默认使用内存后端。在 profile 的运行时插件配置中设置 `sessionPersistence.root` 即可启用 JSONL。JSONL 使用 Effect 的 `FileSystem` 和 `Path`，宿主提供平台 Layer。[Loader 的 Bun 平台 Layer](../packages/loader/src/Live.ts)
+- 每场会话一个带版本的日志。默认使用带校验和的 Zstandard frame。设置 `compression = "none"` 可写纯文本 JSONL。每个存储目录使用一种编码。写入批次同步到文件后才更新 `Session`。打开日志时丢弃最后一个不完整批次，完整批次解码失败会报告错误。
+- 写入句柄随 `Scope` 释放。单写者保护以一个后端实例为范围。同一目录使用一个写入进程和一个后端实例。
+- 如果以后增加 SQLite 后端，查询和事务通过 `effect/sql` 的 `SqlClient` 执行，宿主提供 SQLite 客户端 Layer。
 
 ## 运行时观察与跨端事件
 

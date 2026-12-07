@@ -35,11 +35,11 @@ bun run examples/mixed-runtime/Run.ts
 
 ## 会话和投影
 
-纯 Effect 应用调用 `sessionsPlugin()`，使用 `Session.ts` 的原生内存会话。混跑 profile 调用 `sessionsPlugin(dshOptions)`，由 `compat/CordisSessions.ts` 让 Effect 的 `Sessions.open`、`get`、`list` 使用 DSH `SessionStore`，DSH 插件继续通过 `ctx.sessions` 管理同一批会话。`Session.records` 读取完整日志，`Session.history` 提供面向 Effect 的文本和事件视图。通过 `append` 写入的用户消息使用 DSH 原生的 `user/message`。缺少 DSH 模型和轮次元数据的原生事件作为 `plugin:etsc/session-event` 写入同一本日志。[原生 Session](../packages/agent-runtime/src/Session.ts) · [Cordis Session 适配](../packages/agent-runtime/src/compat/CordisSessions.ts)
+纯 Effect 应用默认使用原生内存会话。单独组装插件时，将 `sessionManagerPlugin()` 与一个 `SessionPersistence` 后端一起挂载。混跑 profile 调用 `sessionManagerPlugin(dshOptions)`，由 `compat/CordisSessions.ts` 让 Effect 的 `SessionManager.create`、`get`、`list` 使用 DSH `SessionStore`，DSH 插件继续通过 `ctx.sessions` 管理同一批会话。`Session.records` 读取完整日志，`Session.history` 提供面向 Effect 的文本和事件视图。通过 `append` 写入的用户消息使用 DSH 原生的 `user/message`。缺少 DSH 模型和轮次元数据的原生事件作为 `plugin:etsc/session-event` 写入同一本日志。[原生 Session](../packages/agent-runtime/src/Session.ts) · [Cordis Session 适配](../packages/agent-runtime/src/compat/CordisSessions.ts)
 
 示例断言 Effect 和 Cordis 能按同一 ID 查找会话，并用同一个 `sessionProjections` 服务计数两边写入的消息。Cordis 插件卸载时，它创建的会话也会从 Effect 查询中消失。完整 DSH `base` profile 的依赖组合仍待验证。
 
-混跑插件通过 `DshSessionsOptions.prepareFork` 接入 DSH 的 `buildForkSeed()` 和 `SessionStore.prepare()`。`session.forkBefore(turnStartSeq)` 从最近一个已结算轮次之前的日志创建新会话。分叉和 `Sessions.open` 共用进入、发布和释放会话的逻辑。混跑示例验证同一份分叉日志能被两边读取，下一次 ETSC 模型请求排除被撤销轮次的输入、回复和工具记录。[分叉适配](../examples/mixed-runtime/runtime/Sessions.ts) · [历史行为](AGENT-LOOP.md#session-历史段与投影)
+混跑插件通过 `DshSessionsOptions.prepareFork` 接入 DSH 的 `buildForkSeed()` 和 `SessionStore.prepare()`。`session.forkBefore(turnStartSeq)` 从最近一个已结算轮次之前的日志创建新会话。分叉和 `SessionManager.create` 共用进入、发布和释放会话的逻辑。混跑示例验证同一份分叉日志能被两边读取，下一次 ETSC 模型请求排除被撤销轮次的输入、回复和工具记录。[分叉适配](../examples/mixed-runtime/runtime/Sessions.ts) · [历史行为](AGENT-LOOP.md#session-历史段与投影)
 
 ### 原生 Session 对标目标
 

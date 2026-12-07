@@ -18,7 +18,7 @@ bun run examples/mixed-runtime/Chat.ts
 
 第一轮应返回临时目录中的 Python 路径和 `1.2.0`。该路径指向示例为工具准备的占位文件。第二轮应返回 `HELLO WORLD`。输入 `/exit` 退出。
 
-[`cordis.yml`](cordis.yml) 声明 npm 上的 `@deepseek-ai/dsh-tool-workspace-dependencies` 和它需要的服务。[`cordis.patch.yml`](cordis.patch.yml) 加入原生运行时。DSH 工具和 `uppercase` 从同一份 `Tools` 注册表交给 AgentLoop。原生 `Sessions` 写入 DSH Session 的事件日志。
+[`cordis.yml`](cordis.yml) 声明 npm 上的 `@deepseek-ai/dsh-tool-workspace-dependencies` 和它需要的服务。[`cordis.patch.yml`](cordis.patch.yml) 加入原生运行时。DSH 工具和 `uppercase` 从同一份 `Tools` 注册表交给 AgentLoop。原生 `SessionManager` 写入 DSH Session 的事件日志。
 
 ## 运行 DSH 原版核心插件
 

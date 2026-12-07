@@ -1,4 +1,4 @@
-import { Agents, type AgentState, Llm, Sessions, Tools, TurnId, withOutput } from "@etsc/agent-runtime"
+import { Agents, type AgentState, Llm, SessionManager, Tools, TurnId, withOutput } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Option, Queue, Schema, Scope, Stream } from "effect"
@@ -11,7 +11,7 @@ test("agents send turns to their own sessions and stop work when disposed", asyn
     const { launched } = yield* boot({ profileDir: join(import.meta.dir, "profile") }).pipe(Scope.provide(hostScope))
     const agents = yield* launched.registry.get(Agents)
     const llm = yield* launched.registry.get(Llm)
-    const sessions = yield* launched.registry.get(Sessions)
+    const sessions = yield* launched.registry.get(SessionManager)
     const entered = yield* Deferred.make<void>()
     const provider = yield* LanguageModel.make({
       generateText: ({ prompt }) => {

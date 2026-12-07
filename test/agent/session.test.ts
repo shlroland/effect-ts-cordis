@@ -1,4 +1,4 @@
-import { type SessionEvent, Sessions, TurnId } from "@etsc/agent-runtime"
+import { type SessionEvent, SessionManager, TurnId } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
 import { Effect, Option, Queue, Stream } from "effect"
@@ -8,9 +8,9 @@ import { join } from "node:path"
 test("TOML-mounted sessions keep independent, ordered snapshots", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { launched } = yield* boot({ profileDir: join(import.meta.dir, "profile") })
-    const sessions = yield* launched.registry.get(Sessions)
-    const first = yield* sessions.open
-    const second = yield* sessions.open
+    const sessions = yield* launched.registry.get(SessionManager)
+    const first = yield* sessions.create
+    const second = yield* sessions.create
 
     const input = { text: "hello" }
     yield* first.append({ kind: "user", text: "try this" })
@@ -32,8 +32,8 @@ test("TOML-mounted sessions keep independent, ordered snapshots", async () => {
 test("observers receive current session history, committed appends and reverts", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { launched } = yield* boot({ profileDir: join(import.meta.dir, "profile") })
-    const sessions = yield* launched.registry.get(Sessions)
-    const session = yield* sessions.open
+    const sessions = yield* launched.registry.get(SessionManager)
+    const session = yield* sessions.create
     const observe = session.observeHistory
     if (observe === undefined) throw new Error("Expected native Session history observation")
     const retained = { kind: "user", text: "Keep this" } as const
@@ -66,8 +66,8 @@ test("observers receive current session history, committed appends and reverts",
 test("reverting creates a new history segment and preserves every original record", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { launched } = yield* boot({ profileDir: join(import.meta.dir, "profile") })
-    const sessions = yield* launched.registry.get(Sessions)
-    const session = yield* sessions.open
+    const sessions = yield* launched.registry.get(SessionManager)
+    const session = yield* sessions.create
     const addTurn = Effect.fnUntraced(function*(text: string) {
       const turnId = TurnId.make(randomUUID())
       yield* session.append({ kind: "turn-started", turnId })
@@ -124,8 +124,8 @@ test("reverting creates a new history segment and preserves every original recor
 test("reverting malformed turn records fails without switching history segments", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { launched } = yield* boot({ profileDir: join(import.meta.dir, "profile") })
-    const sessions = yield* launched.registry.get(Sessions)
-    const session = yield* sessions.open
+    const sessions = yield* launched.registry.get(SessionManager)
+    const session = yield* sessions.create
     const turnId = TurnId.make(randomUUID())
     yield* session.append({ kind: "turn-started", turnId })
     yield* session.appendEvent("plugin:etsc/session-event", { kind: "turn-ended", turnId })

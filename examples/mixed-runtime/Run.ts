@@ -1,7 +1,7 @@
 import { createAssistantMessage, createToolResultMessage, createUserMessage, ToolCallId } from "@deepseek-ai/dsh-llm"
 import { SessionId, SessionStore } from "@deepseek-ai/dsh-session"
 import { SessionProjectionRegistry } from "@deepseek-ai/dsh-session-projection"
-import { AgentLoop, Llm, Sessions, Tools, TurnId } from "@etsc/agent-runtime"
+import { AgentLoop, Llm, SessionManager, Tools, TurnId } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Cordis, Instance, Plugin } from "@etsc/core"
 import { Effect, Stream } from "effect"
@@ -23,7 +23,7 @@ export function verifyMixedRuntime(format: "toml" | "dsh") {
       assert.deepEqual(yield* tools.execute("load_workspace_dependencies", {}), paths)
       assert.equal(yield* tools.execute("uppercase", { text: "hello" }), "HELLO")
 
-      const native = yield* launched.registry.get(Sessions)
+      const native = yield* launched.registry.get(SessionManager)
       const dsh = yield* launched.registry.get(DshSessions)
       const projections = yield* launched.registry.get(SessionProjections)
       const projection = yield* Effect.promise(() =>
@@ -35,7 +35,7 @@ export function verifyMixedRuntime(format: "toml" | "dsh") {
           stateVersion: 1
         })
       )
-      const session = yield* native.open
+      const session = yield* native.create
       const dshSession = dsh.get(SessionId(session.id))
       assert(dshSession)
       yield* session.append({ kind: "user", text: "from Effect" })
@@ -140,7 +140,7 @@ export function verifyMixedRuntime(format: "toml" | "dsh") {
       assert.deepEqual(yield* session.records, original)
       assert.deepEqual(dshSession.snapshotEvents(), original)
 
-      const first = yield* native.open
+      const first = yield* native.create
       const firstId = TurnId.make(randomUUID())
       yield* first.append({ kind: "turn-started", turnId: firstId })
       yield* first.append({ kind: "user", text: "Start over" })

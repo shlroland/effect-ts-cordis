@@ -1,11 +1,13 @@
 import { Plugin } from "@etsc/core"
-import { Predicate } from "effect"
+import { Predicate, Schema } from "effect"
 import { agentLoopPlugin } from "./AgentLoop.ts"
 import { agentsPlugin } from "./Agents.ts"
 import { cordisSessions, type DshSessionsOptions } from "./compat/CordisSessions.ts"
 import { cordisTools, type DshToolsOptions } from "./compat/CordisTools.ts"
+import { JsonlSessionPersistenceConfig, makeJsonlSessionPersistence } from "./JsonlSessionPersistence.ts"
 import { llmPlugin } from "./Llm.ts"
-import { sessionsPlugin as nativeSessionsPlugin } from "./Session.ts"
+import { nativeSessionManagerPlugin } from "./Session.ts"
+import { memorySessionPersistencePlugin, SessionPersistence } from "./SessionPersistence.ts"
 import { systemPromptPlugin } from "./SystemPrompt.ts"
 import { toolsPlugin as nativeToolsPlugin } from "./Tools.ts"
 
@@ -29,6 +31,7 @@ export {
 export type { DshSession, DshSessionsOptions } from "./compat/CordisSessions.ts"
 export type { DshToolsOptions } from "./compat/CordisTools.ts"
 export { type Inbox, type InboxTarget, makeInbox, type PendingMessage, PendingMessageId } from "./Inbox.ts"
+export { JsonlSessionPersistenceConfig, jsonlSessionPersistencePlugin } from "./JsonlSessionPersistence.ts"
 export { Llm, LlmError, llmPlugin, type LlmProvider, type LlmRequest, type LlmResponse } from "./Llm.ts"
 export {
   type HistorySegment,
@@ -36,12 +39,21 @@ export {
   type Session,
   SessionError,
   type SessionEvent,
+  SessionManager,
   type SessionRecord,
-  Sessions,
   type SessionState,
   type ToolResult,
   TurnId
 } from "./Session.ts"
+export {
+  memorySessionPersistencePlugin,
+  SessionId,
+  type SessionLog,
+  SessionLogEntry,
+  SessionLogHeader,
+  SessionPersistence,
+  SessionPersistenceError
+} from "./SessionPersistence.ts"
 export {
   type PromptContext,
   type PromptSection,
@@ -51,10 +63,10 @@ export {
 } from "./SystemPrompt.ts"
 export { type Tool, type ToolDefinition, ToolError, Tools } from "./Tools.ts"
 
-export function sessionsPlugin(): ReturnType<typeof nativeSessionsPlugin>
-export function sessionsPlugin(options: DshSessionsOptions): ReturnType<typeof cordisSessions>
-export function sessionsPlugin(options?: DshSessionsOptions) {
-  return options === undefined ? nativeSessionsPlugin() : cordisSessions(options)
+export function sessionManagerPlugin(): ReturnType<typeof nativeSessionManagerPlugin>
+export function sessionManagerPlugin(options: DshSessionsOptions): ReturnType<typeof cordisSessions>
+export function sessionManagerPlugin(options?: DshSessionsOptions) {
+  return options === undefined ? nativeSessionManagerPlugin() : cordisSessions(options)
 }
 
 export function toolsPlugin(): ReturnType<typeof nativeToolsPlugin>
@@ -66,7 +78,13 @@ export function toolsPlugin(options?: DshToolsOptions) {
 export const plugin = (entry?: { readonly config?: unknown }) => {
   const config = Predicate.isObject(entry?.config) ? entry.config : undefined
   return Plugin.mergeAll(
-    nativeSessionsPlugin(),
+    config?.sessionPersistence === undefined
+      ? memorySessionPersistencePlugin()
+      : Plugin.effect(SessionPersistence, function*() {
+        const options = yield* Schema.decodeUnknownEffect(JsonlSessionPersistenceConfig)(config.sessionPersistence)
+        return yield* makeJsonlSessionPersistence(options)
+      }),
+    nativeSessionManagerPlugin(),
     nativeToolsPlugin(),
     llmPlugin(),
     systemPromptPlugin(config),

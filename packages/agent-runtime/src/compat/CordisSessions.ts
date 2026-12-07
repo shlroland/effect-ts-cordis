@@ -7,8 +7,8 @@ import {
   SessionError,
   sessionError,
   type SessionEvent,
+  SessionManager,
   type SessionRecord,
-  Sessions,
   sessionView,
   type TurnId
 } from "../Session.ts"
@@ -84,7 +84,7 @@ export interface DshSessionsOptions {
 }
 
 export function cordisSessions(options: DshSessionsOptions) {
-  return Plugin.effect(Sessions, function*() {
+  return Plugin.effect(SessionManager, function*() {
     const store = yield* DshSessionStore
     const scope = yield* Effect.scope
     const views = new WeakMap<DshSession, Session>()
@@ -170,7 +170,16 @@ export function cordisSessions(options: DshSessionsOptions) {
         ({ detach }) => Effect.sync(detach)
       ).pipe(Effect.map(({ session }) => session), Scope.provide(scope))
     return {
-      open: openSession(() => store.prepare()),
+      create: openSession(() => store.prepare()),
+      resume: (id) =>
+        Effect.try({
+          try: () => {
+            const session = store.get(id)
+            if (session === undefined) throw new SessionError({ message: `DSH Session ${id} is not active` })
+            return view(session)
+          },
+          catch: sessionError
+        }),
       get: (id) =>
         Effect.try({
           try: () => {

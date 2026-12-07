@@ -10,7 +10,7 @@ import {
 } from "@deepseek-ai/dsh-llm"
 import { SessionId, SessionStore } from "@deepseek-ai/dsh-session"
 import { defineTool, ToolsService } from "@deepseek-ai/dsh-tools"
-import { Sessions } from "@etsc/agent-runtime"
+import { SessionManager } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Cordis, Instance, Registry } from "@etsc/core"
 import { Effect, Schedule } from "effect"
@@ -72,7 +72,7 @@ export const verifyDshRuntime = () =>
       context: launched.engineContext,
       events: launched.events
     }).pipe(Effect.provideService(Registry.Registry, launched.registry))
-    const etscSessions = yield* launched.registry.get(Sessions).pipe(
+    const etscSessions = yield* launched.registry.get(SessionManager).pipe(
       Effect.retry(Schedule.spaced("5 millis")),
       Effect.timeout("2 seconds")
     )

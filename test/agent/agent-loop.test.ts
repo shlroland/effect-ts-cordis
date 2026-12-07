@@ -1,4 +1,13 @@
-import { AgentLoop, Agents, Llm, type OutputDelta, Sessions, Tools, TurnId, withOutput } from "@etsc/agent-runtime"
+import {
+  AgentLoop,
+  Agents,
+  Llm,
+  type OutputDelta,
+  SessionManager,
+  Tools,
+  TurnId,
+  withOutput
+} from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect"
@@ -13,7 +22,7 @@ test("AgentLoop builds its next prompt from the retained history after a revert"
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { launched } = yield* boot({ profileDir })
     const loop = yield* launched.registry.get(AgentLoop)
-    const session = yield* (yield* launched.registry.get(Sessions)).open
+    const session = yield* (yield* launched.registry.get(SessionManager)).create
     const llm = yield* launched.registry.get(Llm)
     let requests = 0
     const model = yield* LanguageModel.make({
@@ -52,9 +61,9 @@ test("AgentLoop returns tool results with their call IDs and replays them on the
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { launched } = yield* boot({ profileDir })
     const loop = yield* launched.registry.get(AgentLoop)
-    const sessions = yield* launched.registry.get(Sessions)
+    const sessions = yield* launched.registry.get(SessionManager)
     const llm = yield* launched.registry.get(Llm)
-    const session = yield* sessions.open
+    const session = yield* sessions.create
     let requests = 0
     const model = yield* LanguageModel.make({
       generateText: ({ prompt, tools }) =>
@@ -109,7 +118,7 @@ test("AgentLoop rejects a replaced tool for the current step and offers its repl
     const loop = yield* launched.registry.get(AgentLoop)
     const llm = yield* launched.registry.get(Llm)
     const tools = yield* launched.registry.get(Tools)
-    const session = yield* (yield* launched.registry.get(Sessions)).open
+    const session = yield* (yield* launched.registry.get(SessionManager)).create
     const generating = yield* Deferred.make<void>()
     const replaced = yield* Deferred.make<void>()
     const owner = yield* Scope.fork(yield* Effect.scope)
@@ -182,10 +191,10 @@ test("a cancelled tool step records all results and replays them on the next tur
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { launched } = yield* boot({ profileDir })
     const loop = yield* launched.registry.get(AgentLoop)
-    const sessions = yield* launched.registry.get(Sessions)
+    const sessions = yield* launched.registry.get(SessionManager)
     const llm = yield* launched.registry.get(Llm)
     const tools = yield* launched.registry.get(Tools)
-    const session = yield* sessions.open
+    const session = yield* sessions.create
     const entered = yield* Deferred.make<void>()
     let laterExecutions = 0
     yield* tools.register({
@@ -324,10 +333,10 @@ test("the final model step cannot start a tool whose result would need another s
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { launched } = yield* boot({ profileDir })
     const loop = yield* launched.registry.get(AgentLoop)
-    const sessions = yield* launched.registry.get(Sessions)
+    const sessions = yield* launched.registry.get(SessionManager)
     const llm = yield* launched.registry.get(Llm)
     const tools = yield* launched.registry.get(Tools)
-    const session = yield* sessions.open
+    const session = yield* sessions.create
     let executions = 0
     yield* tools.register({
       name: "count",

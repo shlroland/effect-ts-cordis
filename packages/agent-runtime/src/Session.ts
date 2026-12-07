@@ -1,7 +1,17 @@
 import { Plugin } from "@etsc/core"
-import { Effect, Option, Result, Schema, Semaphore, Stream, SubscriptionRef } from "effect"
+import { Clock, Effect, Exit, Result, Schema, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
 import { randomUUID } from "node:crypto"
 import { readMessageRecord } from "./SessionHistory.ts"
+import {
+  HistorySegmentId,
+  SessionId,
+  type SessionLog,
+  type SessionLogEntry,
+  SessionPersistence,
+  type SessionPersistenceError
+} from "./SessionPersistence.ts"
+
+export { HistorySegmentId } from "./SessionPersistence.ts"
 
 const ToolResultSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("success"), value: Schema.Json }),
@@ -51,9 +61,6 @@ export interface SessionRecord<Data = Schema.Json> {
   readonly data: Data
 }
 
-export const HistorySegmentId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("HistorySegmentId"))
-export type HistorySegmentId = typeof HistorySegmentId.Type
-
 export interface HistorySegment {
   readonly id: HistorySegmentId
   readonly base: { readonly segmentId: HistorySegmentId; readonly beforeSeq: number } | null
@@ -93,11 +100,12 @@ export interface Session {
   readonly turns: Semaphore.Semaphore
 }
 
-export const Sessions = Plugin.service<{
-  readonly open: Effect.Effect<Session, SessionError>
+export const SessionManager = Plugin.service<{
+  readonly create: Effect.Effect<Session, SessionError>
+  readonly resume: (id: string) => Effect.Effect<Session, SessionError>
   readonly get: (id: string) => Effect.Effect<Session | undefined, SessionError>
   readonly list: Effect.Effect<ReadonlyArray<Session>, SessionError>
-}>("@etsc/agent-runtime/Sessions")
+}>("@etsc/agent-runtime/SessionManager")
 
 export const nativeEventRecord = "plugin:etsc/session-event"
 
@@ -139,11 +147,11 @@ function resolveRecords(state: SessionState): ReadonlyArray<SessionRecord> {
   return prefixes.reverse().flat()
 }
 
-function revertState(
+function revertEntry(
   state: SessionState,
   turnId: TurnId,
   newSegmentId: HistorySegmentId
-): Result.Result<SessionState, SessionError> {
+): Result.Result<Extract<SessionLogEntry, { kind: "segment" }>, SessionError> {
   let settled = false
   for (const record of resolveRecords(state).toReversed()) {
     if (record.type !== nativeEventRecord) continue
@@ -156,85 +164,180 @@ function revertState(
     }
     if (event.kind === "turn-started") {
       if (!settled || event.turnId !== turnId) break
-      const segments = new Map(state.segments)
-      segments.set(newSegmentId, {
+      return Result.succeed({
+        kind: "segment",
         id: newSegmentId,
-        base: { segmentId: state.currentSegmentId, beforeSeq: record.seq },
-        records: []
+        base: { segmentId: state.currentSegmentId, beforeSeq: record.seq }
       })
-      return Result.succeed({ ...state, currentSegmentId: newSegmentId, segments })
     }
   }
   return Result.fail(new SessionError({ message: `Turn ${turnId} is not the latest settled turn` }))
 }
 
-const nativeSessions = Plugin.effect(Sessions, function*() {
-  const sessions = new Map<string, Session>()
-  return {
-    open: Effect.gen(function*() {
-      const id = randomUUID()
-      const initialId = HistorySegmentId.make(randomUUID())
-      const state = yield* SubscriptionRef.make<SessionState>({
-        currentSegmentId: initialId,
-        segments: new Map([[initialId, { id: initialId, base: null, records: [] }]]),
-        nextSeq: 0
-      })
-      const turns = yield* Semaphore.make(1)
-      const snapshot = SubscriptionRef.get(state)
-      const currentRecords = (state: SessionState) => structuredClone(resolveRecords(state))
-      const records = snapshot.pipe(
-        Effect.map(({ segments }) =>
-          structuredClone(Array.from(segments.values()).flatMap((segment) => segment.records))
-        )
-      )
-      const appendEvent: Session["appendEvent"] = (type, data, intent) =>
-        SubscriptionRef.update(state, (snapshot) => {
-          const event = {
-            ...structuredClone(intent),
-            type,
-            data: structuredClone(data),
-            seq: snapshot.nextSeq,
-            time: Date.now()
-          }
-          const segment = snapshot.segments.get(snapshot.currentSegmentId)!
-          const segments = new Map(snapshot.segments)
-          segments.set(segment.id, { ...segment, records: [...segment.records, event] })
-          return { ...snapshot, segments, nextSeq: snapshot.nextSeq + 1 }
-        })
-      const revertBefore = (turnId: TurnId) =>
-        Effect.gen(function*() {
-          const result = yield* turns.withPermitsIfAvailable(1)(
-            Effect.gen(function*() {
-              const newSegmentId = yield* Effect.sync(() => HistorySegmentId.make(randomUUID()))
-              const update = yield* SubscriptionRef.modifySome(state, (snapshot) => {
-                const next = revertState(snapshot, turnId, newSegmentId)
-                return [next, Result.isSuccess(next) ? Option.some(next.success) : Option.none()]
-              })
-              yield* Effect.fromResult(update)
-            })
-          )
-          if (result._tag === "None") return yield* new SessionError({ message: "Session has an active turn" })
-        })
-      const session = sessionView({
-        id,
-        records,
-        currentRecords: snapshot.pipe(Effect.map(currentRecords)),
-        historyState: snapshot.pipe(Effect.map((snapshot) => structuredClone(snapshot))),
-        observeHistory: SubscriptionRef.changes(state).pipe(
-          Stream.map(currentRecords),
-          Stream.mapEffect(projectHistory)
-        ),
-        appendEvent,
-        append: (event) => appendEvent(nativeEventRecord, event),
-        turns,
-        revertBefore
-      })
-      sessions.set(id, session)
-      return session
-    }),
-    get: (id) => Effect.sync(() => sessions.get(id)),
-    list: Effect.sync(() => [...sessions.values()])
+function applyEntries(state: SessionState, entries: ReadonlyArray<SessionLogEntry>): SessionState {
+  const segments = new Map(state.segments)
+  let { currentSegmentId, nextSeq } = state
+  let records: Array<SessionRecord> | undefined
+  for (const entry of entries) {
+    if (entry.kind === "segment") {
+      if (segments.has(entry.id) || entry.base.segmentId !== currentSegmentId || entry.base.beforeSeq >= nextSeq) {
+        throw new SessionError({ message: `Invalid history segment ${entry.id}` })
+      }
+      records = []
+      segments.set(entry.id, { id: entry.id, base: entry.base, records })
+      currentSegmentId = entry.id
+    } else {
+      if (entry.record.seq !== nextSeq) {
+        throw new SessionError({ message: `Expected record ${nextSeq}, received ${entry.record.seq}` })
+      }
+      if (records === undefined) {
+        const segment = segments.get(currentSegmentId)!
+        records = [...segment.records]
+        segments.set(currentSegmentId, { ...segment, records })
+      }
+      records.push(entry.record)
+      nextSeq++
+    }
   }
+  return { currentSegmentId, segments, nextSeq }
+}
+
+function interruptedTurnEvents(state: SessionState): ReadonlyArray<SessionEvent> {
+  let turnId: TurnId | undefined
+  const pending = new Map<string, string>()
+  for (const record of resolveRecords(state)) {
+    if (record.type !== nativeEventRecord) continue
+    const decoded = decodeSessionEvent(record.data)
+    if (Result.isFailure(decoded)) throw sessionError(decoded.failure)
+    const event = decoded.success
+    if (event.kind === "turn-started") {
+      turnId = event.turnId
+      pending.clear()
+    } else if (event.kind === "turn-ended" && event.turnId === turnId) {
+      turnId = undefined
+    } else if (turnId !== undefined && event.kind === "assistant") {
+      for (const { id, name } of event.calls ?? []) pending.set(id, name)
+    } else if (turnId !== undefined && event.kind === "tool-result" && event.id !== undefined) {
+      pending.delete(event.id)
+    }
+  }
+  if (turnId === undefined) return []
+  const events: Array<SessionEvent> = []
+  for (const [id, name] of pending) {
+    events.push({
+      kind: "tool-result",
+      id,
+      name,
+      result: {
+        kind: "failure",
+        message: "Tool outcome unknown after interruption. Verify any external changes before retrying."
+      }
+    })
+  }
+  events.push({ kind: "turn-ended", turnId, status: "interrupted" })
+  return events
+}
+
+const makeSession = Effect.fnUntraced(function*(log: SessionLog) {
+  const { id, initialSegmentId } = log.header
+  const entries = yield* log.read.pipe(Effect.mapError(sessionError))
+  const initial = yield* Effect.try({
+    try: () =>
+      applyEntries({
+        currentSegmentId: initialSegmentId,
+        segments: new Map([[initialSegmentId, { id: initialSegmentId, base: null, records: [] }]]),
+        nextSeq: 0
+      }, entries),
+    catch: sessionError
+  })
+  const interrupted = yield* Effect.try({ try: () => interruptedTurnEvents(initial), catch: sessionError })
+  const time = yield* Clock.currentTimeMillis
+  const recovery = interrupted.map((data, index): SessionLogEntry => ({
+    kind: "record",
+    record: { type: nativeEventRecord, seq: initial.nextSeq + index, time, data }
+  }))
+  yield* log.append(recovery).pipe(Effect.mapError(sessionError))
+  const state = yield* SubscriptionRef.make<SessionState>(applyEntries(initial, recovery))
+  const turns = yield* Semaphore.make(1)
+  const mutations = yield* Semaphore.make(1)
+  const snapshot = SubscriptionRef.get(state)
+  const currentRecords = (state: SessionState) => structuredClone(resolveRecords(state))
+  const records = snapshot.pipe(
+    Effect.map(({ segments }) => structuredClone(Array.from(segments.values()).flatMap((segment) => segment.records)))
+  )
+  const commit = Effect.fnUntraced(function*(before: SessionState, entry: SessionLogEntry) {
+    const next = applyEntries(before, [entry])
+    yield* log.append([entry]).pipe(Effect.mapError(sessionError))
+    yield* SubscriptionRef.set(state, next)
+  })
+  const appendEvent: Session["appendEvent"] = (type, data, intent) =>
+    mutations.withPermit(Effect.uninterruptible(Effect.gen(function*() {
+      const before = yield* snapshot
+      const time = yield* Clock.currentTimeMillis
+      const record = { ...structuredClone(intent), type, data: structuredClone(data), seq: before.nextSeq, time }
+      yield* commit(before, { kind: "record", record })
+    })))
+  const revertBefore = Effect.fnUntraced(function*(turnId: TurnId) {
+    const result = yield* turns.withPermitsIfAvailable(1)(
+      mutations.withPermit(Effect.uninterruptible(Effect.gen(function*() {
+        const before = yield* snapshot
+        const entry = yield* Effect.fromResult(revertEntry(before, turnId, HistorySegmentId.make(randomUUID())))
+        yield* commit(before, entry)
+      })))
+    )
+    if (result._tag === "None") return yield* new SessionError({ message: "Session has an active turn" })
+  })
+  return sessionView({
+    id,
+    records,
+    currentRecords: snapshot.pipe(Effect.map(currentRecords)),
+    historyState: snapshot.pipe(Effect.map((state) => structuredClone(state))),
+    observeHistory: SubscriptionRef.changes(state).pipe(Stream.map(currentRecords), Stream.mapEffect(projectHistory)),
+    appendEvent,
+    append: (event) => appendEvent(nativeEventRecord, event),
+    turns,
+    revertBefore
+  })
 })
 
-export const sessionsPlugin = () => nativeSessions
+export const nativeSessionManagerPlugin = () =>
+  Plugin.effect(SessionManager, function*() {
+    const persistence = yield* SessionPersistence
+    const owner = yield* Effect.scope
+    const sessions = new Map<string, Session>()
+    const opening = yield* Semaphore.make(1)
+    yield* Scope.addFinalizer(owner, Effect.sync(() => sessions.clear()))
+    const load = Effect.fnUntraced(function*(log: Effect.Effect<SessionLog, SessionPersistenceError, Scope.Scope>) {
+      if (owner.state._tag === "Closed") return yield* new SessionError({ message: "Session manager is closed" })
+      const scope = yield* Scope.fork(owner)
+      return yield* Effect.gen(function*() {
+        const session = yield* makeSession(yield* log.pipe(Effect.mapError(sessionError)))
+        if (scope.state._tag === "Closed") return yield* new SessionError({ message: "Session manager is closed" })
+        sessions.set(session.id, session)
+        return session
+      }).pipe(
+        Scope.provide(scope),
+        Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void),
+        Effect.uninterruptible
+      )
+    })
+    return SessionManager.of({
+      create: Effect.suspend(() =>
+        load(persistence.create({
+          kind: "session",
+          version: 1,
+          id: SessionId.make(randomUUID()),
+          initialSegmentId: HistorySegmentId.make(randomUUID())
+        }))
+      ),
+      resume: (id) =>
+        opening.withPermit(Effect.gen(function*() {
+          const existing = sessions.get(id)
+          if (existing !== undefined) return existing
+          const sessionId = yield* Schema.decodeUnknownEffect(SessionId)(id).pipe(Effect.mapError(sessionError))
+          return yield* load(persistence.open(sessionId))
+        })),
+      get: (id) => Effect.sync(() => sessions.get(id)),
+      list: Effect.sync(() => Array.from(sessions.values()))
+    })
+  }).pipe(Plugin.requires(SessionPersistence))

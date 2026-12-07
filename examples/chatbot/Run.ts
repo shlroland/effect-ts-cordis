@@ -23,8 +23,12 @@ const chat = Effect.fnUntraced(function*(profile: Parameters<typeof boot>[0]) {
         Effect.provideService(OpenAiClient.OpenAiClient, client)
       )
   )
-  const agent = yield* agents.create({ provider: "deepseek", model })
-  yield* chatInTerminal(`Chatting with ${model}`, (text, onOutput) => agent.send(text).pipe(withOutput(onOutput)))
+  const sessionId = process.argv[2]
+  const agent = yield* agents.create({ provider: "deepseek", model, ...(sessionId === undefined ? {} : { sessionId }) })
+  yield* chatInTerminal(
+    `Chatting with ${model} (session ${agent.session.id})`,
+    (text, onOutput) => agent.send(text).pipe(withOutput(onOutput))
+  )
 })
 
 export const runChatbot = (profile: Parameters<typeof boot>[0]) => Effect.runPromise(Effect.scoped(chat(profile)))

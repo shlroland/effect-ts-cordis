@@ -1,4 +1,4 @@
-import { AgentLoop, Llm, Sessions, Tools } from "@etsc/agent-runtime"
+import { AgentLoop, Llm, SessionManager, Tools } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Cordis } from "@etsc/core"
 import { test } from "bun:test"
@@ -19,7 +19,7 @@ test("the DSH executor cannot dispatch a replacement registered after a native s
       const loop = yield* launched.registry.get(AgentLoop)
       const tools = yield* launched.registry.get(Tools)
       const llm = yield* launched.registry.get(Llm)
-      const session = yield* (yield* launched.registry.get(Sessions)).open
+      const session = yield* (yield* launched.registry.get(SessionManager)).create
       const original = yield* Scope.fork(yield* Effect.scope)
       const run = Effect.runPromiseWith(yield* Effect.context<Scope.Scope>())
       const executions: Array<string> = []
