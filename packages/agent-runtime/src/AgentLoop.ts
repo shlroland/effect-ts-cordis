@@ -1,14 +1,15 @@
 import { Plugin } from "@etsc/core"
 import { Cause, Context, Effect, Exit, Result, Schema, Stream } from "effect"
-import { Prompt } from "effect/ai"
+import { AiError, Prompt } from "effect/ai"
 import { randomUUID } from "node:crypto"
-import { Llm, type LlmRequest, type LlmResponse } from "./Llm.ts"
-import { type Session, type SessionEvent, TurnId } from "./Session.ts"
+import { Llm, type LlmError, type LlmRequest, type LlmResponse } from "./Llm.ts"
+import { ModelLimitReason, type Session, type SessionEvent, TurnId } from "./Session.ts"
 import { SystemPrompt } from "./SystemPrompt.ts"
 import { Tools } from "./Tools.ts"
 
 export class AgentLoopError extends Schema.TaggedError<AgentLoopError>()("AgentLoopError", {
-  message: Schema.String
+  message: Schema.String,
+  reason: Schema.optionalKey(ModelLimitReason)
 }) {}
 
 export interface RunTurnOptions extends Pick<LlmRequest, "provider" | "model"> {
@@ -24,6 +25,24 @@ type AssistantEvent = Extract<SessionEvent, { kind: "assistant" }>
 type ToolResultEvent = Extract<SessionEvent, { kind: "tool-result" }>
 export type OutputDelta = NonNullable<AssistantEvent["content"]>[number]
 const incompleteToolCall = "Tool call did not complete"
+const ContextOverflowCode = Schema.Literal("context_length_exceeded")
+const hasContextOverflowCode = Schema.is(Schema.Struct({ code: ContextOverflowCode }))
+const hasContextOverflowMetadata = Schema.is(Schema.Struct({ errorCode: ContextOverflowCode }))
+
+function isContextOverflow(error: unknown): boolean {
+  return hasContextOverflowCode(error) || (
+    AiError.isAiError(error) && error.reason._tag === "InvalidRequestError" &&
+    Object.values(error.reason.metadata).some(hasContextOverflowMetadata)
+  )
+}
+
+function normalizeModelError(error: AgentLoopError | LlmError | AiError.AiError) {
+  return isContextOverflow(error) ? new AgentLoopError({ message: error.message, reason: "context-overflow" }) : error
+}
+
+function outputText(content: ReadonlyArray<OutputDelta>): string {
+  return content.filter((part) => part.type === "text").map((part) => part.text).join("")
+}
 
 const TurnOutput = Context.Reference<((delta: OutputDelta) => void) | undefined>("@etsc/agent-runtime/TurnOutput", {
   defaultValue: () => undefined
@@ -75,6 +94,8 @@ function toPrompt(history: ReadonlyArray<SessionEvent>): Prompt.Prompt {
         flushAssistant()
         assistant = event
         break
+      case "assistant-incomplete":
+        break
       case "tool-result":
         if (event.id !== undefined) results.set(event.id, event)
         break
@@ -122,12 +143,11 @@ export const agentLoopPlugin = () =>
         }
 
         const blocks = new Map<string, { type: OutputDelta["type"]; text: string }>()
-        const outputText = () =>
-          Array.from(blocks.values())
-            .filter((block) => block.type === "text").map((block) => block.text).join("")
+        const bufferedOutput: Array<OutputDelta> = []
         const streamed = Effect.gen(function*() {
           const toolCalls: LlmResponse["toolCalls"] = []
-          let finishReason: LlmResponse["finishReason"] = "unknown"
+          const pendingParams = new Set<string>()
+          let finishReason: LlmResponse["finishReason"] | undefined
           yield* llm.stream(request).pipe(Stream.runForEach(Effect.fnUntraced(function*(part) {
             switch (part.type) {
               case "text-delta":
@@ -141,7 +161,14 @@ export const agentLoopPlugin = () =>
                 onOutput?.({ type, text: part.delta })
                 break
               }
+              case "tool-params-start":
+                if (!part.providerExecuted) pendingParams.add(part.id)
+                break
+              case "tool-params-end":
+                pendingParams.delete(part.id)
+                break
               case "tool-call":
+                pendingParams.delete(part.id)
                 toolCalls.push(part)
                 break
               case "finish":
@@ -149,11 +176,18 @@ export const agentLoopPlugin = () =>
                 break
               case "error":
                 return yield* new AgentLoopError({
-                  message: part.error instanceof Error ? part.error.message : "Model stream reported an error"
+                  message: part.error instanceof Error ? part.error.message : "Model stream reported an error",
+                  ...(isContextOverflow(part.error) ? { reason: "context-overflow" } : {})
                 })
             }
           })))
-          return { text: outputText(), toolCalls, finishReason }
+          return {
+            text: outputText([...blocks.values()]),
+            toolCalls,
+            finishReason,
+            unfinishedTools: pendingParams.size > 0 ||
+              (finishReason === undefined && toolCalls.some((call) => !call.providerExecuted))
+          }
         })
         let committed = false
         const commit = (event: AssistantEvent) =>
@@ -167,11 +201,26 @@ export const agentLoopPlugin = () =>
             Effect.uninterruptible
           )
         const outcome = yield* Effect.gen(function*() {
-          const response = yield* onOutput === undefined ? llm.generate(request) : streamed
+          const response = yield* onOutput === undefined
+            ? llm.generate(request).pipe(Effect.mapError(normalizeModelError))
+            : streamed.pipe(Effect.mapError(normalizeModelError))
           const calls = response.toolCalls.filter((call) => call.providerExecuted !== true)
           const finish = response.finishReason
+          if (finish === "length" && "content" in response) {
+            for (const part of response.content) {
+              if ((part.type === "text" || part.type === "reasoning") && part.text !== "") {
+                bufferedOutput.push({ type: part.type, text: part.text })
+              }
+            }
+          }
           if (finish === "length" || finish === "error" || finish === "content-filter" || finish === "pause") {
-            return yield* new AgentLoopError({ message: `Model stopped with finish reason: ${finish}` })
+            return yield* new AgentLoopError({
+              message: `Model stopped with finish reason: ${finish}`,
+              ...(finish === "length" ? { reason: "output-limit" } : {})
+            })
+          }
+          if ("unfinishedTools" in response && response.unfinishedTools) {
+            return yield* new AgentLoopError({ message: "Model stream ended before completing its tool calls" })
           }
           const assistant: AssistantEvent = {
             kind: "assistant",
@@ -202,16 +251,29 @@ export const agentLoopPlugin = () =>
             }))
           })
           return { kind: "tools", prepared } as const
-        }).pipe(Effect.onExit((exit) =>
-          Exit.hasInterrupts(exit) && !committed && blocks.size > 0
-            ? session.append({
+        }).pipe(Effect.onExit((exit) => {
+          if (Exit.isSuccess(exit) || committed) {
+            return Effect.void
+          }
+          const content = onOutput === undefined ? bufferedOutput : [...blocks.values()]
+          if (content.length === 0) {
+            return Effect.void
+          }
+          const text = outputText(content)
+          if (Cause.hasInterruptsOnly(exit.cause)) {
+            return session.append({
               kind: "assistant",
-              text: outputText(),
-              content: [...blocks.values()],
+              text,
+              content,
               interrupted: true
             })
-            : Effect.void
-        ))
+          }
+          const failure = Cause.findError(exit.cause)
+          const reason = Result.isSuccess(failure) && failure.success instanceof AgentLoopError
+            ? failure.success.reason ?? "failed"
+            : "failed"
+          return session.append({ kind: "assistant-incomplete", reason, text, content })
+        }))
         if (outcome.kind === "tools") {
           yield* Effect.forEach(
             outcome.prepared,

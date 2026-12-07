@@ -20,6 +20,12 @@ const ToolResultSchema = Schema.Union([
 export type ToolResult = typeof ToolResultSchema.Type
 
 const AssistantToolCall = Schema.Struct({ id: Schema.String, name: Schema.String, input: Schema.Json })
+const AssistantContent = Schema.Array(Schema.Struct({
+  type: Schema.Literals(["text", "reasoning"]),
+  text: Schema.String
+}))
+
+export const ModelLimitReason = Schema.Literals(["output-limit", "context-overflow"])
 
 export const TurnId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("TurnId"))
 export type TurnId = typeof TurnId.Type
@@ -36,12 +42,15 @@ const Event = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("assistant"),
     text: Schema.String,
-    content: Schema.optionalKey(Schema.Array(Schema.Struct({
-      type: Schema.Literals(["text", "reasoning"]),
-      text: Schema.String
-    }))),
+    content: Schema.optionalKey(AssistantContent),
     interrupted: Schema.optionalKey(Schema.Literal(true)),
     calls: Schema.optionalKey(Schema.Array(AssistantToolCall))
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("assistant-incomplete"),
+    reason: Schema.Union([ModelLimitReason, Schema.Literal("failed")]),
+    text: Schema.String,
+    content: AssistantContent
   }),
   Schema.Struct({ kind: Schema.Literal("turn-failed") }),
   Schema.Struct({ kind: Schema.Literal("turn-started"), turnId: TurnId }),

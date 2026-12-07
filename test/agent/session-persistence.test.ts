@@ -1,9 +1,18 @@
-import { Agents, Llm, SessionId, SessionManager, SessionPersistence, TurnId } from "@etsc/agent-runtime"
+import {
+  Agents,
+  Llm,
+  SessionId,
+  SessionManager,
+  SessionPersistence,
+  Tools,
+  TurnId,
+  withOutput
+} from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { layer } from "@etsc/loader"
 import { expect, test } from "bun:test"
-import { Effect, FileSystem, Stream } from "effect"
-import { LanguageModel } from "effect/ai"
+import { Effect, FileSystem, Schema, Stream } from "effect"
+import { AiError, LanguageModel } from "effect/ai"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 
@@ -26,6 +35,134 @@ ${compression === "none" ? "compression = \"none\"" : ""}
 `
   )
   return { profile: { profileDir, installAnchor }, root }
+})
+
+test("failed model responses survive reopening without replaying partial output or pending tool calls", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { profile } = yield* makeProfile("zstd")
+      const id = yield* Effect.scoped(Effect.gen(function*() {
+        const { launched } = yield* boot(profile)
+        const agents = yield* launched.registry.get(Agents)
+        const llm = yield* launched.registry.get(Llm)
+        const tools = yield* launched.registry.get(Tools)
+        let executions = 0
+        yield* tools.register({
+          name: "count",
+          description: "Increment a counter",
+          inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+          run: () => Effect.sync(() => ++executions)
+        })
+        const usage = { inputTokens: {}, outputTokens: {} }
+        const overflow = new AiError.AiError({
+          module: "test",
+          method: "streamText",
+          reason: new AiError.InvalidRequestError({
+            metadata: { "openai-compat": { errorCode: "context_length_exceeded" } }
+          })
+        })
+        let streamAttempts = 0
+        const model = yield* LanguageModel.make({
+          generateText: () =>
+            Effect.succeed([
+              { type: "reasoning", text: "Buffered reasoning" },
+              { type: "text", text: "Buffered reply" },
+              { type: "finish", reason: "length", usage }
+            ]),
+          streamText: () => {
+            const attempt = streamAttempts++
+            if (attempt === 2) return Stream.fail(overflow)
+            if (attempt === 3) {
+              return Stream.make(
+                { type: "text-delta", id: "reply", delta: "Partial tools" },
+                { type: "tool-call", id: "ready", name: "count", params: {} },
+                { type: "tool-params-start", id: "cut", name: "count" },
+                { type: "tool-params-delta", id: "cut", delta: "{" }
+              )
+            }
+            return Stream.make(
+              { type: "reasoning-delta", id: "reasoning", delta: "Thinking" },
+              { type: "text-delta", id: "reply", delta: `Partial ${attempt}` },
+              { type: "tool-call", id: "call", name: "count", params: {} },
+              attempt === 0
+                ? { type: "error", error: new Error("Connection lost") }
+                : { type: "finish", reason: "length", usage }
+            )
+          }
+        })
+        yield* llm.registerProvider("test", () => Effect.succeed(model))
+        const agent = yield* agents.create({ provider: "test", model: "test" })
+        const shown: Array<string> = []
+        const collect = withOutput((delta) => shown.push(delta.text))
+        expect(yield* agent.send("Stream error").pipe(collect, Effect.flip)).toMatchObject({
+          message: "Connection lost"
+        })
+        expect(yield* agent.send("Stream length").pipe(collect, Effect.flip)).toMatchObject({ reason: "output-limit" })
+        expect(yield* agent.send("Context overflow").pipe(collect, Effect.flip)).toMatchObject({
+          reason: "context-overflow"
+        })
+        expect(yield* agent.send("Tool stream ended early").pipe(collect, Effect.flip)).toMatchObject({
+          message: "Model stream ended before completing its tool calls"
+        })
+        expect(yield* agent.send("Buffered length").pipe(Effect.flip)).toMatchObject({ reason: "output-limit" })
+        expect(shown).toEqual(["Thinking", "Partial 0", "Thinking", "Partial 1", "Partial tools"])
+        expect(executions).toBe(0)
+        return agent.session.id
+      }))
+      yield* Effect.scoped(Effect.gen(function*() {
+        const { launched } = yield* boot(profile)
+        const agents = yield* launched.registry.get(Agents)
+        const llm = yield* launched.registry.get(Llm)
+        const model = yield* LanguageModel.make({
+          generateText: ({ prompt }) =>
+            Effect.sync(() => {
+              expect(prompt.content).toMatchObject([
+                "Stream error",
+                "Stream length",
+                "Context overflow",
+                "Tool stream ended early",
+                "Buffered length",
+                "Continue"
+              ].map((text) => ({ role: "user", content: [{ type: "text", text }] })))
+              expect(prompt.content).toHaveLength(6)
+              return [{ type: "text", text: "Recovered" }]
+            }),
+          streamText: () => Stream.empty
+        })
+        yield* llm.registerProvider("test", () => Effect.succeed(model))
+        const agent = yield* agents.create({ provider: "test", model: "test", sessionId: id })
+        const history = yield* agent.session.history
+        expect(history.filter(({ kind }) => kind === "assistant-incomplete")).toEqual([
+          {
+            kind: "assistant-incomplete",
+            reason: "failed",
+            text: "Partial 0",
+            content: [{ type: "reasoning", text: "Thinking" }, { type: "text", text: "Partial 0" }]
+          },
+          {
+            kind: "assistant-incomplete",
+            reason: "output-limit",
+            text: "Partial 1",
+            content: [{ type: "reasoning", text: "Thinking" }, { type: "text", text: "Partial 1" }]
+          },
+          {
+            kind: "assistant-incomplete",
+            reason: "failed",
+            text: "Partial tools",
+            content: [{ type: "text", text: "Partial tools" }]
+          },
+          {
+            kind: "assistant-incomplete",
+            reason: "output-limit",
+            text: "Buffered reply",
+            content: [{ type: "reasoning", text: "Buffered reasoning" }, { type: "text", text: "Buffered reply" }]
+          }
+        ])
+        expect(history.filter(({ kind }) => kind === "turn-failed")).toHaveLength(5)
+        expect(yield* agent.send("Continue")).toBe("Recovered")
+      }))
+    })).pipe(Effect.provide(layer))
+  )
 })
 
 for (const compression of ["none", "zstd"] as const) {
