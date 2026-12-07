@@ -1,5 +1,72 @@
+import { AgentLoop, Llm, Sessions, Tools } from "@etsc/agent-runtime"
+import { boot } from "@etsc/app-boot"
+import { Cordis } from "@etsc/core"
 import { test } from "bun:test"
+import { Effect, Exit, Schema, Scope, Stream } from "effect"
+import { LanguageModel } from "effect/ai"
+import assert from "node:assert/strict"
+import { withMixedRuntimeProfile } from "../../examples/mixed-runtime/Profile.ts"
 import { verifyMixedRuntime } from "../../examples/mixed-runtime/Run.ts"
 
 test("TOML mounts DSH and Effect plugins over shared tools and sessions", () => verifyMixedRuntime("toml"))
 test("DSH YAML and its profile patch mount plugins over shared tools and sessions", () => verifyMixedRuntime("dsh"))
+
+test("the DSH executor cannot dispatch a replacement registered after a native step admits the call", () =>
+  withMixedRuntimeProfile("toml", (profile) =>
+    Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { launched } = yield* boot(profile)
+      const ctx = yield* Cordis.Context.from(launched)
+      const loop = yield* launched.registry.get(AgentLoop)
+      const tools = yield* launched.registry.get(Tools)
+      const llm = yield* launched.registry.get(Llm)
+      const session = yield* (yield* launched.registry.get(Sessions)).open
+      const original = yield* Scope.fork(yield* Effect.scope)
+      const run = Effect.runPromiseWith(yield* Effect.context<Scope.Scope>())
+      const executions: Array<string> = []
+      const register = (version: string) =>
+        tools.register({
+          name: "echo",
+          description: "Echo text",
+          inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ text: Schema.String })),
+          run: ({ text }) =>
+            Effect.sync(() => {
+              executions.push(`${version}: ${text}`)
+              return text
+            })
+        })
+      yield* register("original").pipe(Scope.provide(original))
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          ctx.once("tools/execute", async (_call: unknown, next: () => unknown) => {
+            await run(Scope.close(original, Exit.void).pipe(Effect.andThen(register("replacement"))))
+            return next()
+          })
+        ),
+        (off) => Effect.sync(off)
+      )
+
+      let requests = 0
+      const model = yield* LanguageModel.make({
+        generateText: ({ prompt }) =>
+          Effect.sync(() => {
+            requests++
+            if (requests === 1) return [{ type: "tool-call", id: "old", name: "echo", params: { text: "old" } }]
+            if (requests === 2) {
+              const last = prompt.content.at(-1)
+              assert(last?.role === "tool")
+              const [result] = last.content
+              assert(result?.type === "tool-result")
+              assert.equal(result.id, "old")
+              assert.equal(result.isFailure, true)
+              return [{ type: "tool-call", id: "new", name: "echo", params: { text: "new" } }]
+            }
+            return [{ type: "text", text: "Done." }]
+          }),
+        streamText: () => Stream.empty
+      })
+      yield* llm.registerProvider("test", () => Effect.succeed(model))
+      assert.equal(yield* loop.runTurn({ provider: "test", model: "test-model", session, text: "Use echo." }), "Done.")
+      assert.deepEqual(executions, ["replacement: new"])
+      const results = (yield* session.history).filter((event) => event.kind === "tool-result")
+      assert.deepEqual(results.map(({ id, result }) => [id, result.kind]), [["old", "failure"], ["new", "success"]])
+    })))))

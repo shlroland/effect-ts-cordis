@@ -39,6 +39,7 @@ interface Batch {
   >
   readonly signal: AbortSignal
   readonly agent?: object
+  readonly toolSet?: ToolSet
 }
 
 interface BatchResult {
@@ -118,14 +119,25 @@ export function cordisTools(options: DshToolsOptions) {
             execute: (input, { signal }) => Effect.runPromise(run(input), { signal })
           }
         }),
-        execute: (tool, input) => {
+        execute: (tool, input, currentStepTools) => {
           const { name, when } = tool
           if (when !== undefined) return Effect.fail(new ToolError({ message: `Unknown tool: ${name}` }))
+          const toolSet: ToolSet | undefined = currentStepTools === undefined ? undefined : {
+            view(scope) {
+              const visible = new Map<string, CordisToolDefinition>()
+              if (scope !== undefined) return visible
+              for (const [name, { definition, when }] of currentStepTools()) {
+                if (when === undefined) visible.set(name, definition)
+              }
+              return visible
+            }
+          }
           return Effect.tryPromise({
             try: async (signal) => {
               const { results } = await selectExecutor().execute({
                 signal,
-                calls: [{ type: "tool-call", id: randomUUID(), name, arguments: JSON.stringify(input) }]
+                calls: [{ type: "tool-call", id: randomUUID(), name, arguments: JSON.stringify(input) }],
+                ...(toolSet === undefined ? {} : { toolSet })
               })
               const first = results[0]?.result
               if (first === undefined || first.isError) {

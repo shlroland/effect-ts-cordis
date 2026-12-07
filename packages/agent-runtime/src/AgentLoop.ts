@@ -113,12 +113,12 @@ export const agentLoopPlugin = () =>
       for (let step = 1; step <= maxSteps; step++) {
         const instructions = yield* systemPrompt.assemble({ sessionId: session.id, provider, model })
         const prompt = toPrompt(yield* session.history)
-        const available = yield* tools.list
+        const stepTools = yield* tools.snapshot
         const request = {
           provider,
           model,
           prompt: instructions === "" ? prompt : Prompt.prependSystem(prompt, instructions),
-          tools: available
+          tools: stepTools.definitions
         }
 
         const blocks = new Map<string, { type: OutputDelta["type"]; text: string }>()
@@ -213,9 +213,6 @@ export const agentLoopPlugin = () =>
             : Effect.void
         ))
         if (outcome.kind === "tools") {
-          const advertised = new Set(available.map(({ name }) =>
-            name
-          ))
           yield* Effect.forEach(
             outcome.prepared,
             ({ id, name, input }) =>
@@ -224,10 +221,8 @@ export const agentLoopPlugin = () =>
                   let result: ToolResultEvent["result"]
                   if (Result.isFailure(input)) {
                     result = { kind: "failure", message: "Tool arguments must be JSON" }
-                  } else if (!advertised.has(name)) {
-                    result = { kind: "failure", message: `Tool was not offered to the model: ${name}` }
                   } else {
-                    const executed = yield* restore(Effect.result(tools.execute(name, input.success)))
+                    const executed = yield* restore(Effect.result(stepTools.execute(name, input.success)))
                     result = Result.isSuccess(executed)
                       ? { kind: "success", value: executed.success }
                       : { kind: "failure", message: executed.failure.message }
@@ -244,12 +239,15 @@ export const agentLoopPlugin = () =>
         const steering = takeSteering !== undefined && step < maxSteps
           ? yield* takeSteering(finishing).pipe(
             Effect.tap((messages) =>
-              Effect.forEach(messages, (text) => session.append({ kind: "user", text }), { discard: true })
+              Effect.forEach(messages, (text) =>
+                session.append({ kind: "user", text }), { discard: true })
             ),
             Effect.uninterruptible
           )
           : []
-        if (finishing && steering.length === 0) return outcome.text
+        if (finishing && steering.length === 0) {
+          return outcome.text
+        }
       }
       return yield* new AgentLoopError({ message: `Turn reached its ${maxSteps}-step limit` })
     })

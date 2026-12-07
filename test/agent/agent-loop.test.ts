@@ -1,7 +1,7 @@
 import { AgentLoop, Agents, Llm, type OutputDelta, Sessions, Tools, TurnId, withOutput } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
-import { Deferred, Effect, Exit, Fiber, Schema, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
@@ -99,6 +99,81 @@ test("AgentLoop returns tool results with their call IDs and replays them on the
       { kind: "assistant", text: "The result is HELLO." },
       { kind: "user", text: "What was the result?" },
       { kind: "assistant", text: "The result is HELLO." }
+    ])
+  })))
+})
+
+test("AgentLoop rejects a replaced tool for the current step and offers its replacement on the next step", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { launched } = yield* boot({ profileDir })
+    const loop = yield* launched.registry.get(AgentLoop)
+    const llm = yield* launched.registry.get(Llm)
+    const tools = yield* launched.registry.get(Tools)
+    const session = yield* (yield* launched.registry.get(Sessions)).open
+    const generating = yield* Deferred.make<void>()
+    const replaced = yield* Deferred.make<void>()
+    const owner = yield* Scope.fork(yield* Effect.scope)
+    const executed: Array<string> = []
+    const register = (version: string) =>
+      tools.register({
+        name: "echo",
+        description: `${version} echo`,
+        inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ text: Schema.String })),
+        run: ({ text }) =>
+          Effect.sync(() => {
+            const result = `${version}: ${text}`
+            executed.push(result)
+            return result
+          })
+      })
+    yield* register("Original").pipe(Scope.provide(owner))
+
+    let requests = 0
+    const model = yield* LanguageModel.make({
+      generateText: ({ prompt, tools }) =>
+        Effect.gen(function*() {
+          expect(tools.map(({ name }) => name)).toEqual(["uppercase", "echo"])
+          requests++
+          if (requests === 1) {
+            expect(tools[1]?.description).toBe("Original echo")
+            yield* Deferred.succeed(generating, undefined)
+            yield* Deferred.await(replaced)
+            return [
+              { type: "tool-call", id: "old", name: "echo", params: { text: "old input" } },
+              { type: "tool-call", id: "other", name: "uppercase", params: { text: "other" } }
+            ]
+          }
+          expect(tools[1]?.description).toBe("Replacement echo")
+          if (requests === 2) {
+            expect(prompt.content.at(-1)).toMatchObject({
+              role: "tool",
+              content: [
+                { id: "old", isFailure: true, result: expect.stringContaining("no longer available") },
+                { id: "other", isFailure: false, result: "OTHER" }
+              ]
+            })
+            return [{ type: "tool-call", id: "new", name: "echo", params: { text: "new input" } }]
+          }
+          expect(prompt.content.at(-1)).toMatchObject({
+            role: "tool",
+            content: [{ id: "new", isFailure: false, result: "Replacement: new input" }]
+          })
+          return [{ type: "text", text: "Done." }]
+        }),
+      streamText: () => Stream.empty
+    })
+    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    const turn = yield* loop.runTurn({ ...selection, session, text: "Use echo." }).pipe(Effect.forkChild)
+    yield* Deferred.await(generating)
+    yield* Scope.close(owner, Exit.void)
+    yield* register("Replacement")
+    yield* Deferred.succeed(replaced, undefined)
+    expect(yield* Fiber.join(turn)).toBe("Done.")
+    expect(executed).toEqual(["Replacement: new input"])
+    expect((yield* session.history).filter(({ kind }) => kind === "tool-result")).toMatchObject([
+      { id: "old", name: "echo", result: { kind: "failure" } },
+      { id: "other", name: "uppercase", result: { kind: "success", value: "OTHER" } },
+      { id: "new", name: "echo", result: { kind: "success", value: "Replacement: new input" } }
     ])
   })))
 })

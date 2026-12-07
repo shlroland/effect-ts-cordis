@@ -46,11 +46,33 @@ function prepareTool<A>(tool: Tool<A>) {
 
 type Registration = Effect.Effect<void, ToolError, Scope.Scope>
 
+interface ToolSnapshot {
+  readonly definitions: ReadonlyArray<ToolDefinition>
+  readonly execute: (name: string, input: Schema.Json) => Effect.Effect<Schema.Json, ToolError>
+}
+
 export const Tools = Plugin.service<{
   readonly register: <A>(tool: Tool<A>) => Registration
   readonly list: Effect.Effect<ReadonlyArray<ToolDefinition>>
   readonly execute: (name: string, input: Schema.Json) => Effect.Effect<Schema.Json, ToolError>
+  readonly snapshot: Effect.Effect<ToolSnapshot>
 }>("@etsc/agent-runtime/Tools")
+
+function describeTools(entries: Iterable<ToolDefinition>): ReadonlyArray<ToolDefinition> {
+  return Array.from(entries, ({ name, description, inputSchema }) => ({
+    name,
+    description,
+    inputSchema: structuredClone(inputSchema)
+  }))
+}
+
+function retainCurrentTools<Entry>(offered: ReadonlyMap<string, Entry>, current: ReadonlyMap<string, Entry>) {
+  const visible = new Map<string, Entry>()
+  for (const [name, entry] of offered) {
+    if (current.get(name) === entry) visible.set(name, entry)
+  }
+  return visible
+}
 
 function insertTool<Entry extends ToolDefinition>(entries: Map<string, Entry>, entry: Entry) {
   const { name } = entry
@@ -69,7 +91,11 @@ interface ToolRestriction {
 
 interface ToolRegistryOptions<Entry extends ToolDefinition> {
   readonly adapt: (tool: ReturnType<typeof prepareTool>) => Entry
-  readonly execute: (entry: Entry, input: Schema.Json) => Effect.Effect<Schema.Json, ToolError>
+  readonly execute: (
+    entry: Entry,
+    input: Schema.Json,
+    currentStepTools?: () => ReadonlyMap<string, Entry>
+  ) => Effect.Effect<Schema.Json, ToolError>
   readonly onChange?: () => void
   readonly scopeChainOf?: (scope: object | undefined) => ReadonlyArray<object>
 }
@@ -156,13 +182,8 @@ export function makeTools<Entry extends ToolDefinition>({
     return {
       dispose: () => admitted.clear(),
       view(requestedScope: object | undefined) {
-        const visible = new Map<string, Entry>()
-        if (requestedScope !== scope || admitted.size === 0) return visible
-        const current = view(scope).visible
-        for (const [name, entry] of admitted) {
-          if (current.get(name) === entry) visible.set(name, entry)
-        }
-        return visible
+        if (requestedScope !== scope || admitted.size === 0) return new Map<string, Entry>()
+        return retainCurrentTools(admitted, view(scope).visible)
       }
     }
   }
@@ -192,17 +213,26 @@ export function makeTools<Entry extends ToolDefinition>({
             onChange?.()
           })
       ).pipe(Effect.asVoid),
-    list: Effect.sync(() =>
-      Array.from(global.values(), ({ name, description, inputSchema }) => ({
-        name,
-        description,
-        inputSchema: structuredClone(inputSchema)
-      }))
-    ),
+    list: Effect.sync(() => describeTools(global.values())),
     execute: Effect.fnUntraced(function*(name, input) {
       const tool = global.get(name)
       if (tool === undefined) return yield* new ToolError({ message: `Unknown tool: ${name}` })
       return yield* execute(tool, input)
+    }),
+    snapshot: Effect.sync(() => {
+      const offered = new Map(global)
+      const currentStepTools = () => retainCurrentTools(offered, global)
+      return {
+        definitions: describeTools(offered.values()),
+        execute: Effect.fnUntraced(function*(name, input) {
+          const tool = offered.get(name)
+          if (tool === undefined) return yield* new ToolError({ message: `Tool was not offered to the model: ${name}` })
+          if (global.get(name) !== tool) {
+            return yield* new ToolError({ message: `Tool is no longer available for this step: ${name}` })
+          }
+          return yield* execute(tool, input, currentStepTools)
+        })
+      }
     })
   }
   return { service, insert, restrict, view, resolve }
