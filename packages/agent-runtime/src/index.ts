@@ -28,12 +28,15 @@ export { Llm, LlmError, llmPlugin, type LlmProvider, type LlmRequest, type LlmRe
 export {
   type DshSession,
   type DshSessionsOptions,
+  type HistorySegment,
+  HistorySegmentId,
   type Session,
   SessionError,
   type SessionEvent,
   type SessionRecord,
   Sessions,
   sessionsPlugin,
+  type SessionState,
   type ToolResult,
   TurnId
 } from "./Session.ts"

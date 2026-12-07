@@ -1,7 +1,8 @@
-import { type SessionEvent, Sessions } from "@etsc/agent-runtime"
+import { type SessionEvent, Sessions, TurnId } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
+import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 
 test("TOML-mounted sessions keep independent, ordered snapshots", async () => {
@@ -25,5 +26,78 @@ test("TOML-mounted sessions keep independent, ordered snapshots", async () => {
     if (call?.kind === "tool-call") Object.assign(call, { name: "changed by reader" })
     expect(yield* first.history).toEqual(expected)
     expect(yield* second.history).toEqual([])
+  })))
+})
+
+test("reverting creates a new history segment and preserves every original record", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { launched } = yield* boot({ profileDir: join(import.meta.dir, "profile") })
+    const sessions = yield* launched.registry.get(Sessions)
+    const session = yield* sessions.open
+    const addTurn = Effect.fnUntraced(function*(text: string) {
+      const turnId = TurnId.make(randomUUID())
+      yield* session.append({ kind: "turn-started", turnId })
+      yield* session.append({ kind: "user", text })
+      yield* session.append({ kind: "assistant", text: `Reply ${text}` })
+      yield* session.append({ kind: "turn-ended", turnId, status: "completed" })
+      return turnId
+    })
+    const a = yield* addTurn("A")
+    const b = yield* addTurn("B")
+    const before = yield* session.historyState
+    const original = yield* session.records
+    expect(yield* session.revertBefore(a).pipe(Effect.flip)).toMatchObject({ _tag: "SessionError" })
+    expect(yield* session.turns.withPermit(session.revertBefore(b)).pipe(Effect.flip)).toMatchObject({
+      _tag: "SessionError"
+    })
+    expect(yield* session.historyState).toEqual(before)
+
+    yield* session.revertBefore(b)
+    const after = yield* session.historyState
+    expect(after.currentSegmentId).not.toBe(before.currentSegmentId)
+    expect(after.segments.get(after.currentSegmentId)).toMatchObject({
+      base: { segmentId: before.currentSegmentId, beforeSeq: 4 },
+      records: []
+    })
+    expect(yield* session.currentRecords).toEqual(original.slice(0, 4))
+    expect(yield* session.records).toEqual(original)
+    expect(yield* session.revertBefore(b).pipe(Effect.flip)).toMatchObject({ _tag: "SessionError" })
+
+    const c = yield* addTurn("C")
+    expect(yield* session.history).toEqual([
+      { kind: "user", text: "A" },
+      { kind: "assistant", text: "Reply A" },
+      { kind: "user", text: "C" },
+      { kind: "assistant", text: "Reply C" }
+    ])
+    yield* session.revertBefore(c)
+    yield* session.revertBefore(a)
+    expect(yield* session.currentRecords).toEqual([])
+    yield* addTurn("D")
+    expect(yield* session.history).toEqual([{ kind: "user", text: "D" }, { kind: "assistant", text: "Reply D" }])
+    const all = yield* session.records
+    expect(all.slice(0, original.length)).toEqual([...original])
+    expect(all.map(({ seq }) => seq)).toEqual(Array.from({ length: 16 }, (_, index) => index))
+    expect((yield* session.currentRecords).map(({ seq }) => seq)).toEqual([12, 13, 14, 15])
+    const snapshot = yield* session.historyState
+    expect(snapshot.segments.size).toBe(4)
+    const record = snapshot.segments.get(before.currentSegmentId)?.records[1]
+    if (record !== undefined) Object.assign(record, { data: { kind: "user", text: "changed" } })
+    expect(yield* session.records).toEqual(all)
+  })))
+})
+
+test("reverting malformed turn records fails without switching history segments", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { launched } = yield* boot({ profileDir: join(import.meta.dir, "profile") })
+    const sessions = yield* launched.registry.get(Sessions)
+    const session = yield* sessions.open
+    const turnId = TurnId.make(randomUUID())
+    yield* session.append({ kind: "turn-started", turnId })
+    yield* session.appendEvent("plugin:etsc/session-event", { kind: "turn-ended", turnId })
+    const before = yield* session.historyState
+
+    expect(yield* session.revertBefore(turnId).pipe(Effect.flip)).toMatchObject({ _tag: "SessionError" })
+    expect(yield* session.historyState).toEqual(before)
   })))
 })

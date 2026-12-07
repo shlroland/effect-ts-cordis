@@ -115,6 +115,9 @@ The removal of a pending input from the Inbox before the AgentLoop claims it.
 A conversation with its own identity, lifecycle, and ordered, append-only event log. Conversation history and projections are derived from that log.
 
 **Revert**:
-A Session event that references earlier records and changes their effect on subsequent projections. The earlier records remain in the event log.
+A change to the current Session history that returns to the boundary before a Turn. Earlier history remains available.
+
+**History segment**:
+A sequence of Session records with an optional reference to a retained prefix of an earlier segment. The current segment and its inherited prefixes determine the current conversation history.
 
 See the DSH compatibility boundaries and native behavior targets for [Tools and AgentLoop](docs/MIXED-PLUGIN-PLAN.md#原生-tools-和-agentloop) and [Session](docs/MIXED-PLUGIN-PLAN.md#原生-session-对标目标).

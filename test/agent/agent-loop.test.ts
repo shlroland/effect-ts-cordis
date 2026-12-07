@@ -3,10 +3,50 @@ import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Schema, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
+import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 
 const profileDir = join(import.meta.dir, "profile")
 const selection = { provider: "test", model: "test-model" }
+
+test("AgentLoop builds its next prompt from the retained history after a revert", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { launched } = yield* boot({ profileDir })
+    const loop = yield* launched.registry.get(AgentLoop)
+    const session = yield* (yield* launched.registry.get(Sessions)).open
+    const llm = yield* launched.registry.get(Llm)
+    let requests = 0
+    const model = yield* LanguageModel.make({
+      generateText: ({ prompt }) =>
+        Effect.sync(() => {
+          requests++
+          if (requests === 2) return [{ type: "tool-call", id: "old", name: "uppercase", params: { text: "old" } }]
+          if (requests === 3) {
+            expect(prompt.content.at(-1)).toMatchObject({ role: "tool", content: [{ id: "old", result: "OLD" }] })
+          }
+          if (requests === 4) {
+            expect(prompt.content.slice(1)).toMatchObject([
+              { role: "user", content: [{ text: "Keep this." }] },
+              { role: "assistant", content: [{ text: "Reply 1" }] },
+              { role: "user", content: [{ text: "Replace it." }] }
+            ])
+            expect(prompt.content).toHaveLength(4)
+          }
+          return [{ type: "text", text: `Reply ${requests}` }]
+        }),
+      streamText: () => Stream.empty
+    })
+    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* loop.runTurn({ ...selection, session, text: "Keep this." })
+    const turnId = TurnId.make(randomUUID())
+    yield* loop.runTurn({ ...selection, session, turnId, text: "Old turn." })
+    const before = yield* session.records
+    yield* session.revertBefore(turnId)
+    expect(yield* loop.runTurn({ ...selection, session, text: "Replace it." })).toBe("Reply 4")
+    expect(requests).toBe(4)
+    expect((yield* session.records).slice(0, before.length)).toEqual([...before])
+  })))
+})
 
 test("AgentLoop returns tool results with their call IDs and replays them on the next turn", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
