@@ -1,10 +1,10 @@
 import type { Events } from "@etsc/core"
 import type { Effect } from "effect"
 import type { AgentLoopError } from "./AgentLoop.ts"
-import type { Llm, LlmRequest } from "./Llm.ts"
+import type { Llm, LlmError, LlmRequest } from "./Llm.ts"
 import type { Session, SessionError } from "./Session.ts"
 
-export type ModelRequestError = AgentLoopError | Effect.Error<ReturnType<typeof Llm.Service.generate>>
+export type ModelRequestError = LlmError
 
 export interface ModelStep {
   readonly session: Session

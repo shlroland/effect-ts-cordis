@@ -1,14 +1,13 @@
 import { Events, Plugin } from "@etsc/core"
 import * as Uuid from "@etsc/shared/Uuid"
 import { Cause, Context, Effect, Exit, Option, Result, Schema, Stream } from "effect"
-import { AiError, Prompt } from "effect/ai"
+import { Prompt } from "effect/ai"
 import type { AgentLoopEvents, ModelRequestError, ModelStep } from "./AgentLoopEvents.ts"
 import { toPrompt } from "./AgentPrompt.ts"
-import { Llm, type LlmError, type LlmRequest } from "./Llm.ts"
+import { Llm, LlmError, type LlmRequest, ModelLimitReason } from "./Llm.ts"
 import {
-  ModelLimitReason,
   type Session,
-  SessionError,
+  type SessionError,
   type SessionEvent,
   toolNotStarted,
   toolOutcomeUnknown,
@@ -34,20 +33,6 @@ export interface RunTurnOptions extends Pick<LlmRequest, "provider" | "model"> {
 type AssistantEvent = Extract<SessionEvent, { kind: "assistant" }>
 type ToolResultEvent = Extract<SessionEvent, { kind: "tool-result" }>
 export type OutputDelta = NonNullable<AssistantEvent["content"]>[number]
-const ContextOverflowCode = Schema.Literal("context_length_exceeded")
-const hasContextOverflowCode = Schema.is(Schema.Struct({ code: ContextOverflowCode }))
-const hasContextOverflowMetadata = Schema.is(Schema.Struct({ errorCode: ContextOverflowCode }))
-
-function isContextOverflow(error: unknown): boolean {
-  return hasContextOverflowCode(error) || (
-    AiError.isAiError(error) && error.reason._tag === "InvalidRequestError" &&
-    Object.values(error.reason.metadata).some(hasContextOverflowMetadata)
-  )
-}
-
-function normalizeModelError(error: AgentLoopError | LlmError | AiError.AiError) {
-  return isContextOverflow(error) ? new AgentLoopError({ message: error.message, reason: "context-overflow" }) : error
-}
 
 function outputText(content: ReadonlyArray<OutputDelta>): string {
   return content.filter((part) => part.type === "text").map((part) => part.text).join("")
@@ -62,6 +47,7 @@ export const withOutput = (onOutput: (delta: OutputDelta) => void) => Effect.pro
 
 type RunTurnError =
   | ModelRequestError
+  | AgentLoopError
   | Effect.Error<ReturnType<typeof SystemPrompt.Service.assemble>>
   | Effect.Error<ReturnType<Session["append"]>>
 
@@ -169,7 +155,6 @@ export const agentLoopPlugin = () =>
 
       const consume = Effect.suspend(() =>
         llm.stream(request).pipe(
-          Stream.mapError(normalizeModelError),
           Stream.runForEach(Effect.fnUntraced(function*(part) {
             switch (part.type) {
               case "text-delta":
@@ -192,33 +177,22 @@ export const agentLoopPlugin = () =>
                 break
               case "finish":
                 finished = true
-                if (
-                  part.reason === "length" || part.reason === "error" ||
-                  part.reason === "content-filter" || part.reason === "pause"
-                ) {
-                  return yield* new AgentLoopError({
-                    message: `Model stopped with finish reason: ${part.reason}`,
-                    ...(part.reason === "length" ? { reason: "output-limit" } : {})
-                  })
-                }
                 break
-              case "error":
-                return yield* new AgentLoopError({
-                  message: part.error instanceof Error ? part.error.message : "Model stream reported an error",
-                  ...(isContextOverflow(part.error) ? { reason: "context-overflow" } : {})
-                })
             }
           }))
         )
       )
-      const recoverableConsume = consume.pipe(Effect.catch(Effect.fnUntraced(function*(error) {
-        if (blocks.size > 0 || calls.size > 0 || error instanceof SessionError) return yield* error
-        const action = yield* events.bail("etsc/agent/request-error", { step: modelStep, error })
-        if (Option.isNone(action) || action.value !== "retry") return yield* error
-        pendingParams.clear()
-        finished = false
-        return yield* consume
-      })))
+      const recoverableConsume = consume.pipe(Effect.catchTag(
+        "LlmError",
+        Effect.fnUntraced(function*(error) {
+          if (blocks.size > 0 || calls.size > 0) return yield* error
+          const action = yield* events.bail("etsc/agent/request-error", { step: modelStep, error })
+          if (Option.isNone(action) || action.value !== "retry") return yield* error
+          pendingParams.clear()
+          finished = false
+          return yield* consume
+        })
+      ))
 
       const finish = Effect.gen(function*() {
         if (pendingParams.size > 0 || (!finished && calls.size > 0)) {
@@ -269,7 +243,7 @@ export const agentLoopPlugin = () =>
           yield* session.append({ kind: "assistant", text, content, interrupted: true })
         } else {
           const failure = Cause.findError(exit.cause)
-          const reason = Result.isSuccess(failure) && failure.success instanceof AgentLoopError
+          const reason = Result.isSuccess(failure) && failure.success instanceof LlmError
             ? failure.success.reason ?? "failed"
             : "failed"
           yield* session.append({ kind: "assistant-incomplete", reason, text, content })

@@ -2,7 +2,7 @@ import { Llm, SystemPrompt, Tools } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
 import { Effect, Stream } from "effect"
-import { LanguageModel, Prompt } from "effect/ai"
+import { AiError, LanguageModel, Prompt } from "effect/ai"
 import { join } from "node:path"
 
 test("the native profile assembles a prompt and returns model tool calls to its caller", async () => {
@@ -47,5 +47,42 @@ test("the native profile assembles a prompt and returns model tool calls to its 
     expect(yield* systemPrompt.assemble()).toBe(base)
     const error = yield* llm.generate({ provider: "test", model: "test-model", prompt: "hello" }).pipe(Effect.flip)
     expect(error).toMatchObject({ _tag: "LlmError", message: "Unknown provider: test" })
+  })))
+})
+
+test("Llm normalizes provider failures and streamed error parts with the original cause", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { launched } = yield* boot({ profileDir: join(import.meta.dir, "profile") })
+    const llm = yield* launched.registry.get(Llm)
+    const overflow = new AiError.AiError({
+      module: "test",
+      method: "generateText",
+      reason: new AiError.InvalidRequestError({ metadata: { test: { errorCode: "context_length_exceeded" } } })
+    })
+    const invalid = new AiError.AiError({
+      module: "test",
+      method: "resolveModel",
+      reason: new AiError.InvalidRequestError({ metadata: { test: { errorCode: "invalid_model" } } })
+    })
+    const streamError = { code: "context_length_exceeded", message: "The model context is full" }
+    const model = yield* LanguageModel.make({
+      generateText: () => Effect.fail(overflow),
+      streamText: () => Stream.make({ type: "error", error: streamError })
+    })
+    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider("invalid", () => Effect.fail(invalid))
+    const request = { provider: "test", model: "test-model", prompt: "Continue." }
+
+    const generated = yield* Effect.flip(llm.generate(request))
+    expect(generated).toMatchObject({ _tag: "LlmError", reason: "context-overflow", message: overflow.message })
+    expect(generated.cause).toBe(overflow)
+
+    const streamed = yield* llm.stream(request).pipe(Stream.runDrain, Effect.flip)
+    expect(streamed).toMatchObject({ _tag: "LlmError", reason: "context-overflow", message: streamError.message })
+    expect(streamed.cause).toBe(streamError)
+
+    const resolution = yield* llm.stream({ ...request, provider: "invalid" }).pipe(Stream.runDrain, Effect.flip)
+    expect(resolution.reason).toBeUndefined()
+    expect(resolution.cause).toBe(invalid)
   })))
 })

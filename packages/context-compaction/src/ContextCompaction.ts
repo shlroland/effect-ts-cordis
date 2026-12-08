@@ -296,10 +296,7 @@ const makePlugin = (loadOptions: Effect.Effect<CompactionOptions, Schema.SchemaE
       yield* events.on(
         "etsc/agent/request-error",
         Effect.fnUntraced(function*({ step, error }) {
-          if (
-            !applies(step) || attempted.has(step) ||
-            !(error instanceof AgentLoopError) || error.reason !== "context-overflow"
-          ) return
+          if (!applies(step) || attempted.has(step) || error.reason !== "context-overflow") return
           attempted.add(step)
           const result = yield* execute(step.session, step.request, automatic).pipe(
             Effect.mapError((failure) =>

@@ -329,14 +329,19 @@ for (const scenario of ["overflow-again", "output-limit", "streamed-overflow"] a
           }),
         streamText: scenario !== "streamed-overflow" ?
           undefined :
-          () =>
-            Stream.make({ type: "text-delta", id: "x", delta: "Visible" }).pipe(Stream.concat(Stream.fail(overflow)))
+          () => Stream.make({ type: "text-delta", id: "x", delta: "Visible" }, { type: "error", error: overflow })
       })
       yield* llm.registerProvider("main", () => Effect.succeed(main))
       const run = loop.runTurn({ ...selection, session, text: "Continue" })
       const output: Array<string> = []
-      yield* (scenario === "streamed-overflow" ? run.pipe(withOutput((delta) => output.push(delta.text))) : run)
+      const failure = yield* (scenario === "streamed-overflow"
+        ? run.pipe(withOutput((delta) => output.push(delta.text)))
+        : run)
         .pipe(Effect.flip)
+      expect(failure).toMatchObject({
+        _tag: "LlmError",
+        reason: scenario === "output-limit" ? "output-limit" : "context-overflow"
+      })
       expect(summaries).toBe(scenario === "overflow-again" ? 1 : 0)
       expect(requests).toBe(scenario === "overflow-again" ? 2 : scenario === "output-limit" ? 1 : 0)
       if (scenario === "streamed-overflow") expect(output).toEqual(["Visible"])

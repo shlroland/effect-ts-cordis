@@ -10,6 +10,7 @@ import {
 import * as Uuid from "@etsc/shared/Uuid"
 import { Clock, Effect, Exit, Result, Schema, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
 import { CompactionCommit, compactionRecord, type CompactionSnapshot } from "./ContextCompaction.ts"
+import { ModelLimitReason } from "./Llm.ts"
 import { readMessageRecord } from "./SessionHistory.ts"
 
 export { HistorySegmentId } from "@etsc/session-persistence"
@@ -26,8 +27,6 @@ const AssistantContent = Schema.Array(Schema.Struct({
   type: Schema.Literals(["text", "reasoning"]),
   text: Schema.String
 }))
-
-export const ModelLimitReason = Schema.Literals(["output-limit", "context-overflow"])
 
 export const TurnId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("TurnId"))
 export type TurnId = typeof TurnId.Type

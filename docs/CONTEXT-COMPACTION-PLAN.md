@@ -25,7 +25,7 @@
 | 尝试与失败是否持久化  | 第一版不增加尝试日志；通过结果和运行时观测报告                                              |
 | 摘要是否作为系统指令  | 否；作为明确标识的历史摘要输入，正常系统提示独立组装                                        |
 
-Session 所在的 agent-runtime 包定义可重放的摘要记录和模型步骤事件。应用通过 profile 设置 `automatic` 预算，插件在作用域内注册 `etsc/agent/pre-step` 和 `etsc/agent/request-error`。AgentLoop 依次等待步骤前的监听器，在模型尝试尚未输出内容或接纳本地工具调用时，允许错误监听器请求一次重试。压缩插件提交摘要后通过 `refreshRequest` 重读上下文，继续使用该步的系统提示和工具快照。
+Session 所在的 agent-runtime 包定义可重放的摘要记录和模型步骤事件。应用通过 profile 设置 `automatic` 预算，插件在作用域内注册 `etsc/agent/pre-step` 和 `etsc/agent/request-error`。`Llm` 将 provider 和流式响应的错误归一为 `LlmError`。模型尝试产生输出或接纳本地工具调用之前，AgentLoop 收到 `LlmError` 时等待错误监听器决定是否重试一次。压缩插件根据 `LlmError.reason` 识别 `context-overflow`，提交摘要后通过 `refreshRequest` 重读上下文，继续使用该步的系统提示和工具快照。
 
 插件卸载会注销钩子并中断其 Scope 内的摘要请求。后续轮次仍通过 Session 投影读取已经提交的摘要。
 
