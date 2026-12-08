@@ -76,6 +76,8 @@ export const injectNames = (inject: CordisInject | undefined): ReadonlyArray<str
  */
 export interface PluginOptions {
   readonly inject?: CordisInject
+  /** Resolve loader-owned configuration with the component context before applying its schema. */
+  readonly transformConfig?: (ctx: Context, value: unknown) => unknown
 }
 
 export const componentInject = (component: CordisComponent): ReadonlyArray<string> =>

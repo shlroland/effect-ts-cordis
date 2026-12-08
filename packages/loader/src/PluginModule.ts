@@ -1,5 +1,7 @@
 import type { Cordis } from "@etsc/core"
 import { Effect, FileSystem, Path, Predicate, Schema } from "effect"
+import { createRequire } from "node:module"
+import { join } from "node:path"
 import { messageOf } from "./internal/error.ts"
 import { layer } from "./Live.ts"
 import type { PluginFactory } from "./Load.ts"
@@ -30,6 +32,15 @@ const moduleFile = Effect.fnUntraced(function*(dir: string) {
   const main = Predicate.isObject(parsed) && Predicate.isString(parsed.main) ? parsed.main : "./index.ts"
   return path.isAbsolute(main) ? main : path.join(dir, main)
 })
+
+const subpathFile = (dir: string, specifier: string) =>
+  Effect.try({
+    try: () =>
+      typeof Bun === "undefined"
+        ? createRequire(join(dir, "package.json")).resolve(specifier)
+        : Bun.resolveSync(specifier, dir),
+    catch: (cause) => new PluginModuleError({ path: join(dir, "package.json"), message: messageOf(cause) })
+  })
 
 /**
  * What a package exports. `plugin` is an Effect factory. `apply` is a DSH component, `apply(ctx, config)`, which the
@@ -69,8 +80,8 @@ const unwrapExports = (exports: object): unknown => {
  * An Effect package exports `plugin`. A DSH package exports `apply`, or a default that is a class, a function, or an
  * `{ apply }` object. A named class with no default is not a plugin, as in DSH.
  */
-const readPlugin = Effect.fnUntraced(function*(dir: string) {
-  const file = yield* moduleFile(dir)
+const readPlugin = Effect.fnUntraced(function*(dir: string, specifier?: string) {
+  const file = yield* specifier === undefined ? moduleFile(dir) : subpathFile(dir, specifier)
   const cache = yield* ModuleCache
   const mod = yield* cache.load(file).pipe(
     Effect.mapError((cause) => new PluginModuleError({ path: file, message: cause.message }))
@@ -84,4 +95,4 @@ const readPlugin = Effect.fnUntraced(function*(dir: string) {
   return component === undefined ? undefined : { _tag: "Component", component } as const
 })
 
-export const loadPlugin = (dir: string) => readPlugin(dir).pipe(Effect.provide(layer))
+export const loadPlugin = (dir: string, specifier?: string) => readPlugin(dir, specifier).pipe(Effect.provide(layer))

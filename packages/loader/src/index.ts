@@ -1,4 +1,4 @@
-export { ExpressionError, isJsExpr, type JsExpr, type ProfileContext } from "./Expression.ts"
+export { ExpressionError, isJsExpr, type JsExpr, type ProfileContext, resolveDshHome } from "./Expression.ts"
 export { layer } from "./Live.ts"
 export {
   type ActivationFailure,

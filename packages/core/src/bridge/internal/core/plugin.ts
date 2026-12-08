@@ -128,7 +128,11 @@ export const createComponentRegistry = (
       }, (instance) =>
         Effect.gen(function*() {
           setFiberInject(instance, resolveInject(options?.inject, resolveInject(target.inject)), fiber)
-          const handle = asCordisFiber(instance, registry, { config, context: parent })
+          const handle = asCordisFiber(instance, registry, {
+            config,
+            context: parent,
+            transformConfig: options?.transformConfig
+          })
           Reflect.set(instance, "ctx", parent.extend({ fiber: instance }))
           bindCordisStatus(instance, events)
           let runtime = runtimes.get(callback)

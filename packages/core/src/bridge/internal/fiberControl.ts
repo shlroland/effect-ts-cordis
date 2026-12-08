@@ -16,6 +16,7 @@ import { isThenable } from "./utils.ts"
 interface Mount {
   readonly config: { value: unknown; effective?: unknown }
   readonly context: Context
+  readonly transformConfig?: ((ctx: Context, value: unknown) => unknown) | undefined
 }
 
 interface ConfigIssue {
@@ -141,7 +142,12 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
       _checkImpl: { value: () => Effect.runSync(registry.notify()) },
       resolveConfig: {
         value: (value: unknown) => {
-          const config: unknown = instance.ctx.waterfall("internal/config", instance, () => value)
+          const transform = mount?.transformConfig
+          const config: unknown = instance.ctx.waterfall(
+            "internal/config",
+            instance,
+            () => transform === undefined ? value : transform(instance.ctx, value)
+          )
           if (isThenable(config)) throw new TypeError("expected synchronous config resolution")
           return config
         }

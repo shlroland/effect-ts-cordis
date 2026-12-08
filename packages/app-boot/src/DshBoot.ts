@@ -1,5 +1,12 @@
 import { Cordis } from "@etsc/core"
-import { layer, type LoadedProfile, loadProfile, readProfileLayers, resolvePackageDirs } from "@etsc/loader"
+import {
+  layer,
+  type LoadedProfile,
+  loadProfile,
+  readProfileLayers,
+  resolveDshHome,
+  resolvePackageDirs
+} from "@etsc/loader"
 import { Deferred, Effect, Option, Schema } from "effect"
 import { basename, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -45,12 +52,22 @@ const activeEntries = Effect.fnUntraced(function*(loaded: LoadedProfile | undefi
 export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
   const dir = resolve(options.profileDir)
   const installAnchor = resolve(options.installAnchor ?? join(dir, "package.json"))
-  const profileContext = { name: options.name ?? basename(dir), dir }
   const profile = yield* readProfileLayers({ dir, installAnchor })
   if (profile.skipped.length > 0) {
     return yield* new DshStartupError({
       message: profile.skipped.map(({ packageName, reason }) => `${packageName}: ${reason}`).join("\n")
     })
+  }
+  const profileContext = {
+    name: options.name ?? basename(dir),
+    dir,
+    installAnchor,
+    patchPath: join(dir, "cordis.patch.yml"),
+    cwd: process.cwd(),
+    home: resolveDshHome(),
+    startedBundles: profile.bundles,
+    overlayPaths: [],
+    telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED
   }
   const packageDirs = yield* resolvePackageDirs({ profileDir: dir, installAnchor })
   const args = Object.freeze([...(options.args ?? [])])
@@ -64,7 +81,6 @@ export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
   let loaded: LoadedProfile | undefined
 
   const hostServices = {
-    profileContext,
     cmdlineArgs: { get: () => args },
     appExit(code: number) {
       Deferred.doneUnsafe(exit, Effect.succeed(code))
@@ -96,6 +112,8 @@ export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
       ...profile,
       packageDirs,
       profileContext,
+      baseUrl: pathToFileURL(installAnchor).href,
+      dshHome: profileContext.home,
       name: profileContext.name,
       hostServices
     })

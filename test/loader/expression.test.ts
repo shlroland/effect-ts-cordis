@@ -8,6 +8,7 @@ import {
   PatchFileError,
   type PluginFactory,
   readPatchFile,
+  reloadProfile,
   type ResolvedEntry
 } from "@etsc/loader"
 import { afterAll, describe, expect, test } from "bun:test"
@@ -163,6 +164,67 @@ describe("!!js in loadProfile", () => {
 
     expect(seen.size).toBe(0)
     expect(unknown).toEqual([{ _tag: "UnknownPlugin", id: "stranger", name: "not-in-catalog" }])
+  })
+
+  test("resolves Cordis config after injection, before schema validation, and rolls back a failed reload", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "etsc-runtime-expression-"))
+    try {
+      const name = "@fixture/dynamic-config"
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name,
+          main: "./reader.ts",
+          exports: { "./startup": { types: "./startup.d.ts", import: "./startup.ts", default: "./missing.js" } }
+        })
+      )
+      writeFileSync(
+        join(dir, "startup.ts"),
+        `
+export function apply(ctx) {
+  ctx.provide("startup", { count: 3 })
+}
+`
+      )
+      writeFileSync(
+        join(dir, "reader.ts"),
+        `
+export function Config(value) {
+  if (typeof value.count !== "number") throw new Error("expected a number")
+  return { count: value.count + 1 }
+}
+export function apply(ctx, config) {
+  ctx.provide("resolvedConfig", config)
+}
+`
+      )
+
+      const packageDirs = new Map([[name, dir]])
+      const options = (expression: string) => ({
+        packageDirs,
+        layers: [insert(
+          { id: "reader", name, inject: ["startup"], config: { count: js(expression) } },
+          { id: "startup", name: `${name}/startup` }
+        )]
+      })
+      await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+        const loaded = yield* loadProfile(options("ctx.startup.count"))
+        expect(loaded.launched.cordis.get("resolvedConfig")).toEqual({ count: 4 })
+        expect(loaded.failed).toEqual([])
+
+        const edited = yield* reloadProfile(loaded, options("ctx.startup.count * 2"))
+        expect(edited.launched.cordis.get("resolvedConfig")).toEqual({ count: 7 })
+
+        const invalid = yield* reloadProfile(edited, options("ctx.startup.missing.count"))
+        expect(invalid.rolledBack).toMatchObject([{ id: "reader", restored: true }])
+        expect(invalid.launched.cordis.get("resolvedConfig")).toEqual({ count: 7 })
+      })))
+      const invalid = await Effect.runPromise(Effect.scoped(loadProfile(options("ctx.startup.missing.count"))))
+      expect(invalid.failed).toMatchObject([{ id: "reader", field: "config" }])
+      expect([...invalid.mounts.keys()]).toEqual(["startup"])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

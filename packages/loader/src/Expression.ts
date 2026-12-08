@@ -14,6 +14,9 @@ export type JsExpr = typeof JsExprSchema.Type
 export const isJsExpr = (value: unknown): value is JsExpr =>
   Predicate.isObject(value) && Object.hasOwn(value, "__jsExpr") && Predicate.isString(value.__jsExpr)
 
+export const hasJsExpr = (value: unknown): boolean =>
+  isJsExpr(value) || (Predicate.isObject(value) && Object.values(value).some(hasJsExpr))
+
 /** What a profile reports about itself. Expressions read it as `ctx.get("profileContext")`. */
 export interface ProfileContext {
   readonly name: string
@@ -26,7 +29,7 @@ export interface ScopeOptions {
   readonly dshHome?: string | undefined
 }
 
-const resolveDshHome = (configured: string | undefined) => {
+export const resolveDshHome = (configured?: string) => {
   const fromEnv = process.env.DSH_HOME
   const selected = configured ??
     (Predicate.isNotUndefined(fromEnv) && fromEnv.trim().length > 0 ? fromEnv : join(homedir(), ".dsh"))

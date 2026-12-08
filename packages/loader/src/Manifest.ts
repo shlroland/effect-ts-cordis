@@ -124,7 +124,11 @@ export const readProfileLayers = Effect.fnUntraced(function*(options: {
    * package that is not installed under `node_modules`.
    */
   readonly resolveBundle?: (packageName: string) => string | undefined
-}): Effect.fn.Return<ProfileLayers, ManifestError | PatchFileError, FileSystem.FileSystem | Path.Path> {
+}): Effect.fn.Return<
+  ProfileLayers & { readonly bundles: ReadonlyArray<string> },
+  ManifestError | PatchFileError,
+  FileSystem.FileSystem | Path.Path
+> {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const manifest = yield* readManifest(path.join(options.dir, "package.json"))
@@ -196,5 +200,5 @@ export const readProfileLayers = Effect.fnUntraced(function*(options: {
     }
     layers.push(yield* readPatchFile(userPatch))
   }
-  return { base, layers, skipped, watched }
+  return { base, bundles, layers, skipped, watched }
 })

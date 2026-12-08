@@ -19,6 +19,7 @@ import {
   evaluate,
   ExpressionError,
   type ExpressionScope,
+  hasJsExpr,
   interpolate,
   isJsExpr,
   makeScope,
@@ -180,7 +181,11 @@ const gateInject = (
 }
 
 /** An instance that did not become active: the status it settled in, and the reason as a message. */
-type Inactive = { readonly status: Instance.InstanceStatus; readonly reason: string }
+type Inactive = {
+  readonly status: Instance.InstanceStatus
+  readonly reason: string
+  readonly expression?: ExpressionError
+}
 
 /**
  * How long a waiting plugin gets to start before it counts as held. The plugin a waiting one needs may be mounted in
@@ -224,19 +229,14 @@ const activationReason = (instance: Instance.Instance) =>
     const status = settled._tag === "Some" ? settled.value.status : "Pending"
     if (settled._tag === "Some" && Option.isSome(settled.value.failure)) {
       const cause = settled.value.failure.value
+      const failure = Cause.squash(cause)
+      if (Predicate.isObject(failure) && failure.cause instanceof ExpressionError) {
+        return Option.some<Inactive>({ status, reason: failure.cause.message, expression: failure.cause })
+      }
       yield* Effect.logWarning(cause)
-      return Option.some({ status, reason: messageOf(Cause.squash(cause)) })
+      return Option.some<Inactive>({ status, reason: messageOf(failure) })
     }
-    return Option.some({ status, reason: `${instance.name} ended ${status}` })
-  })
-
-/** Fail with `ChildFailed` unless `instance` becomes active. Used where a failure should end the whole load. */
-const awaitActive = (instance: Instance.Instance) =>
-  Effect.gen(function*() {
-    const failed = yield* activationReason(instance)
-    if (Option.isSome(failed)) {
-      return yield* new App.ChildFailed({ name: instance.name, status: failed.value.status })
-    }
+    return Option.some<Inactive>({ status, reason: `${instance.name} ended ${status}` })
   })
 
 type ProfileOptions = {
@@ -303,9 +303,13 @@ const planSlots = Effect.fnUntraced(function*(
         return
       }
       const listed = options.catalog?.get(entry.name)
-      const dir = options.packageDirs?.get(entry.name)
+      const name = entry.name
+      const packageName = name.split("/").slice(0, name.startsWith("@") ? 2 : 1).join("/")
+      const exactDir = options.packageDirs?.get(name)
+      const subpath = exactDir === undefined && packageName !== name ? name : undefined
+      const dir = exactDir ?? options.packageDirs?.get(packageName)
       let moduleFailed = false
-      const loaded = dir === undefined ? undefined : yield* loadPlugin(dir).pipe(
+      const loaded = dir === undefined || listed !== undefined ? undefined : yield* loadPlugin(dir, subpath).pipe(
         Effect.catch((error) => {
           if (options.recordModuleErrors !== true) return Effect.fail(error)
           moduleFailed = true
@@ -322,8 +326,9 @@ const planSlots = Effect.fnUntraced(function*(
         return
       }
       const rawConfig = entry.config
-      const config = Predicate.isUndefined(rawConfig)
-        ? undefined
+      const dynamic = exported._tag === "Component" && hasJsExpr(rawConfig)
+      const config = dynamic || rawConfig === undefined
+        ? rawConfig
         : yield* resolveExpression(entry.id, "config", () => interpolate(scope, rawConfig))
       const mount: Mount = exported._tag === "Factory"
         ? {
@@ -333,7 +338,13 @@ const planSlots = Effect.fnUntraced(function*(
             inject.flatMap(injectNames)
           )
         }
-        : { _tag: "Component", component: exported.component, config, inject }
+        : {
+          _tag: "Component",
+          component: exported.component,
+          config,
+          inject,
+          expressionScope: dynamic ? scope : undefined
+        }
       mounted.push({
         id: entry.id,
         name: entry.name,
@@ -341,6 +352,7 @@ const planSlots = Effect.fnUntraced(function*(
         fingerprint: JSON.stringify({
           name: entry.name,
           config: config ?? null,
+          ...(dynamic ? { home: scope.dshHomePath() } : {}),
           inject: entry.inject ?? null,
           inherited: nextInherited
         }),
@@ -358,14 +370,27 @@ const planSlots = Effect.fnUntraced(function*(
 
 export const loadProfile = Effect.fnUntraced(function*(
   options: ProfileOptions & {
+    /** Resolution anchor inherited by Cordis components. */
+    readonly baseUrl?: string
     /** Services owned by the profile root and available before any entry mounts. */
     readonly hostServices?: Readonly<Record<string, unknown>>
   }
 ) {
   const moduleCache = yield* makeModuleCache
   const planned = yield* planSlots(options).pipe(Effect.provideService(ModuleCache, moduleCache))
-  const launched = yield* mountAll(planned.mounted, options.name ?? "profile", options.hostServices)
-  return profileFrom(planned, planned.mounted, launched, moduleCache, [])
+  const launched = yield* mountAll(
+    planned.mounted,
+    options.name ?? "profile",
+    planned.failed,
+    {
+      ...(options.profileContext === undefined ? {} : { profileContext: options.profileContext }),
+      ...options.hostServices
+    },
+    options.baseUrl
+  )
+  const failed = new Set(planned.failed.map(({ id }) => id))
+  const mounted = planned.mounted.filter(({ id }) => !failed.has(id))
+  return profileFrom(planned, mounted, launched, moduleCache, [])
 })
 
 /** `mounted` is what is running, which differs from `planned.mounted` where a reload rolled a replacement back. */
@@ -758,6 +783,7 @@ export type Mount =
     readonly _tag: "Component"
     readonly component: Cordis.CordisComponent
     readonly config: unknown
+    readonly expressionScope: ExpressionScope | undefined
     /** The `inject` declarations of the entry and its groups, outermost first. Resolved on mount, as DSH does. */
     readonly inject: ReadonlyArray<InjectDeclaration>
   }
@@ -821,7 +847,19 @@ const mountInto = (host: ProfileHost, slot: MountSlot) => {
         (resolved, declaration) => Cordis.Inject.resolve(declaration, resolved),
         {}
       )
-      ctx.plugin(mount.component, mount.config, slot.name, { inject })
+      const scope = mount.expressionScope
+      ctx.plugin(mount.component, mount.config, slot.name, {
+        inject,
+        ...(scope === undefined ? {} : {
+          transformConfig: (ctx: Cordis.Context, value: unknown) => {
+            try {
+              return interpolate({ ...scope, ctx }, value)
+            } catch (cause) {
+              throw new ExpressionError({ id: slot.id, field: "config", message: messageOf(cause) })
+            }
+          }
+        })
+      })
     })
   })
 }
@@ -829,7 +867,9 @@ const mountInto = (host: ProfileHost, slot: MountSlot) => {
 const mountAll = (
   mounted: ReadonlyArray<MountSlot>,
   name: string,
-  hostServices: Readonly<Record<string, unknown>> = {}
+  expressionFailures: Array<ExpressionError>,
+  hostServices: Readonly<Record<string, unknown>>,
+  baseUrl: string | undefined
 ) =>
   Effect.gen(function*() {
     const registry = yield* Registry.Registry
@@ -841,6 +881,7 @@ const mountAll = (
     )
     const launch = { root, registry, events, logger, engineContext: EngineContext.make() } satisfies App.Launched
     const cordis = yield* Cordis.Context.from(launch).pipe(Scope.provide(root.scope))
+    cordis.baseUrl = baseUrl
     const host = { ...launch, cordis } satisfies ProfileHost
     for (const [key, value] of Object.entries(hostServices)) {
       cordis.provide(key, value)
@@ -852,7 +893,13 @@ const mountAll = (
     for (const child of children) {
       const plugins = yield* child.children
       for (const plugin of plugins) {
-        yield* awaitActive(plugin)
+        const inactive = yield* activationReason(plugin)
+        if (Option.isNone(inactive)) continue
+        const { status, expression } = inactive.value
+        if (expression === undefined) return yield* new App.ChildFailed({ name: plugin.name, status })
+        expressionFailures.push(expression)
+        yield* disposeSlot(host, child.name)
+        break
       }
     }
     return host
