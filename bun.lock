@@ -23,7 +23,7 @@
     "examples/chatbot": {
       "name": "@etsc/chatbot-example",
       "dependencies": {
-        "@effect/ai-openai-compat": "4.1.4",
+        "@effect/ai-openai": "4.1.4",
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/app-boot": "workspace:*",
         "effect": "^4.1.4",
@@ -231,7 +231,7 @@
 
     "@dprint/win32-x64": ["@dprint/win32-x64@0.64.3", "", { "os": "win32", "cpu": "x64" }, "sha512-i5yc2BcaLYX8MpvkfCSdIrbEic84AF1t7dKgJCB40m6ckxPUFygMkujfAGHLY4NNE+Q9i9RmRx6N0AiUBwcNVg=="],
 
-    "@effect/ai-openai-compat": ["@effect/ai-openai-compat@4.1.4", "", { "peerDependencies": { "effect": "^4.1.4" } }, "sha512-Rmb6tcV/5zv7PFHvZt08eSqSI5G8JyEGOBeIwyKKz1mBes9WAgeYv7Kplzy5rBSWH1LtUA4CIuREzS7ovXDhRw=="],
+    "@effect/ai-openai": ["@effect/ai-openai@4.1.4", "", { "peerDependencies": { "effect": "^4.1.4" } }, "sha512-xodZLHmt1N7Ziw94jr0nTfG/fgyMZioYKS85fyy2L1kscNurWGllaDaTQyHUSYd8wghqMoc8vV3XPei0+c9NIQ=="],
 
     "@effect/language-service": ["@effect/language-service@0.87.5", "", { "bin": { "effect-language-service": "cli.js" } }, "sha512-np/zJgk71/PyHxtoqyUKLYcpQhoRBI+L6+1Z0ILk35JSQ/lvXzwlwOwddYZLDkeC4bdF2ukKekqKlla/F88R5w=="],
 

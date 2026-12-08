@@ -7,7 +7,7 @@ bun install --frozen-lockfile
 bun run examples/mixed-runtime/Chat.ts
 ```
 
-默认连接 `https://api.deepseek.com`，使用 `deepseek-flash`。可用 `DEEPSEEK_BASE_URL` 和 `DEEPSEEK_MODEL` 覆盖。
+默认通过 `https://api.deepseek.com/responses` 调用 `deepseek-flash`。可用 `DEEPSEEK_BASE_URL` 和 `DEEPSEEK_MODEL` 覆盖。
 
 在 `You>` 后输入以下两句，每句回车一次。
 

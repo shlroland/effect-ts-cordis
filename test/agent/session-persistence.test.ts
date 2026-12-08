@@ -15,6 +15,7 @@ import { Effect, FileSystem, Schema, Stream } from "effect"
 import { AiError, LanguageModel } from "effect/ai"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
+import { modelStream } from "./model-stream.ts"
 
 const installAnchor = join(import.meta.dir, "profile", "package.json")
 
@@ -63,19 +64,20 @@ test("failed model responses survive reopening without replaying partial output 
         })
         let streamAttempts = 0
         const model = yield* LanguageModel.make({
-          generateText: () =>
-            Effect.succeed([
-              { type: "reasoning", text: "Buffered reasoning" },
-              { type: "text", text: "Buffered reply" },
-              { type: "finish", reason: "length", usage }
-            ]),
+          generateText: () => Effect.die("Expected a streaming request"),
           streamText: () => {
             const attempt = streamAttempts++
             if (attempt === 2) return Stream.fail(overflow)
+            if (attempt === 4) {
+              return Stream.make(
+                { type: "reasoning-delta", id: "reasoning", delta: "Buffered reasoning" },
+                { type: "text-delta", id: "reply", delta: "Buffered reply" },
+                { type: "finish", reason: "length", usage }
+              )
+            }
             if (attempt === 3) {
               return Stream.make(
                 { type: "text-delta", id: "reply", delta: "Partial tools" },
-                { type: "tool-call", id: "ready", name: "count", params: {} },
                 { type: "tool-params-start", id: "cut", name: "count" },
                 { type: "tool-params-delta", id: "cut", delta: "{" }
               )
@@ -83,7 +85,8 @@ test("failed model responses survive reopening without replaying partial output 
             return Stream.make(
               { type: "reasoning-delta", id: "reasoning", delta: "Thinking" },
               { type: "text-delta", id: "reply", delta: `Partial ${attempt}` },
-              { type: "tool-call", id: "call", name: "count", params: {} },
+              { type: "tool-params-start", id: "cut", name: "count" },
+              { type: "tool-params-delta", id: "cut", delta: "{" },
               attempt === 0
                 ? { type: "error", error: new Error("Connection lost") }
                 : { type: "finish", reason: "length", usage }
@@ -114,8 +117,9 @@ test("failed model responses survive reopening without replaying partial output 
         const agents = yield* launched.registry.get(Agents)
         const llm = yield* launched.registry.get(Llm)
         const model = yield* LanguageModel.make({
-          generateText: ({ prompt }) =>
-            Effect.sync(() => {
+          generateText: () => Effect.die("Expected a streaming request"),
+          streamText: ({ prompt }) =>
+            modelStream(Effect.sync(() => {
               expect(prompt.content).toMatchObject([
                 "Stream error",
                 "Stream length",
@@ -125,9 +129,8 @@ test("failed model responses survive reopening without replaying partial output 
                 "Continue"
               ].map((text) => ({ role: "user", content: [{ type: "text", text }] })))
               expect(prompt.content).toHaveLength(6)
-              return [{ type: "text", text: "Recovered" }]
-            }),
-          streamText: () => Stream.empty
+              return [{ type: "text-delta", id: "reply", delta: "Recovered" }]
+            }))
         })
         yield* llm.registerProvider("test", () => Effect.succeed(model))
         const agent = yield* agents.create({ provider: "test", model: "test", sessionId: id })
@@ -200,16 +203,16 @@ for (const compression of ["none", "zstd"] as const) {
           const agents = yield* launched.registry.get(Agents)
           const llm = yield* launched.registry.get(Llm)
           const model = yield* LanguageModel.make({
-            generateText: ({ prompt }) =>
-              Effect.sync(() => {
+            generateText: () => Effect.die("Expected a streaming request"),
+            streamText: ({ prompt }) =>
+              modelStream(Effect.sync(() => {
                 expect(prompt.content).toMatchObject([
                   { role: "user", content: [{ text: "A" }] },
                   { role: "user", content: [{ text: "C" }] }
                 ])
                 expect(prompt.content).toHaveLength(2)
-                return [{ type: "text", text: "Done" }]
-              }),
-            streamText: () => Stream.empty
+                return [{ type: "text-delta", id: "reply", delta: "Done" }]
+              }))
           })
           yield* llm.registerProvider("test", () => Effect.succeed(model))
           const agent = yield* agents.create({ provider: "test", model: "test", sessionId: saved.id })
@@ -252,6 +255,12 @@ await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
   yield* session.append({ kind: "turn-started", turnId: TurnId.make(randomUUID()) })
   yield* session.append({ kind: "user", text: "Run the tool" })
   yield* session.append({ kind: "assistant", text: "", calls: [{ id: "call", name: "test-tool", input: null }] })
+  yield* session.append({ kind: "tool-queued", id: "started", name: "test-tool", input: {} })
+  yield* session.append({ kind: "tool-started", id: "started" })
+  yield* session.append({ kind: "tool-queued", id: "queued", name: "test-tool", input: {} })
+  yield* session.append({ kind: "tool-queued", id: "finished", name: "test-tool", input: {} })
+  yield* session.append({ kind: "tool-started", id: "finished" })
+  yield* session.append({ kind: "tool-result", id: "finished", name: "test-tool", result: { kind: "success", value: "done" } })
   console.log(session.id)
   process.exit(23)
 })))
@@ -268,8 +277,15 @@ await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
         return yield* session.records
       }))
       const records = yield* resume
-      expect(records.slice(-2).map(({ data }) => data)).toMatchObject([
+      expect(records.slice(-5).map(({ data }) => data)).toMatchObject([
+        { kind: "tool-result", id: "finished", result: { kind: "success", value: "done" } },
         { kind: "tool-result", id: "call", result: { kind: "failure", message: expect.stringContaining("unknown") } },
+        {
+          kind: "tool-result",
+          id: "started",
+          result: { kind: "failure", message: expect.stringContaining("unknown") }
+        },
+        { kind: "tool-result", id: "queued", result: { kind: "failure", message: "Tool call did not start" } },
         { kind: "turn-ended", status: "interrupted" }
       ])
       expect(yield* resume).toEqual(records)

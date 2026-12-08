@@ -2,11 +2,12 @@ import { AgentLoop, Llm, SessionManager, Tools } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Cordis } from "@etsc/core"
 import { test } from "bun:test"
-import { Effect, Exit, Schema, Scope, Stream } from "effect"
+import { Effect, Exit, Schema, Scope } from "effect"
 import { LanguageModel } from "effect/ai"
 import assert from "node:assert/strict"
 import { withMixedRuntimeProfile } from "../../examples/mixed-runtime/Profile.ts"
 import { verifyMixedRuntime } from "../../examples/mixed-runtime/Run.ts"
+import { modelStream } from "./model-stream.ts"
 
 test("TOML mounts DSH and Effect plugins over shared tools and sessions", () => verifyMixedRuntime("toml"))
 test("DSH YAML and its profile patch mount plugins over shared tools and sessions", () => verifyMixedRuntime("dsh"))
@@ -47,8 +48,9 @@ test("the DSH executor cannot dispatch a replacement registered after a native s
 
       let requests = 0
       const model = yield* LanguageModel.make({
-        generateText: ({ prompt }) =>
-          Effect.sync(() => {
+        generateText: () => Effect.die("Expected a streaming request"),
+        streamText: ({ prompt }) =>
+          modelStream(Effect.sync(() => {
             requests++
             if (requests === 1) return [{ type: "tool-call", id: "old", name: "echo", params: { text: "old" } }]
             if (requests === 2) {
@@ -60,9 +62,8 @@ test("the DSH executor cannot dispatch a replacement registered after a native s
               assert.equal(result.isFailure, true)
               return [{ type: "tool-call", id: "new", name: "echo", params: { text: "new" } }]
             }
-            return [{ type: "text", text: "Done." }]
-          }),
-        streamText: () => Stream.empty
+            return [{ type: "text-delta", id: "reply", delta: "Done." }]
+          }))
       })
       yield* llm.registerProvider("test", () => Effect.succeed(model))
       assert.equal(yield* loop.runTurn({ provider: "test", model: "test-model", session, text: "Use echo." }), "Done.")

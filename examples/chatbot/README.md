@@ -7,7 +7,7 @@ bun install --frozen-lockfile
 bun run examples/chatbot/Run.ts
 ```
 
-默认使用 `https://api.deepseek.com` 和 `deepseek-flash`。可以用 `DEEPSEEK_BASE_URL` 指定兼容 DeepSeek Chat Completions 的服务地址，用 `DEEPSEEK_MODEL` 指定模型。程序会在 Base URL 后追加 `/chat/completions`，并关闭思考模式。
+默认通过 `https://api.deepseek.com/responses` 调用 `deepseek-flash`，目前对应 DeepSeek-V4.1-Flash-1017。可以用 `DEEPSEEK_BASE_URL` 指定兼容 Responses API 的服务地址，用 `DEEPSEEK_MODEL` 指定模型。示例以非思考模式运行多轮工具调用。
 
 ```sh
 DEEPSEEK_BASE_URL="https://your-gateway.example/v1" \
@@ -16,6 +16,8 @@ DEEPSEEK_MODEL="deepseek-flash" \
 ```
 
 每行输入触发一次 `AgentLoop.runTurn`。同一进程中的多轮对话共享一个内存 Session。输入 `/exit` 或发送 EOF 结束对话。系统提示由 [`profile.toml`](profile.toml) 提供。
+
+AgentLoop 收到完整工具参数后即可执行工具，同时继续读取模型流。要在终端试用已注册的原生工具和 DSH 工具，可以运行 [混合运行时示例](../mixed-runtime/README.md)。
 
 要在重启后续聊，在 `profile.toml` 的运行时插件配置中加入 `sessionPersistence`。相对路径从启动目录解析。
 

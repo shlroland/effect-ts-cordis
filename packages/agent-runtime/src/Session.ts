@@ -20,6 +20,7 @@ const ToolResultSchema = Schema.Union([
 export type ToolResult = typeof ToolResultSchema.Type
 
 const AssistantToolCall = Schema.Struct({ id: Schema.String, name: Schema.String, input: Schema.Json })
+type AssistantToolCall = typeof AssistantToolCall.Type
 const AssistantContent = Schema.Array(Schema.Struct({
   type: Schema.Literals(["text", "reasoning"]),
   text: Schema.String
@@ -33,6 +34,8 @@ export type TurnId = typeof TurnId.Type
 const Event = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("user"), text: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("tool-call"), name: Schema.String, input: Schema.Json }),
+  Schema.Struct({ kind: Schema.Literal("tool-queued"), ...AssistantToolCall.fields }),
+  Schema.Struct({ kind: Schema.Literal("tool-started"), id: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("tool-result"),
     id: Schema.optionalKey(Schema.String),
@@ -118,6 +121,10 @@ export const SessionManager = Plugin.service<{
 
 export const nativeEventRecord = "plugin:etsc/session-event"
 
+export const toolNotStarted = "Tool call did not start"
+export const toolOutcomeUnknown =
+  "Tool outcome unknown after interruption. Verify any external changes before retrying."
+
 export function sessionView(
   session: Omit<Session, "history">
 ): Session {
@@ -129,15 +136,44 @@ export function sessionView(
 
 function projectHistory(log: ReadonlyArray<SessionRecord>) {
   return Effect.try({
-    try: () =>
-      log.flatMap((record): ReadonlyArray<SessionEvent> => {
+    try: () => {
+      const history: Array<SessionEvent> = []
+      const calls = new Map<string, AssistantToolCall>()
+      const results: Array<Extract<SessionEvent, { kind: "tool-result" }>> = []
+      const flush = (assistant?: Extract<SessionEvent, { kind: "assistant" }>) => {
+        if (calls.size > 0) {
+          history.push({ ...assistant, kind: "assistant", text: assistant?.text ?? "", calls: [...calls.values()] })
+          history.push(...results)
+          calls.clear()
+          results.length = 0
+        } else if (assistant !== undefined) {
+          history.push(assistant)
+        }
+      }
+      for (const record of log) {
         const event = record.type === nativeEventRecord
           ? Schema.decodeUnknownSync(Event)(record.data)
           : readMessageRecord(record)
-        if (event === undefined || event.kind === "turn-started") return []
-        if (event.kind === "turn-ended") return event.status === "completed" ? [] : [{ kind: "turn-failed" }]
-        return [event]
-      }),
+        if (event === undefined || event.kind === "tool-started") continue
+        if (event.kind === "tool-queued") {
+          const { id, name, input } = event
+          calls.set(id, { id, name, input })
+        } else if (event.kind === "tool-result" && event.id !== undefined && calls.has(event.id)) {
+          results.push(event)
+        } else if (event.kind === "assistant") {
+          flush(event)
+        } else {
+          if (event.kind !== "tool-result") flush()
+          if (event.kind === "turn-ended") {
+            if (event.status !== "completed") history.push({ kind: "turn-failed" })
+          } else if (event.kind !== "turn-started") {
+            history.push(event)
+          }
+        }
+      }
+      flush()
+      return history
+    },
     catch: sessionError
   })
 }
@@ -213,7 +249,7 @@ function applyEntries(state: SessionState, entries: ReadonlyArray<SessionLogEntr
 
 function interruptedTurnEvents(state: SessionState): ReadonlyArray<SessionEvent> {
   let turnId: TurnId | undefined
-  const pending = new Map<string, string>()
+  const pending = new Map<string, { name: string; started: boolean }>()
   for (const record of resolveRecords(state)) {
     if (record.type !== nativeEventRecord) continue
     const decoded = decodeSessionEvent(record.data)
@@ -224,22 +260,29 @@ function interruptedTurnEvents(state: SessionState): ReadonlyArray<SessionEvent>
       pending.clear()
     } else if (event.kind === "turn-ended" && event.turnId === turnId) {
       turnId = undefined
-    } else if (turnId !== undefined && event.kind === "assistant") {
-      for (const { id, name } of event.calls ?? []) pending.set(id, name)
-    } else if (turnId !== undefined && event.kind === "tool-result" && event.id !== undefined) {
-      pending.delete(event.id)
+    } else if (turnId !== undefined) {
+      if (event.kind === "tool-queued") {
+        pending.set(event.id, { name: event.name, started: false })
+      } else if (event.kind === "tool-started") {
+        const call = pending.get(event.id)
+        if (call !== undefined) call.started = true
+      } else if (event.kind === "assistant") {
+        for (const { id, name } of event.calls ?? []) pending.set(id, { name, started: true })
+      } else if (event.kind === "tool-result" && event.id !== undefined) {
+        pending.delete(event.id)
+      }
     }
   }
   if (turnId === undefined) return []
   const events: Array<SessionEvent> = []
-  for (const [id, name] of pending) {
+  for (const [id, { name, started }] of pending) {
     events.push({
       kind: "tool-result",
       id,
       name,
       result: {
         kind: "failure",
-        message: "Tool outcome unknown after interruption. Verify any external changes before retrying."
+        message: started ? toolOutcomeUnknown : toolNotStarted
       }
     })
   }

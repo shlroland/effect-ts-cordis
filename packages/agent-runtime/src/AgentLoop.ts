@@ -2,10 +2,18 @@ import { Plugin } from "@etsc/core"
 import { Cause, Context, Effect, Exit, Result, Schema, Stream } from "effect"
 import { AiError, Prompt } from "effect/ai"
 import { randomUUID } from "node:crypto"
-import { Llm, type LlmError, type LlmRequest, type LlmResponse } from "./Llm.ts"
-import { ModelLimitReason, type Session, type SessionEvent, TurnId } from "./Session.ts"
+import { Llm, type LlmError, type LlmRequest } from "./Llm.ts"
+import {
+  ModelLimitReason,
+  type Session,
+  type SessionError,
+  type SessionEvent,
+  toolNotStarted,
+  toolOutcomeUnknown,
+  TurnId
+} from "./Session.ts"
 import { SystemPrompt } from "./SystemPrompt.ts"
-import { Tools } from "./Tools.ts"
+import { ToolError, Tools } from "./Tools.ts"
 
 export class AgentLoopError extends Schema.TaggedError<AgentLoopError>()("AgentLoopError", {
   message: Schema.String,
@@ -125,190 +133,186 @@ export const agentLoopPlugin = () =>
     const systemPrompt = yield* SystemPrompt
     const tools = yield* Tools
 
-    const runSteps = Effect.fnUntraced(function*(
-      { session, provider, model, takeSteering }: RunTurnOptions,
-      maxSteps: number,
-      pendingTools: Map<string, string>
+    const runStep = Effect.fnUntraced(function*(
+      { session, provider, model }: RunTurnOptions,
+      step: number,
+      maxSteps: number
     ) {
       const onOutput = yield* TurnOutput
-      for (let step = 1; step <= maxSteps; step++) {
-        const instructions = yield* systemPrompt.assemble({ sessionId: session.id, provider, model })
-        const prompt = toPrompt(yield* session.history)
-        const stepTools = yield* tools.snapshot
-        const request = {
-          provider,
-          model,
-          prompt: instructions === "" ? prompt : Prompt.prependSystem(prompt, instructions),
-          tools: stepTools.definitions
-        }
+      const instructions = yield* systemPrompt.assemble({ sessionId: session.id, provider, model })
+      const prompt = toPrompt(yield* session.history)
+      const stepTools = yield* tools.snapshot
+      const request = {
+        provider,
+        model,
+        prompt: instructions === "" ? prompt : Prompt.prependSystem(prompt, instructions),
+        tools: stepTools.definitions
+      }
+      const batch = yield* stepTools.makeBatch<SessionError>()
+      const pending = new Map<string, { name: string; started: boolean }>()
+      const calls = new Set<string>()
+      const pendingParams = new Set<string>()
+      const blocks = new Map<string, { type: OutputDelta["type"]; text: string }>()
+      let committed = false
+      let finished = false
 
-        const blocks = new Map<string, { type: OutputDelta["type"]; text: string }>()
-        const bufferedOutput: Array<OutputDelta> = []
-        const streamed = Effect.gen(function*() {
-          const toolCalls: LlmResponse["toolCalls"] = []
-          const pendingParams = new Set<string>()
-          let finishReason: LlmResponse["finishReason"] | undefined
-          yield* llm.stream(request).pipe(Stream.runForEach(Effect.fnUntraced(function*(part) {
-            switch (part.type) {
-              case "text-delta":
-              case "reasoning-delta": {
-                if (part.delta === "") break
-                const type = part.type === "text-delta" ? "text" : "reasoning"
-                const key = `${type}:${part.id}`
-                const block = blocks.get(key) ?? { type, text: "" }
-                block.text += part.delta
-                blocks.set(key, block)
-                onOutput?.({ type, text: part.delta })
-                break
+      const admit = Effect.fnUntraced(function*(id: string, name: string, params: unknown) {
+        if (calls.has(id)) {
+          return yield* new AgentLoopError({ message: "Model returned duplicate tool call IDs in one step" })
+        }
+        calls.add(id)
+        if (step === maxSteps) return
+        const input = yield* Effect.result(Schema.decodeUnknownEffect(Schema.Json)(params))
+        const call = { name, started: false }
+        yield* session.append({
+          kind: "tool-queued",
+          id,
+          name,
+          input: Result.isSuccess(input) ? input.success : null
+        }).pipe(Effect.tap(() => Effect.sync(() => pending.set(id, call))), Effect.uninterruptible)
+        const started = session.append({ kind: "tool-started", id }).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              call.started = true
+            })
+          ),
+          Effect.uninterruptible
+        )
+        yield* batch.enqueue(
+          name,
+          Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function*() {
+              let result: ToolResultEvent["result"]
+              if (Result.isFailure(input)) {
+                result = { kind: "failure", message: "Tool arguments must be JSON" }
+              } else {
+                const executed = yield* restore(Effect.result(stepTools.execute(name, input.success, started)))
+                if (Result.isSuccess(executed)) {
+                  result = { kind: "success", value: executed.success }
+                } else if (executed.failure instanceof ToolError) {
+                  result = { kind: "failure", message: executed.failure.message }
+                } else {
+                  return yield* executed.failure
+                }
               }
-              case "tool-params-start":
-                if (!part.providerExecuted) pendingParams.add(part.id)
-                break
-              case "tool-params-end":
-                pendingParams.delete(part.id)
-                break
-              case "tool-call":
-                pendingParams.delete(part.id)
-                toolCalls.push(part)
-                break
-              case "finish":
-                finishReason = part.reason
-                break
-              case "error":
-                return yield* new AgentLoopError({
-                  message: part.error instanceof Error ? part.error.message : "Model stream reported an error",
-                  ...(isContextOverflow(part.error) ? { reason: "context-overflow" } : {})
-                })
-            }
-          })))
-          return {
-            text: outputText([...blocks.values()]),
-            toolCalls,
-            finishReason,
-            unfinishedTools: pendingParams.size > 0 ||
-              (finishReason === undefined && toolCalls.some((call) => !call.providerExecuted))
-          }
-        })
-        let committed = false
-        const commit = (event: AssistantEvent) =>
-          session.append(event).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                committed = true
-                for (const { id, name } of event.calls ?? []) pendingTools.set(id, name)
-              })
-            ),
-            Effect.uninterruptible
+              yield* session.append({ kind: "tool-result", id, name, result })
+              pending.delete(id)
+            })
           )
-        const outcome = yield* Effect.gen(function*() {
-          const response = yield* onOutput === undefined
-            ? llm.generate(request).pipe(Effect.mapError(normalizeModelError))
-            : streamed.pipe(Effect.mapError(normalizeModelError))
-          const calls = response.toolCalls.filter((call) => call.providerExecuted !== true)
-          const finish = response.finishReason
-          if (finish === "length" && "content" in response) {
-            for (const part of response.content) {
-              if ((part.type === "text" || part.type === "reasoning") && part.text !== "") {
-                bufferedOutput.push({ type: part.type, text: part.text })
-              }
+        )
+      })
+
+      const consume = llm.stream(request).pipe(
+        Stream.mapError(normalizeModelError),
+        Stream.runForEach(Effect.fnUntraced(function*(part) {
+          switch (part.type) {
+            case "text-delta":
+            case "reasoning-delta": {
+              if (part.delta === "") break
+              const type = part.type === "text-delta" ? "text" : "reasoning"
+              const key = `${type}:${part.id}`
+              const block = blocks.get(key) ?? { type, text: "" }
+              block.text += part.delta
+              blocks.set(key, block)
+              onOutput?.({ type, text: part.delta })
+              break
             }
+            case "tool-params-start":
+              if (!part.providerExecuted) pendingParams.add(part.id)
+              break
+            case "tool-call":
+              pendingParams.delete(part.id)
+              if (!part.providerExecuted) yield* admit(part.id, part.name, part.params)
+              break
+            case "finish":
+              finished = true
+              if (
+                part.reason === "length" || part.reason === "error" ||
+                part.reason === "content-filter" || part.reason === "pause"
+              ) {
+                return yield* new AgentLoopError({
+                  message: `Model stopped with finish reason: ${part.reason}`,
+                  ...(part.reason === "length" ? { reason: "output-limit" } : {})
+                })
+              }
+              break
+            case "error":
+              return yield* new AgentLoopError({
+                message: part.error instanceof Error ? part.error.message : "Model stream reported an error",
+                ...(isContextOverflow(part.error) ? { reason: "context-overflow" } : {})
+              })
           }
-          if (finish === "length" || finish === "error" || finish === "content-filter" || finish === "pause") {
-            return yield* new AgentLoopError({
-              message: `Model stopped with finish reason: ${finish}`,
-              ...(finish === "length" ? { reason: "output-limit" } : {})
+        }))
+      )
+
+      const finish = Effect.gen(function*() {
+        if (pendingParams.size > 0 || (!finished && calls.size > 0)) {
+          return yield* new AgentLoopError({ message: "Model stream ended before completing its tool calls" })
+        }
+        if (calls.size > 0 && step === maxSteps) {
+          return yield* new AgentLoopError({ message: `Turn reached its ${maxSteps}-step limit` })
+        }
+        yield* batch.join
+      })
+      return yield* Effect.gen(function*() {
+        yield* Effect.raceFirst(
+          consume.pipe(Effect.andThen(finish), Effect.onError(() => batch.stop)),
+          batch.awaitFailure
+        )
+        const content = [...blocks.values()]
+        const text = outputText(content)
+        if (calls.size === 0 && text === "") {
+          return yield* new AgentLoopError({ message: "Model returned no reply" })
+        }
+        yield* session.append({ kind: "assistant", text, ...(content.length > 0 ? { content } : {}) }).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              committed = true
             })
-          }
-          if ("unfinishedTools" in response && response.unfinishedTools) {
-            return yield* new AgentLoopError({ message: "Model stream ended before completing its tool calls" })
-          }
-          const assistant: AssistantEvent = {
-            kind: "assistant",
-            text: response.text,
-            ...(blocks.size > 0 ? { content: [...blocks.values()] } : {})
-          }
-          if (calls.length === 0) {
-            if (response.text === "") return yield* new AgentLoopError({ message: "Model returned no reply" })
-            yield* commit(assistant)
-            return { kind: "reply", text: response.text } as const
-          }
-          if (step === maxSteps) {
-            return yield* new AgentLoopError({ message: `Turn reached its ${maxSteps}-step limit` })
-          }
-          if (new Set(calls.map(({ id }) => id)).size !== calls.length) {
-            return yield* new AgentLoopError({ message: "Model returned duplicate tool call IDs in one step" })
-          }
-          const prepared = yield* Effect.forEach(calls, ({ id, name, params }) =>
-            Effect.result(Schema.decodeUnknownEffect(Schema.Json)(params)).pipe(
-              Effect.map((input) => ({ id, name, input }))
-            ))
-          yield* commit({
-            ...assistant,
-            calls: prepared.map(({ id, name, input }) => ({
-              id,
-              name,
-              input: Result.isSuccess(input) ? input.success : null
-            }))
+          ),
+          Effect.uninterruptible
+        )
+        return { text, finishing: calls.size === 0 }
+      }).pipe(Effect.onExit(Effect.fnUntraced(function*(exit) {
+        if (Exit.isSuccess(exit) || committed) return
+        yield* batch.stop
+        for (const [id, { name, started }] of pending) {
+          yield* session.append({
+            kind: "tool-result",
+            id,
+            name,
+            result: { kind: "failure", message: started ? toolOutcomeUnknown : toolNotStarted }
           })
-          return { kind: "tools", prepared } as const
-        }).pipe(Effect.onExit((exit) => {
-          if (Exit.isSuccess(exit) || committed) {
-            return Effect.void
-          }
-          const content = onOutput === undefined ? bufferedOutput : [...blocks.values()]
-          if (content.length === 0) {
-            return Effect.void
-          }
-          const text = outputText(content)
-          if (Cause.hasInterruptsOnly(exit.cause)) {
-            return session.append({
-              kind: "assistant",
-              text,
-              content,
-              interrupted: true
-            })
-          }
+        }
+        const content = [...blocks.values()]
+        if (content.length === 0) return
+        const text = outputText(content)
+        if (Cause.hasInterruptsOnly(exit.cause)) {
+          yield* session.append({ kind: "assistant", text, content, interrupted: true })
+        } else {
           const failure = Cause.findError(exit.cause)
           const reason = Result.isSuccess(failure) && failure.success instanceof AgentLoopError
             ? failure.success.reason ?? "failed"
             : "failed"
-          return session.append({ kind: "assistant-incomplete", reason, text, content })
-        }))
-        if (outcome.kind === "tools") {
-          yield* Effect.forEach(
-            outcome.prepared,
-            ({ id, name, input }) =>
-              Effect.uninterruptibleMask((restore) =>
-                Effect.gen(function*() {
-                  let result: ToolResultEvent["result"]
-                  if (Result.isFailure(input)) {
-                    result = { kind: "failure", message: "Tool arguments must be JSON" }
-                  } else {
-                    const executed = yield* restore(Effect.result(stepTools.execute(name, input.success)))
-                    result = Result.isSuccess(executed)
-                      ? { kind: "success", value: executed.success }
-                      : { kind: "failure", message: executed.failure.message }
-                  }
-                  yield* session.append({ kind: "tool-result", id, name, result })
-                  pendingTools.delete(id)
-                })
-              ),
-            { discard: true }
-          )
+          yield* session.append({ kind: "assistant-incomplete", reason, text, content })
         }
+      })))
+    })
 
-        const finishing = outcome.kind === "reply"
+    const runSteps = Effect.fnUntraced(function*(options: RunTurnOptions, maxSteps: number) {
+      const { session, takeSteering } = options
+      for (let step = 1; step <= maxSteps; step++) {
+        const { finishing, text } = yield* Effect.scoped(runStep(options, step, maxSteps))
         const steering = takeSteering !== undefined && step < maxSteps
           ? yield* takeSteering(finishing).pipe(
             Effect.tap((messages) =>
-              Effect.forEach(messages, (text) =>
-                session.append({ kind: "user", text }), { discard: true })
+              Effect.forEach(messages, (text) => session.append({ kind: "user", text }), { discard: true })
             ),
             Effect.uninterruptible
           )
           : []
         if (finishing && steering.length === 0) {
-          return outcome.text
+          return text
         }
       }
       return yield* new AgentLoopError({ message: `Turn reached its ${maxSteps}-step limit` })
@@ -325,19 +329,10 @@ export const agentLoopPlugin = () =>
           return yield* Effect.uninterruptibleMask((restore) =>
             Effect.gen(function*() {
               const turnId = options.turnId ?? TurnId.make(randomUUID())
-              const pendingTools = new Map<string, string>()
               yield* session.append({ kind: "turn-started", turnId })
               return yield* session.append({ kind: "user", text }).pipe(
-                Effect.andThen(restore(runSteps(options, maxSteps, pendingTools))),
+                Effect.andThen(restore(runSteps(options, maxSteps))),
                 Effect.onExit(Effect.fnUntraced(function*(exit) {
-                  for (const [id, name] of pendingTools) {
-                    yield* session.append({
-                      kind: "tool-result",
-                      id,
-                      name,
-                      result: { kind: "failure", message: incompleteToolCall }
-                    })
-                  }
                   const status = Exit.isSuccess(exit)
                     ? "completed"
                     : Cause.hasInterruptsOnly(exit.cause)
