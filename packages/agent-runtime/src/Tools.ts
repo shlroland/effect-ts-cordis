@@ -1,5 +1,5 @@
 import { Plugin } from "@etsc/core"
-import { Effect, Schema, type Scope } from "effect"
+import { Deferred, Effect, Fiber, Schema, type Scope, Semaphore } from "effect"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "effect/StandardSchema"
 
 export interface ToolDefinition {
@@ -16,6 +16,10 @@ export interface Tool<A> {
   readonly inputSchema: StandardSchemaV1<unknown, A>
   /** Model-facing description for validators without Standard JSON Schema support. */
   readonly jsonSchema?: Schema.JsonObject
+  /** Allow overlap with other parallel-safe calls in the same model step. */
+  readonly parallelSafe?: boolean
+  /** Check the validated input before entering the handler. */
+  readonly beforeRun?: (input: NoInfer<A>) => Effect.Effect<void, ToolError>
   readonly run: Handler<NoInfer<A>>
 }
 
@@ -23,8 +27,17 @@ export class ToolError extends Schema.TaggedError<ToolError>()("ToolError", {
   message: Schema.String
 }) {}
 
+export interface ToolExecution<E> {
+  readonly check: Effect.Effect<void, ToolError>
+  readonly started: Effect.Effect<void, E>
+}
+
+export function dispatchTool<E>(execution: ToolExecution<E>, run: Effect.Effect<Schema.Json, ToolError>) {
+  return execution.check.pipe(Effect.andThen(execution.started), Effect.andThen(execution.check), Effect.andThen(run))
+}
+
 function prepareTool<A>(tool: Tool<A>) {
-  const { description, name } = tool
+  const { beforeRun, description, name } = tool
   const invalid = (reason: unknown) => new ToolError({ message: `Invalid input for ${name}: ${String(reason)}` })
   const standard: StandardSchemaV1.Props<unknown, A> & Partial<Pick<StandardJSONSchemaV1.Props, "jsonSchema">> =
     tool.inputSchema["~standard"]
@@ -34,21 +47,80 @@ function prepareTool<A>(tool: Tool<A>) {
   const inputSchema = Schema.decodeUnknownSync(Schema.JsonObject)(
     tool.jsonSchema ?? standard.jsonSchema?.input({ target: "draft-2020-12" }) ?? {}
   )
-  const run = Effect.fnUntraced(function*(input: unknown) {
+  const run = Effect.fnUntraced(function*<E>(input: unknown, execution?: ToolExecution<E>) {
     const result = yield* Effect.tryPromise({ try: async () => standard.validate(input), catch: invalid })
     if (result.issues) {
       return yield* invalid(result.issues.map((issue) => issue.message).join(", "))
     }
-    return yield* tool.run(result.value)
+    if (beforeRun !== undefined) yield* beforeRun(result.value)
+    const handler = Effect.suspend(() => tool.run(result.value))
+    return yield* execution === undefined ? handler : dispatchTool(execution, handler)
   })
-  return { name, description, inputSchema, run }
+  return { name, description, inputSchema, parallelSafe: tool.parallelSafe === true, run }
 }
 
 type Registration = Effect.Effect<void, ToolError, Scope.Scope>
 
 interface ToolSnapshot {
   readonly definitions: ReadonlyArray<ToolDefinition>
-  readonly execute: (name: string, input: Schema.Json) => Effect.Effect<Schema.Json, ToolError>
+  readonly execute: <E = never>(
+    name: string,
+    input: Schema.Json,
+    started?: Effect.Effect<void, E>
+  ) => Effect.Effect<Schema.Json, ToolError | E>
+  readonly makeBatch: <E>() => Effect.Effect<ToolBatch<E>, never, Scope.Scope>
+}
+
+interface ToolBatch<E> {
+  readonly enqueue: (name: string, run: Effect.Effect<void, E>) => Effect.Effect<void>
+  readonly awaitFailure: Effect.Effect<never, E>
+  readonly join: Effect.Effect<void, E>
+  readonly stop: Effect.Effect<void>
+}
+
+function makeToolBatch<E>(parallelSafe: (name: string) => boolean): Effect.Effect<ToolBatch<E>, never, Scope.Scope> {
+  return Effect.gen(function*() {
+    const scope = yield* Effect.scope
+    const permits = yield* Semaphore.make(4)
+    const failure = yield* Deferred.make<never, E>()
+    const workers: Array<Fiber.Fiber<void, E>> = []
+    let exclusive: Fiber.Fiber<void, E> | undefined
+    let parallel: Array<Fiber.Fiber<void, E>> = []
+    let stopped = false
+    return {
+      enqueue: Effect.fnUntraced(function*(name, run) {
+        const concurrent = parallelSafe(name)
+        // An exclusive call waits for the preceding group and gates the next group.
+        const barrier = !concurrent && parallel.length > 0
+          ? Fiber.joinAll(parallel)
+          : exclusive === undefined
+          ? Effect.void
+          : Fiber.join(exclusive)
+        const work = barrier.pipe(
+          Effect.andThen(concurrent ? permits.withPermit(run) : run),
+          Effect.tapCause((cause) => stopped ? Effect.void : Deferred.failCause(failure, cause))
+        )
+        yield* Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function*() {
+            const worker = yield* Effect.forkIn(restore(work), scope)
+            workers.push(worker)
+            if (concurrent) {
+              parallel.push(worker)
+            } else {
+              exclusive = worker
+              parallel = []
+            }
+          })
+        )
+      }),
+      awaitFailure: Deferred.await(failure),
+      join: Effect.suspend(() => Fiber.joinAll(workers)).pipe(Effect.asVoid),
+      stop: Effect.suspend(() => {
+        stopped = true
+        return Fiber.interruptAll(workers)
+      })
+    }
+  })
 }
 
 export const Tools = Plugin.service<{
@@ -91,16 +163,17 @@ interface ToolRestriction {
 
 interface ToolRegistryOptions<Entry extends ToolDefinition> {
   readonly adapt: (tool: ReturnType<typeof prepareTool>) => Entry
-  readonly execute: (
+  readonly execute: <E>(
     entry: Entry,
     input: Schema.Json,
+    execution: ToolExecution<E>,
     currentStepTools?: () => ReadonlyMap<string, Entry>
-  ) => Effect.Effect<Schema.Json, ToolError>
+  ) => Effect.Effect<Schema.Json, ToolError | E>
   readonly onChange?: () => void
   readonly scopeChainOf?: (scope: object | undefined) => ReadonlyArray<object>
 }
 
-export function makeTools<Entry extends ToolDefinition>({
+export function makeTools<Entry extends ToolDefinition & { readonly parallelSafe?: boolean }>({
   adapt,
   execute,
   onChange,
@@ -109,6 +182,12 @@ export function makeTools<Entry extends ToolDefinition>({
   const global = new Map<string, Entry>()
   const scoped = new WeakMap<object, Map<string, Entry>>()
   const restrictions = new WeakMap<object, Set<(name: string) => boolean>>()
+  const checkCurrent = (name: string, entry: Entry) =>
+    Effect.suspend(() =>
+      global.get(name) === entry
+        ? Effect.void
+        : Effect.fail(new ToolError({ message: `Tool is no longer available for this step: ${name}` }))
+    )
 
   function insert(registration: Entry, scope?: object) {
     if (scope === undefined) return insertTool(global, registration)
@@ -217,21 +296,21 @@ export function makeTools<Entry extends ToolDefinition>({
     execute: Effect.fnUntraced(function*(name, input) {
       const tool = global.get(name)
       if (tool === undefined) return yield* new ToolError({ message: `Unknown tool: ${name}` })
-      return yield* execute(tool, input)
+      return yield* execute(tool, input, { check: checkCurrent(name, tool), started: Effect.void })
     }),
     snapshot: Effect.sync(() => {
       const offered = new Map(global)
       const currentStepTools = () => retainCurrentTools(offered, global)
       return {
         definitions: describeTools(offered.values()),
-        execute: Effect.fnUntraced(function*(name, input) {
+        execute: Effect.fnUntraced(function*<E>(name: string, input: Schema.Json, started?: Effect.Effect<void, E>) {
           const tool = offered.get(name)
           if (tool === undefined) return yield* new ToolError({ message: `Tool was not offered to the model: ${name}` })
-          if (global.get(name) !== tool) {
-            return yield* new ToolError({ message: `Tool is no longer available for this step: ${name}` })
-          }
-          return yield* execute(tool, input, currentStepTools)
-        })
+          const check = checkCurrent(name, tool)
+          yield* check
+          return yield* execute(tool, input, { check, started: started ?? Effect.void }, currentStepTools)
+        }),
+        makeBatch: <E>() => makeToolBatch<E>((name) => offered.get(name)?.parallelSafe === true)
       }
     })
   }
@@ -239,7 +318,7 @@ export function makeTools<Entry extends ToolDefinition>({
 }
 
 const nativeTools = Plugin.effect(Tools, function*() {
-  return makeTools({ adapt: (tool) => tool, execute: (tool, input) => tool.run(input) }).service
+  return makeTools({ adapt: (tool) => tool, execute: (tool, input, execution) => tool.run(input, execution) }).service
 })
 
 export const toolsPlugin = () => nativeTools

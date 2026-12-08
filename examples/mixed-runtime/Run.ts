@@ -117,8 +117,9 @@ export function verifyMixedRuntime(format: "toml" | "dsh") {
       const loop = yield* launched.registry.get(AgentLoop)
       const llm = yield* launched.registry.get(Llm)
       const model = yield* LanguageModel.make({
-        generateText: ({ prompt }) =>
-          Effect.sync(() => {
+        generateText: () => Effect.die("Expected a streaming request"),
+        streamText: ({ prompt }) =>
+          Stream.unwrap(Effect.sync(() => {
             const conversation = prompt.content.flatMap(({ role, content }) =>
               role === "system" ? [] : [[role, content.map((part) => part.type === "text" ? part.text : part.type)]]
             )
@@ -128,9 +129,8 @@ export function verifyMixedRuntime(format: "toml" | "dsh") {
               ["assistant", ["from the native handler"]],
               ["user", ["New input"]]
             ])
-            return [{ type: "text", text: "New reply" }]
-          }),
-        streamText: () => Stream.empty
+            return Stream.make({ type: "text-delta", id: "reply", delta: "New reply" })
+          }))
       })
       yield* llm.registerProvider("example", () => Effect.succeed(model))
       assert.equal(

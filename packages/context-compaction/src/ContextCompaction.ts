@@ -7,13 +7,14 @@ import {
   Llm,
   type LlmRequest,
   nativeEventRecord,
+  projectSessionHistory,
   type Session,
   SessionError,
   toPrompt
 } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import * as Uuid from "@etsc/shared/Uuid"
-import { Effect, Fiber, Result, Schema } from "effect"
+import { Effect, Fiber, Schema } from "effect"
 import { Prompt } from "effect/ai"
 
 export interface RequestBudget {
@@ -142,6 +143,7 @@ export const contextCompactionPlugin = (options: CompactionOptions) =>
           if (event.kind === "assistant") {
             identifiers.push(...(event.calls ?? []).map((call) => `${call.id}=${call.name}`))
           }
+          if (event.kind === "tool-queued") identifiers.push(`${event.id}=${event.name}`)
           if (event.kind === "turn-ended") {
             units.push({ label: `Turn ${event.turnId}; calls ${identifiers.join(", ")}`, text: turnRecords.join("\n") })
             turnRecords = []
@@ -150,10 +152,7 @@ export const contextCompactionPlugin = (options: CompactionOptions) =>
         }
         if (turnRecords.length > 0) return yield* invalid("Unsettled compaction prefix")
         const beforeHistory = yield* session.contextHistory
-        const tail = records.filter((r) => r.seq > boundary && r.type === nativeEventRecord).flatMap((r) => {
-          const event = decodeSessionEvent(r.data)
-          return Result.isSuccess(event) ? [event.success] : []
-        })
+        const tail = yield* projectSessionHistory(records.filter((r) => r.seq > boundary))
         const original = Prompt.make(request.prompt)
         const systems = original.content.filter((message) => message.role === "system")
         const projected = (summary: string): LlmRequest => ({

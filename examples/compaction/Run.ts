@@ -43,7 +43,12 @@ const program = Effect.scoped(Effect.gen(function*() {
           },
           { type: "finish", reason: "stop", usage: { inputTokens: {}, outputTokens: {} } }
         ]),
-      streamText: () => Stream.empty
+      streamText: () =>
+        Stream.make({ type: "text-delta", id: "reply", delta: "Acknowledged." }, {
+          type: "finish",
+          reason: "stop",
+          usage: { inputTokens: {}, outputTokens: {} }
+        })
     }))
   const session = yield* (yield* app.registry.get(SessionManager)).create
   const loop = yield* app.registry.get(AgentLoop)

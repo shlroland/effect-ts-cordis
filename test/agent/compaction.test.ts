@@ -20,8 +20,39 @@ import { memorySessionPersistencePlugin } from "@etsc/session-persistence"
 import * as Uuid from "@etsc/shared/Uuid"
 import { expect, test } from "bun:test"
 import { Deferred, Effect, Fiber, Schema, Stream } from "effect"
-import { AiError, LanguageModel, type Prompt } from "effect/ai"
+import { AiError, LanguageModel, type Prompt, type Response } from "effect/ai"
 import { randomUUID } from "node:crypto"
+
+function makeModel(options: {
+  generateText: Parameters<typeof LanguageModel.make>[0]["generateText"]
+  streamText?: Parameters<typeof LanguageModel.make>[0]["streamText"] | undefined
+}) {
+  return LanguageModel.make({
+    generateText: options.generateText,
+    streamText: options.streamText ?? ((request) =>
+      Stream.unwrap(Effect.map(options.generateText(request), (parts) => {
+        const frames: Array<Response.StreamPartEncoded> = parts.flatMap(
+          (part, index): Array<Response.StreamPartEncoded> => {
+            switch (part.type) {
+              case "text":
+                return [{ type: "text-delta", id: String(index), delta: part.text }]
+              case "reasoning":
+                return [{ type: "reasoning-delta", id: String(index), delta: part.text }]
+              case "tool-call":
+              case "finish":
+                return [part]
+              default:
+                return []
+            }
+          }
+        )
+        if (!parts.some((part) => part.type === "finish")) {
+          frames.push({ type: "finish", reason: "stop", usage: { inputTokens: {}, outputTokens: {} } })
+        }
+        return Stream.fromIterable(frames)
+      })))
+  })
+}
 
 const budget = { contextWindow: 100_000, outputReserve: 1000 }
 const options = {
@@ -61,7 +92,7 @@ const addTurn = Effect.fnUntraced(function*(session: Session, text: string) {
 })
 const request: LlmRequest = { ...selection, prompt: "", tools: [] }
 const summaryModel = (summary: string, onInput: (prompt: Prompt.Prompt) => void = () => {}) =>
-  LanguageModel.make({
+  makeModel({
     generateText: ({ prompt }) =>
       Effect.sync(() => {
         onInput(prompt)
@@ -70,8 +101,7 @@ const summaryModel = (summary: string, onInput: (prompt: Prompt.Prompt) => void 
           reason: "stop",
           usage: { inputTokens: {}, outputTokens: {} }
         }]
-      }),
-    streamText: () => Stream.empty
+      })
   })
 
 test("manual compaction merges old summaries, retains raw history, drives model requests and respects rollback", async () => {
@@ -90,7 +120,7 @@ test("manual compaction merges old summaries, retains raw history, drives model 
     expect((yield* compact.compact(session, request, budget)).kind).toBe("committed")
     expect(seen.at(-1)).toContain("Retained goal and decisions")
     expect(yield* session.contextHistory).toHaveLength(3)
-    const next = yield* LanguageModel.make({
+    const next = yield* makeModel({
       generateText: ({ prompt }) =>
         Effect.sync(() => {
           const text = JSON.stringify(prompt)
@@ -98,8 +128,7 @@ test("manual compaction merges old summaries, retains raw history, drives model 
           expect(text).not.toContain("A".repeat(100))
           expect(text).not.toContain("B".repeat(100))
           return [{ type: "text", text: "Done" }]
-        }),
-      streamText: () => Stream.empty
+        })
     })
     yield* llm.registerProvider("main", () => Effect.succeed(next))
     const last = TurnId.make(randomUUID())
@@ -142,7 +171,7 @@ test("busy and stale compaction do not publish partial summaries", async () => {
     })
     const entered = yield* Deferred.make<void>()
     const release = yield* Deferred.make<void>()
-    const model = yield* LanguageModel.make({
+    const model = yield* makeModel({
       generateText: () =>
         Effect.gen(function*() {
           yield* Deferred.succeed(entered, undefined)
@@ -152,8 +181,7 @@ test("busy and stale compaction do not publish partial summaries", async () => {
             reason: "stop",
             usage: { inputTokens: {}, outputTokens: {} }
           }]
-        }),
-      streamText: () => Stream.empty
+        })
     })
     yield* llm.registerProvider("summary", () => Effect.succeed(model))
     const fiber = yield* compact.compact(session, request, budget).pipe(Effect.result, Effect.forkChild)
@@ -176,7 +204,7 @@ test("overflow recovery retries the same step once without duplicating the input
     yield* addTurn(session, "A".repeat(500))
     yield* addTurn(session, "B")
     let calls = 0
-    const main = yield* LanguageModel.make({
+    const main = yield* makeModel({
       generateText: ({ prompt }) =>
         Effect.gen(function*() {
           calls++
@@ -189,8 +217,7 @@ test("overflow recovery retries the same step once without duplicating the input
           }
           expect(JSON.stringify(prompt)).toContain("Previous work")
           return [{ type: "text", text: "Recovered" }]
-        }),
-      streamText: () => Stream.empty
+        })
     })
     yield* llm.registerProvider("main", () => Effect.succeed(main))
     expect(yield* compact.withAutomatic(loop.runTurn({ ...selection, session, text: "Continue" }), budget)).toBe(
@@ -208,9 +235,8 @@ test("cancellation releases the turn permit and leaves the original context", as
     yield* addTurn(session, "Keep")
     const before = yield* session.contextHistory
     const entered = yield* Deferred.make<void>()
-    const model = yield* LanguageModel.make({
-      generateText: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
-      streamText: () => Stream.empty
+    const model = yield* makeModel({
+      generateText: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
     })
     yield* llm.registerProvider("summary", () => Effect.succeed(model))
     const fiber = yield* compact.compact(session, request, budget).pipe(Effect.forkChild)
@@ -228,7 +254,7 @@ for (const scenario of ["empty", "length", "call-limit", "no-shrink"] as const) 
       yield* addTurn(session, "A".repeat(scenario === "call-limit" ? 10_000 : 500))
       yield* addTurn(session, "Keep")
       const before = yield* session.records
-      const model = yield* LanguageModel.make({
+      const model = yield* makeModel({
         generateText: ({ prompt }) =>
           Effect.succeed([
             {
@@ -240,8 +266,7 @@ for (const scenario of ["empty", "length", "call-limit", "no-shrink"] as const) 
               reason: scenario === "length" ? "length" : "stop",
               usage: { inputTokens: {}, outputTokens: {} }
             }
-          ]),
-        streamText: () => Stream.empty
+          ])
       })
       yield* llm.registerProvider("summary", () => Effect.succeed(model))
       expect(yield* compact.compact(session, request, budget).pipe(Effect.flip)).toMatchObject({ _tag: "SessionError" })
@@ -289,7 +314,7 @@ for (const scenario of ["overflow-again", "output-limit", "streamed-overflow"] a
         method: "generateText",
         reason: new AiError.InvalidRequestError({ metadata: { test: { errorCode: "context_length_exceeded" } } })
       })
-      const main = yield* LanguageModel.make({
+      const main = yield* makeModel({
         generateText: () =>
           Effect.gen(function*() {
             requests++
@@ -302,8 +327,10 @@ for (const scenario of ["overflow-again", "output-limit", "streamed-overflow"] a
             }
             return yield* overflow
           }),
-        streamText: () =>
-          Stream.make({ type: "text-delta", id: "x", delta: "Visible" }).pipe(Stream.concat(Stream.fail(overflow)))
+        streamText: scenario !== "streamed-overflow" ?
+          undefined :
+          () =>
+            Stream.make({ type: "text-delta", id: "x", delta: "Visible" }).pipe(Stream.concat(Stream.fail(overflow)))
       })
       yield* llm.registerProvider("main", () => Effect.succeed(main))
       const run = loop.runTurn({ ...selection, session, text: "Continue" })
@@ -334,7 +361,7 @@ test("overflow after tool execution retries only the model step", async () => {
       run: () => Effect.sync(() => ++executions)
     })
     let requests = 0
-    const main = yield* LanguageModel.make({
+    const main = yield* makeModel({
       generateText: ({ prompt }) =>
         Effect.gen(function*() {
           requests++
@@ -348,8 +375,7 @@ test("overflow after tool execution retries only the model step", async () => {
           }
           expect(prompt.content.at(-1)).toMatchObject({ role: "tool", content: [{ id: "count-1", result: 1 }] })
           return [{ type: "text", text: "Done" }]
-        }),
-      streamText: () => Stream.empty
+        })
     })
     yield* llm.registerProvider("main", () => Effect.succeed(main))
     expect(yield* compact.withAutomatic(loop.runTurn({ ...selection, session, text: "Count once" }), budget)).toBe(
@@ -369,7 +395,7 @@ test("proactive compaction consumes the step's recovery allowance", async () => 
     const model = yield* summaryModel("Old work")
     yield* llm.registerProvider("summary", () => Effect.succeed(model))
     let requests = 0
-    const main = yield* LanguageModel.make({
+    const main = yield* makeModel({
       generateText: () =>
         Effect.gen(function*() {
           requests++
@@ -378,8 +404,7 @@ test("proactive compaction consumes the step's recovery allowance", async () => 
             method: "generateText",
             reason: new AiError.InvalidRequestError({ metadata: { test: { errorCode: "context_length_exceeded" } } })
           })
-        }),
-      streamText: () => Stream.empty
+        })
     })
     yield* llm.registerProvider("main", () => Effect.succeed(main))
     yield* compact.withAutomatic(loop.runTurn({ ...selection, session, text: "Continue" }), {
@@ -422,4 +447,48 @@ test("session, turn and compaction IDs use the injected UUID service", async () 
       })
     }))
   )
+})
+
+test("overflow after admitting a streamed tool call never retries that step", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm, loop, tools } = yield* setup()
+    yield* addTurn(session, "A".repeat(500))
+    yield* addTurn(session, "Keep")
+    let summaries = 0
+    const summary = yield* summaryModel("Old work", () => summaries++)
+    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    const executed = yield* Deferred.make<void>()
+    let executions = 0
+    yield* tools.register({
+      name: "count",
+      description: "Count once",
+      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+      run: () =>
+        Effect.gen(function*() {
+          executions++
+          yield* Deferred.succeed(executed, undefined)
+          return executions
+        })
+    })
+    let requests = 0
+    const overflow = new AiError.AiError({
+      module: "test",
+      method: "streamText",
+      reason: new AiError.InvalidRequestError({ metadata: { test: { errorCode: "context_length_exceeded" } } })
+    })
+    const model = yield* LanguageModel.make({
+      generateText: () => Effect.die("AgentLoop must stream"),
+      streamText: () => {
+        requests++
+        return Stream.make({ type: "tool-call", id: "count-1", name: "count", params: {} }).pipe(
+          Stream.concat(Stream.fromEffect(Deferred.await(executed)).pipe(Stream.flatMap(() => Stream.fail(overflow))))
+        )
+      }
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(model))
+    yield* compact.withAutomatic(loop.runTurn({ ...selection, session, text: "Count" }), budget).pipe(Effect.flip)
+    expect(executions).toBe(1)
+    expect(requests).toBe(1)
+    expect(summaries).toBe(0)
+  })))
 })

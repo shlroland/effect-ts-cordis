@@ -1,4 +1,4 @@
-import { Tools } from "@etsc/agent-runtime"
+import { ToolError, Tools } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Instance } from "@etsc/core"
 import { expect, test } from "bun:test"
@@ -55,12 +55,14 @@ test("tool handlers receive only validated inputs, including transformed async r
             typeof value === "string" ? { value: value.trim() } : { issues: [{ message: "expected string" }] }
         }
       },
+      beforeRun: (text) => text === "blocked" ? Effect.fail(new ToolError({ message: "Tool denied" })) : Effect.void,
       run: (text) => {
         seen.push(text)
         return Effect.succeed(text.toUpperCase())
       }
     })
     expect((yield* Effect.flip(tools.execute("trim", 42))).message).toContain("expected string")
+    expect((yield* Effect.flip(tools.execute("trim", "  blocked  "))).message).toBe("Tool denied")
     expect(yield* tools.execute("trim", "  hello ")).toBe("HELLO")
     expect(seen).toEqual(["hello"])
     const listed = yield* tools.list
@@ -74,7 +76,7 @@ test("scoped tool resolution shares native registrations and drops replaced entr
   const child = {}
   const registry = makeTools({
     adapt: (tool) => tool,
-    execute: (tool, input) => tool.run(input),
+    execute: (tool, input, execution) => tool.run(input, execution),
     scopeChainOf: (scope) => scope === undefined ? [] : scope === child ? [child, parent] : [scope]
   })
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
@@ -90,7 +92,13 @@ test("scoped tool resolution shares native registrations and drops replaced entr
     expect(registry.view(child).visible.has("echo")).toBe(false)
     expect(yield* registry.service.execute("echo", "global input")).toBe("global input")
 
-    const scopedTool = { name: "echo", description: "Scoped", inputSchema: {}, run: () => Effect.succeed("scoped") }
+    const scopedTool = {
+      name: "echo",
+      description: "Scoped",
+      inputSchema: {},
+      parallelSafe: false,
+      run: () => Effect.succeed("scoped")
+    }
     const removeScoped = registry.insert(scopedTool, child)
     registry.insert({ ...scopedTool, name: "conditional" }, child)
     const signal = new AbortController().signal

@@ -10,10 +10,11 @@ import {
 } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
-import { Deferred, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Queue, Schema, Scope, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
+import { modelStream } from "./model-stream.ts"
 
 const profileDir = join(import.meta.dir, "profile")
 const selection = { provider: "test", model: "test-model" }
@@ -26,8 +27,9 @@ test("AgentLoop builds its next prompt from the retained history after a revert"
     const llm = yield* launched.registry.get(Llm)
     let requests = 0
     const model = yield* LanguageModel.make({
-      generateText: ({ prompt }) =>
-        Effect.sync(() => {
+      generateText: () => Effect.die("Expected a streaming request"),
+      streamText: ({ prompt }) =>
+        modelStream(Effect.sync(() => {
           requests++
           if (requests === 2) return [{ type: "tool-call", id: "old", name: "uppercase", params: { text: "old" } }]
           if (requests === 3) {
@@ -41,9 +43,8 @@ test("AgentLoop builds its next prompt from the retained history after a revert"
             ])
             expect(prompt.content).toHaveLength(4)
           }
-          return [{ type: "text", text: `Reply ${requests}` }]
-        }),
-      streamText: () => Stream.empty
+          return [{ type: "text-delta", id: "reply", delta: `Reply ${requests}` }]
+        }))
     })
     yield* llm.registerProvider("test", () => Effect.succeed(model))
     yield* loop.runTurn({ ...selection, session, text: "Keep this." })
@@ -66,8 +67,9 @@ test("AgentLoop returns tool results with their call IDs and replays them on the
     const session = yield* sessions.create
     let requests = 0
     const model = yield* LanguageModel.make({
-      generateText: ({ prompt, tools }) =>
-        Effect.sync(() => {
+      generateText: () => Effect.die("Expected a streaming request"),
+      streamText: ({ prompt, tools }) =>
+        modelStream(Effect.sync(() => {
           expect(prompt.content[0]).toMatchObject({ role: "system", content: "You are a concise assistant." })
           expect(tools.map(({ name }) => name)).toEqual(["uppercase"])
           requests++
@@ -92,9 +94,8 @@ test("AgentLoop returns tool results with their call IDs and replays them on the
             expect(prompt.content[4]).toMatchObject({ role: "assistant", content: [{ text: "The result is HELLO." }] })
             expect(prompt.content[5]).toMatchObject({ role: "user", content: [{ text: "What was the result?" }] })
           }
-          return [{ type: "text", text: "The result is HELLO." }]
-        }),
-      streamText: () => Stream.empty
+          return [{ type: "text-delta", id: "reply", delta: "The result is HELLO." }]
+        }))
     })
     yield* llm.registerProvider("test", () => Effect.succeed(model))
     expect(yield* loop.runTurn({ ...selection, session, text: "Uppercase hello." })).toBe("The result is HELLO.")
@@ -112,14 +113,14 @@ test("AgentLoop returns tool results with their call IDs and replays them on the
   })))
 })
 
-test("AgentLoop rejects a replaced tool for the current step and offers its replacement on the next step", async () => {
+test("AgentLoop rejects a tool replaced while its pre-execution check waits and offers its replacement on the next step", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { launched } = yield* boot({ profileDir })
     const loop = yield* launched.registry.get(AgentLoop)
     const llm = yield* launched.registry.get(Llm)
     const tools = yield* launched.registry.get(Tools)
     const session = yield* (yield* launched.registry.get(SessionManager)).create
-    const generating = yield* Deferred.make<void>()
+    const checking = yield* Deferred.make<void>()
     const replaced = yield* Deferred.make<void>()
     const owner = yield* Scope.fork(yield* Effect.scope)
     const executed: Array<string> = []
@@ -128,6 +129,10 @@ test("AgentLoop rejects a replaced tool for the current step and offers its repl
         name: "echo",
         description: `${version} echo`,
         inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ text: Schema.String })),
+        beforeRun: () =>
+          version === "Original"
+            ? Deferred.succeed(checking, undefined).pipe(Effect.andThen(Deferred.await(replaced)))
+            : Effect.void,
         run: ({ text }) =>
           Effect.sync(() => {
             const result = `${version}: ${text}`
@@ -139,14 +144,13 @@ test("AgentLoop rejects a replaced tool for the current step and offers its repl
 
     let requests = 0
     const model = yield* LanguageModel.make({
-      generateText: ({ prompt, tools }) =>
-        Effect.gen(function*() {
+      generateText: () => Effect.die("Expected a streaming request"),
+      streamText: ({ prompt, tools }) =>
+        modelStream(Effect.sync(() => {
           expect(tools.map(({ name }) => name)).toEqual(["uppercase", "echo"])
           requests++
           if (requests === 1) {
             expect(tools[1]?.description).toBe("Original echo")
-            yield* Deferred.succeed(generating, undefined)
-            yield* Deferred.await(replaced)
             return [
               { type: "tool-call", id: "old", name: "echo", params: { text: "old input" } },
               { type: "tool-call", id: "other", name: "uppercase", params: { text: "other" } }
@@ -167,13 +171,12 @@ test("AgentLoop rejects a replaced tool for the current step and offers its repl
             role: "tool",
             content: [{ id: "new", isFailure: false, result: "Replacement: new input" }]
           })
-          return [{ type: "text", text: "Done." }]
-        }),
-      streamText: () => Stream.empty
+          return [{ type: "text-delta", id: "reply", delta: "Done." }]
+        }))
     })
     yield* llm.registerProvider("test", () => Effect.succeed(model))
     const turn = yield* loop.runTurn({ ...selection, session, text: "Use echo." }).pipe(Effect.forkChild)
-    yield* Deferred.await(generating)
+    yield* Deferred.await(checking)
     yield* Scope.close(owner, Exit.void)
     yield* register("Replacement")
     yield* Deferred.succeed(replaced, undefined)
@@ -187,64 +190,78 @@ test("AgentLoop rejects a replaced tool for the current step and offers its repl
   })))
 })
 
-test("a cancelled tool step records all results and replays them on the next turn", async () => {
-  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
-    const { launched } = yield* boot({ profileDir })
-    const loop = yield* launched.registry.get(AgentLoop)
-    const sessions = yield* launched.registry.get(SessionManager)
-    const llm = yield* launched.registry.get(Llm)
-    const tools = yield* launched.registry.get(Tools)
-    const session = yield* sessions.create
-    const entered = yield* Deferred.make<void>()
-    let laterExecutions = 0
-    yield* tools.register({
-      name: "wait",
-      description: "Block until cancelled",
-      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
-      run: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
-    })
-    const model = yield* LanguageModel.make({
-      generateText: ({ prompt }) =>
-        Effect.sync(() => {
-          if (prompt.content.length === 2) {
-            return [
+for (const ending of ["cancelled", "failed"] as const) {
+  test(`a ${ending} model stream settles admitted tools and replays their results`, async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { launched } = yield* boot({ profileDir })
+      const loop = yield* launched.registry.get(AgentLoop)
+      const sessions = yield* launched.registry.get(SessionManager)
+      const llm = yield* launched.registry.get(Llm)
+      const tools = yield* launched.registry.get(Tools)
+      const session = yield* sessions.create
+      const entered = yield* Deferred.make<void>()
+      const admitted = yield* Deferred.make<void>()
+      const failStream = yield* Deferred.make<void>()
+      let laterExecutions = 0
+      yield* tools.register({
+        name: "wait",
+        description: "Block until cancelled",
+        inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+        run: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
+      })
+      const model = yield* LanguageModel.make({
+        generateText: () => Effect.die("Expected a streaming request"),
+        streamText: ({ prompt }) =>
+          prompt.content.length === 2
+            ? Stream.make(
               { type: "tool-call", id: "done", name: "uppercase", params: { text: "done" } },
               { type: "tool-call", id: "pending", name: "wait", params: {} },
               { type: "tool-call", id: "not-started", name: "later", params: {} }
-            ]
-          }
-          expect(prompt.content[3]).toMatchObject({
-            role: "tool",
-            content: [
-              { id: "done", isFailure: false, result: "DONE" },
-              { id: "pending", isFailure: true, result: "Tool call did not complete" },
-              { id: "not-started", isFailure: true, result: "Tool call did not complete" }
-            ]
-          })
-          return [{ type: "text", text: "Recovered." }]
-        }),
-      streamText: () => Stream.empty
-    })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
-    yield* tools.register({
-      name: "later",
-      description: "Runs after the wait tool",
-      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
-      run: () => Effect.sync(() => ++laterExecutions)
-    })
-    const turn = yield* loop.runTurn({ ...selection, session, text: "Wait." }).pipe(Effect.forkChild)
-    yield* Deferred.await(entered)
-    yield* Fiber.interrupt(turn)
-    expect((yield* session.history).slice(-4)).toMatchObject([
-      { kind: "tool-result", id: "done", result: { kind: "success", value: "DONE" } },
-      { kind: "tool-result", id: "pending", result: { kind: "failure" } },
-      { kind: "tool-result", id: "not-started", result: { kind: "failure" } },
-      { kind: "turn-failed" }
-    ])
-    expect(laterExecutions).toBe(0)
-    expect(yield* loop.runTurn({ ...selection, session, text: "Continue." })).toBe("Recovered.")
-  })))
-})
+            ).pipe(Stream.concat(Stream.fromEffect(
+              Deferred.succeed(admitted, undefined).pipe(
+                Effect.andThen(Deferred.await(failStream)),
+                Effect.as({ type: "error", error: new Error("Model connection lost") } as const)
+              )
+            )))
+            : modelStream(Effect.sync(() => {
+              expect(prompt.content[3]).toMatchObject({
+                role: "tool",
+                content: [
+                  { id: "done", isFailure: false, result: "DONE" },
+                  { id: "pending", isFailure: true, result: expect.stringContaining("outcome unknown") },
+                  { id: "not-started", isFailure: true, result: "Tool call did not start" }
+                ]
+              })
+              return [{ type: "text-delta", id: "reply", delta: "Recovered." }]
+            }))
+      })
+      yield* llm.registerProvider("test", () => Effect.succeed(model))
+      yield* tools.register({
+        name: "later",
+        description: "Runs after the wait tool",
+        inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+        run: () => Effect.sync(() => ++laterExecutions)
+      })
+      const turn = yield* loop.runTurn({ ...selection, session, text: "Wait." }).pipe(Effect.forkChild)
+      yield* Deferred.await(entered)
+      yield* Deferred.await(admitted)
+      if (ending === "failed") {
+        yield* Deferred.succeed(failStream, undefined)
+        expect(yield* Effect.flip(Fiber.join(turn))).toMatchObject({ message: "Model connection lost" })
+      } else {
+        yield* Fiber.interrupt(turn)
+      }
+      expect((yield* session.history).slice(-4)).toMatchObject([
+        { kind: "tool-result", id: "done", result: { kind: "success", value: "DONE" } },
+        { kind: "tool-result", id: "pending", result: { kind: "failure" } },
+        { kind: "tool-result", id: "not-started", result: { kind: "failure" } },
+        { kind: "turn-failed" }
+      ])
+      expect(laterExecutions).toBe(0)
+      expect(yield* loop.runTurn({ ...selection, session, text: "Continue." })).toBe("Recovered.")
+    })))
+  })
+}
 
 test("cancelling a turn records its partial reply and a late cancellation leaves the next turn running", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
@@ -256,21 +273,22 @@ test("cancelling a turn records its partial reply and a late cancellation leaves
     const releaseNext = yield* Deferred.make<void>()
     const output: Array<OutputDelta> = []
     const model = yield* LanguageModel.make({
-      generateText: ({ prompt }) =>
-        Effect.gen(function*() {
-          expect(prompt.content[2]).toMatchObject({ role: "assistant", content: [{ text: "Partial reply" }] })
-          yield* Deferred.succeed(nextStarted, undefined)
-          yield* Deferred.await(releaseNext)
-          return [{ type: "text", text: "Continued." }]
-        }),
-      streamText: () =>
-        Stream.make(
-          { type: "reasoning-delta", id: "reasoning", delta: "Considering" },
-          { type: "text-delta", id: "reply", delta: "Partial " },
-          { type: "text-delta", id: "reply", delta: "reply" }
-        ).pipe(
-          Stream.concat(Stream.fromEffect(Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never))))
-        )
+      generateText: () => Effect.die("Expected a streaming request"),
+      streamText: ({ prompt }) =>
+        prompt.content.length === 2
+          ? Stream.make(
+            { type: "reasoning-delta", id: "reasoning", delta: "Considering" },
+            { type: "text-delta", id: "reply", delta: "Partial " },
+            { type: "text-delta", id: "reply", delta: "reply" }
+          ).pipe(
+            Stream.concat(Stream.fromEffect(Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never))))
+          )
+          : modelStream(Effect.gen(function*() {
+            expect(prompt.content[2]).toMatchObject({ role: "assistant", content: [{ text: "Partial reply" }] })
+            yield* Deferred.succeed(nextStarted, undefined)
+            yield* Deferred.await(releaseNext)
+            return [{ type: "text-delta", id: "reply", delta: "Continued." }]
+          }))
     })
     yield* llm.registerProvider("test", () => Effect.succeed(model))
     const agent = yield* agents.create(selection)
@@ -323,7 +341,7 @@ test("cancelling a turn records its partial reply and a late cancellation leaves
       { kind: "turn-ended", turnId: activeTurn, status: "interrupted" },
       { kind: "turn-started", turnId: nextTurn },
       { kind: "user", text: "Continue." },
-      { kind: "assistant", text: "Continued." },
+      { kind: "assistant", text: "Continued.", content: [{ type: "text", text: "Continued." }] },
       { kind: "turn-ended", turnId: nextTurn, status: "completed" }
     ])
   })))
@@ -345,8 +363,8 @@ test("the final model step cannot start a tool whose result would need another s
       run: () => Effect.sync(() => ++executions)
     })
     const model = yield* LanguageModel.make({
-      generateText: () => Effect.succeed([{ type: "tool-call", id: "excess", name: "count", params: {} }]),
-      streamText: () => Stream.empty
+      generateText: () => Effect.die("Expected a streaming request"),
+      streamText: () => modelStream(Effect.succeed([{ type: "tool-call", id: "excess", name: "count", params: {} }]))
     })
     yield* llm.registerProvider("test", () => Effect.succeed(model))
     const failure = yield* Effect.flip(loop.runTurn({ ...selection, session, text: "Count.", maxSteps: 1 }))
@@ -355,4 +373,83 @@ test("the final model step cannot start a tool whose result would need another s
     expect(yield* session.history).toEqual([{ kind: "user", text: "Count." }, { kind: "turn-failed" }])
     expect((yield* session.records).at(-1)?.data).toMatchObject({ kind: "turn-ended", status: "failed" })
   })))
+})
+
+test("parallel-safe tools overlap within the limit and exclusive calls preserve barriers", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { launched } = yield* boot({ profileDir })
+      const loop = yield* launched.registry.get(AgentLoop)
+      const llm = yield* launched.registry.get(Llm)
+      const tools = yield* launched.registry.get(Tools)
+      const session = yield* (yield* launched.registry.get(SessionManager)).create
+      const entered = yield* Queue.unbounded<string>()
+      const release = yield* Deferred.make<void>()
+      let active = 0
+      let maxActive = 0
+      let finished = 0
+      let exclusiveFinished = false
+      yield* tools.register({
+        name: "parallel",
+        description: "Work that can overlap",
+        inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ label: Schema.String })),
+        parallelSafe: true,
+        run: ({ label }) =>
+          Effect.gen(function*() {
+            if (label === "after") expect(exclusiveFinished).toBe(true)
+            active++
+            maxActive = Math.max(active, maxActive)
+            if (label !== "fast" && label !== "after") {
+              yield* Queue.offer(entered, label)
+              yield* Deferred.await(release)
+            }
+            active--
+            finished++
+            return label
+          })
+      })
+      yield* tools.register({
+        name: "exclusive",
+        description: "Work that requires an empty batch",
+        inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+        run: () =>
+          Effect.sync(() => {
+            expect(active).toBe(0)
+            expect(finished).toBe(6)
+            exclusiveFinished = true
+            return "exclusive"
+          })
+      })
+      const ids = ["slow", "fast", "a", "b", "c", "d", "exclusive", "after"]
+      const model = yield* LanguageModel.make({
+        generateText: () => Effect.die("Expected a streaming request"),
+        streamText: ({ prompt }) =>
+          modelStream(Effect.sync(() => {
+            if (prompt.content.length === 2) {
+              return ids.map((id) => ({
+                type: "tool-call",
+                id,
+                name: id === "exclusive" ? "exclusive" : "parallel",
+                params: id === "exclusive" ? {} : { label: id }
+              }))
+            }
+            expect(prompt.content.at(-1)).toMatchObject({
+              role: "tool",
+              content: ids.map((id) => ({ id, result: id }))
+            })
+            return [{ type: "text-delta", id: "reply", delta: "Done." }]
+          }))
+      })
+      yield* llm.registerProvider("test", () => Effect.succeed(model))
+      const turn = yield* loop.runTurn({ ...selection, session, text: "Run all." }).pipe(Effect.forkChild)
+      yield* Queue.takeN(entered, 4)
+      expect(exclusiveFinished).toBe(false)
+      yield* Deferred.succeed(release, undefined)
+      expect(yield* Fiber.join(turn)).toBe("Done.")
+      expect(maxActive).toBe(4)
+      expect((yield* session.history).filter((event) => event.kind === "tool-result").map(({ id }) => id)[0]).toBe(
+        "fast"
+      )
+    })).pipe(Effect.timeout("3 seconds"))
+  )
 })

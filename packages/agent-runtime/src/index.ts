@@ -94,3 +94,5 @@ export {
 export { toPrompt } from "./AgentPrompt.ts"
 export { compactionRecord } from "./ContextCompaction.ts"
 export { decodeSessionEvent, nativeEventRecord } from "./Session.ts"
+
+export { projectSessionHistory } from "./Session.ts"

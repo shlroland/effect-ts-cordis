@@ -4,6 +4,7 @@ import { expect, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Option, Queue, Schema, Scope, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 import { join } from "node:path"
+import { modelStream } from "./model-stream.ts"
 
 test("agents send turns to their own sessions and stop work when disposed", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
@@ -14,13 +15,14 @@ test("agents send turns to their own sessions and stop work when disposed", asyn
     const sessions = yield* launched.registry.get(SessionManager)
     const entered = yield* Deferred.make<void>()
     const provider = yield* LanguageModel.make({
-      generateText: ({ prompt }) => {
-        const last = prompt.content.at(-1)
-        return last?.role === "user" && last.content.some((part) => part.type === "text" && part.text === "wait")
-          ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
-          : Effect.succeed([{ type: "text", text: "hello" }])
-      },
-      streamText: () => Stream.empty
+      generateText: () => Effect.die("Expected a streaming request"),
+      streamText: ({ prompt }) =>
+        modelStream(Effect.suspend(() => {
+          const last = prompt.content.at(-1)
+          return last?.role === "user" && last.content.some((part) => part.type === "text" && part.text === "wait")
+            ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
+            : Effect.succeed([{ type: "text-delta", id: "reply", delta: "hello" }])
+        }))
     })
     yield* llm.registerProvider("test", () => Effect.succeed(provider))
     const selection = { provider: "test", model: "test-model" }
@@ -42,7 +44,7 @@ test("agents send turns to their own sessions and stop work when disposed", asyn
     expect(yield* first.inbox.list).toEqual([])
     expect(yield* agents.get(first.id)).toBeUndefined()
     expect(yield* Effect.flip(first.send("after disposal"))).toMatchObject({ _tag: "AgentError" })
-    expect(yield* first.session.history).toEqual([
+    expect(yield* first.session.history).toMatchObject([
       { kind: "user", text: "say hello" },
       { kind: "assistant", text: "hello" },
       { kind: "user", text: "wait" },
@@ -68,23 +70,16 @@ test("the driver admits queued submissions in order with their own output callba
     const release = yield* Deferred.make<void>()
     const calls: Array<string> = []
     const provider = yield* LanguageModel.make({
-      generateText: ({ prompt }) =>
-        Effect.gen(function*() {
+      generateText: () => Effect.die("Expected a streaming request"),
+      streamText: ({ prompt }) =>
+        modelStream(Effect.gen(function*() {
           const last = prompt.content.at(-1)
           const part = last?.role === "user" ? last.content[0] : undefined
           const text = part?.type === "text" ? part.text : ""
           calls.push(text)
           yield* Deferred.succeed(entered, undefined)
           yield* Deferred.await(release)
-          return [{ type: "text", text }]
-        }),
-      streamText: ({ prompt }) =>
-        Stream.unwrap(Effect.sync(() => {
-          const last = prompt.content.at(-1)
-          const part = last?.role === "user" ? last.content[0] : undefined
-          const text = part?.type === "text" ? part.text : ""
-          calls.push(text)
-          return Stream.make({ type: "text-delta", id: "reply", delta: text })
+          return [{ type: "text-delta", id: "reply", delta: text }]
         }))
     })
     yield* llm.registerProvider("test", () => Effect.succeed(provider))
@@ -128,12 +123,14 @@ test("agent observers see queue edits and an atomic transition from pending mess
     const modelStarted = yield* Queue.unbounded<void>()
     const release = yield* Deferred.make<void>()
     const provider = yield* LanguageModel.make({
-      generateText: () =>
-        Queue.offer(modelStarted, undefined).pipe(
-          Effect.andThen(Deferred.await(release)),
-          Effect.as([{ type: "text", text: "done" }])
-        ),
-      streamText: () => Stream.empty
+      generateText: () => Effect.die("Expected a streaming request"),
+      streamText: () =>
+        modelStream(
+          Queue.offer(modelStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as([{ type: "text-delta", id: "reply", delta: "done" }])
+          )
+        )
     })
     yield* llm.registerProvider("test", () => Effect.succeed(provider))
     const agent = yield* agents.create({ provider: "test", model: "test-model" })
@@ -201,8 +198,9 @@ test("new and promoted steering enter the current turn after its tool results", 
         Deferred.succeed(toolStarted, undefined).pipe(Effect.andThen(Deferred.await(releaseTool)), Effect.as(null))
     })
     const provider = yield* LanguageModel.make({
-      generateText: ({ prompt }) =>
-        Effect.sync(() => {
+      generateText: () => Effect.die("Expected a streaming request"),
+      streamText: ({ prompt }) =>
+        modelStream(Effect.sync(() => {
           const inputs = prompt.content.flatMap((message) =>
             message.role === "user"
               ? message.content.flatMap((part) => part.type === "text" ? [part.text] : [])
@@ -213,9 +211,8 @@ test("new and promoted steering enter the current turn after its tool results", 
           if (requests.length === 2) {
             expect(prompt.content[3]).toMatchObject({ role: "tool", content: [{ id: "wait" }] })
           }
-          return [{ type: "text", text: `reply ${requests.length}` }]
-        }),
-      streamText: () => Stream.empty
+          return [{ type: "text-delta", id: "reply", delta: `reply ${requests.length}` }]
+        }))
     })
     yield* llm.registerProvider("test", () => Effect.succeed(provider))
     const agent = yield* agents.create({ provider: "test", model: "test-model" })
@@ -257,17 +254,17 @@ test("steering can continue a text reply within the turn's step limit", async ()
     const release = [yield* Deferred.make<void>(), yield* Deferred.make<void>()] as const
     let requests = 0
     const provider = yield* LanguageModel.make({
-      generateText: () =>
-        Effect.gen(function*() {
+      generateText: () => Effect.die("Expected a streaming request"),
+      streamText: () =>
+        modelStream(Effect.gen(function*() {
           const step = requests++
           const started = entered[step]
           const proceed = release[step]
           if (started === undefined || proceed === undefined) throw new Error("Unexpected request past the step limit")
           yield* Deferred.succeed(started, undefined)
           yield* Deferred.await(proceed)
-          return [{ type: "text", text: `reply ${step + 1}` }]
-        }),
-      streamText: () => Stream.empty
+          return [{ type: "text-delta", id: "reply", delta: `reply ${step + 1}` }]
+        }))
     })
     yield* llm.registerProvider("test", () => Effect.succeed(provider))
     const agent = yield* agents.create({ provider: "test", model: "test-model", maxSteps: 2 })
@@ -282,7 +279,7 @@ test("steering can continue a text reply within the turn's step limit", async ()
     expect(yield* steering.await).toBe("reply 2")
     expect(yield* Effect.flip(late.await)).toMatchObject({ _tag: "AgentError" })
     expect(yield* agent.inbox.list).toEqual([])
-    expect(yield* agent.session.history).toEqual([
+    expect(yield* agent.session.history).toMatchObject([
       { kind: "user", text: "first" },
       { kind: "assistant", text: "reply 1" },
       { kind: "user", text: "continue" },

@@ -1,7 +1,7 @@
 import { Cordis } from "@etsc/core"
 import * as Uuid from "@etsc/shared/Uuid"
 import { Effect, Schema } from "effect"
-import { makeTools, type ToolDefinition, ToolError, Tools } from "../Tools.ts"
+import { dispatchTool, makeTools, type ToolDefinition, ToolError, Tools } from "../Tools.ts"
 
 interface CordisToolDefinition {
   readonly name: string
@@ -20,6 +20,8 @@ interface CordisToolDefinition {
 interface ToolRegistration extends ToolDefinition {
   readonly definition: CordisToolDefinition
   readonly when?: (context: unknown) => boolean | Promise<boolean>
+  readonly parallelSafe?: boolean
+  readonly nativeRun?: (input: unknown, check: Effect.Effect<void, ToolError>) => Effect.Effect<Schema.Json, ToolError>
 }
 
 interface ToolSchema {
@@ -107,10 +109,12 @@ export function cordisTools(options: DshToolsOptions) {
       const registry = makeTools<ToolRegistration>({
         onChange,
         scopeChainOf: options.scopeChainOf,
-        adapt: ({ name, description, inputSchema, run }) => ({
+        adapt: ({ name, description, inputSchema, parallelSafe, run }) => ({
           name,
           description,
           inputSchema,
+          parallelSafe,
+          nativeRun: (input, check) => run(input, { check, started: Effect.void }),
           definition: {
             name,
             description,
@@ -119,38 +123,53 @@ export function cordisTools(options: DshToolsOptions) {
             execute: (input, { signal }) => Effect.runPromise(run(input), { signal })
           }
         }),
-        execute: (tool, input, currentStepTools) => {
+        execute: (tool, input, execution, currentStepTools) => {
           const { name, when } = tool
           if (when !== undefined) return Effect.fail(new ToolError({ message: `Unknown tool: ${name}` }))
           const toolSet: ToolSet | undefined = currentStepTools === undefined ? undefined : {
             view(scope) {
               const visible = new Map<string, CordisToolDefinition>()
               if (scope !== undefined) return visible
-              for (const [name, { definition, when }] of currentStepTools()) {
-                if (when === undefined) visible.set(name, definition)
+              for (const [name, entry] of currentStepTools()) {
+                if (entry.when !== undefined) continue
+                const { definition, nativeRun } = entry
+                visible.set(
+                  name,
+                  entry === tool && nativeRun !== undefined
+                    ? {
+                      ...definition,
+                      execute: (input, { signal }) => Effect.runPromise(nativeRun(input, execution.check), { signal })
+                    }
+                    : definition
+                )
               }
               return visible
             }
           }
           return Effect.flatMap(Uuid.v4, (id) =>
-            Effect.tryPromise({
-              try: async (signal) => {
-                const { results } = await selectExecutor().execute({
-                  signal,
-                  calls: [{ type: "tool-call", id, name, arguments: JSON.stringify(input) }],
-                  ...(toolSet === undefined ? {} : { toolSet })
-                })
-                const first = results[0]?.result
-                if (first === undefined || first.isError) {
-                  throw new ToolError({ message: first?.error?.message ?? `Tool failed: ${name}` })
-                }
-                return first.value
-              },
-              catch: (cause) => cause instanceof ToolError ? cause : new ToolError({ message: String(cause) })
-            })).pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(Schema.Json)),
-              Effect.mapError((cause) => cause instanceof ToolError ? cause : new ToolError({ message: cause.message }))
-            )
+            dispatchTool(
+              execution,
+              Effect.tryPromise({
+                try: async (signal) => {
+                  const { results } = await selectExecutor().execute({
+                    signal,
+                    calls: [{ type: "tool-call", id, name, arguments: JSON.stringify(input) }],
+                    ...(toolSet === undefined ? {} : { toolSet })
+                  })
+                  const first = results[0]?.result
+                  if (first === undefined || first.isError) {
+                    throw new ToolError({ message: first?.error?.message ?? `Tool failed: ${name}` })
+                  }
+                  return first.value
+                },
+                catch: (cause) => cause instanceof ToolError ? cause : new ToolError({ message: String(cause) })
+              }).pipe(
+                Effect.flatMap(Schema.decodeUnknownEffect(Schema.Json)),
+                Effect.mapError((cause) =>
+                  cause instanceof ToolError ? cause : new ToolError({ message: cause.message })
+                )
+              )
+            ))
         }
       })
       const registrations = new Set<() => void>()
