@@ -34,7 +34,7 @@ export class Context {
     }
   }
 }
-export { ValidationError } from "./internal/fiberControl.ts"
+export { type CordisEntry, type CordisFiber, ValidationError } from "./internal/fiberControl.ts"
 export { Inject } from "./internal/fiberInject.ts"
 export { Service, symbols as ServiceSymbols } from "./internal/service.ts"
 export { composeError } from "./internal/utils.ts"

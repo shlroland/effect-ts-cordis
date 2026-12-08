@@ -2,6 +2,7 @@ import { Effect, Predicate, Schema, Scope } from "effect"
 import * as Instance from "../../engine/Instance.ts"
 import * as Plugin from "../../engine/Plugin.ts"
 import type { Context } from "./core/types.ts"
+import type { CordisEntry, CordisFiber } from "./fiberControl.ts"
 import { symbols } from "./service.ts"
 import { type CordisEffectResult, isThenable } from "./utils.ts"
 
@@ -76,6 +77,8 @@ export const injectNames = (inject: CordisInject | undefined): ReadonlyArray<str
  */
 export interface PluginOptions {
   readonly inject?: CordisInject
+  /** Bind profile entry identity before the fiber's first lifecycle event. */
+  readonly entry?: (fiber: CordisFiber) => CordisEntry
   /** Resolve loader-owned configuration with the component context before applying its schema. */
   readonly transformConfig?: (ctx: Context, value: unknown) => unknown
 }

@@ -1,12 +1,4 @@
-import { Cordis } from "@etsc/core"
-import {
-  layer,
-  type LoadedProfile,
-  loadProfile,
-  readProfileLayers,
-  resolveDshHome,
-  resolvePackageDirs
-} from "@etsc/loader"
+import { layer, loadProfile, readProfileLayers, resolveDshHome, resolvePackageDirs } from "@etsc/loader"
 import { Deferred, Effect, Option, Schema } from "effect"
 import { basename, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -30,27 +22,6 @@ export class DshStartupError extends Schema.TaggedError<DshStartupError>()("DshS
 export class DshStartupExit extends Schema.TaggedError<DshStartupExit>()("DshStartupExit", {
   code: Schema.Number
 }) {}
-
-// The SDK queries this package inventory after loader.await() resolves.
-const activeEntries = Effect.fnUntraced(function*(loaded: LoadedProfile | undefined) {
-  if (loaded === undefined) return []
-  const entries = []
-  for (const container of yield* loaded.launched.root.children) {
-    const slot = loaded.mounts.get(container.name)
-    if (slot?.dir === undefined) continue
-    for (const plugin of yield* container.children) {
-      if ((yield* plugin.status) === "Active") {
-        entries.push({
-          options: { name: slot.name },
-          disabled: false,
-          fiber: { state: Cordis.FiberState.ACTIVE },
-          parent: { tree: { ctx: { baseUrl: pathToFileURL(join(slot.dir, "package.json")).href } } }
-        })
-      }
-    }
-  }
-  return entries
-})
 
 /** Launch a DSH profile in the caller's scope and expose its requested exit code as an Effect. */
 export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
@@ -83,8 +54,6 @@ export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
   const runtime = yield* Effect.context<never>()
   const runPromise = Effect.runPromiseWith(runtime)
   const runCallback = Effect.runCallbackWith(runtime)
-  const runSync = Effect.runSyncWith(runtime)
-  let loaded: LoadedProfile | undefined
 
   const hostServices = {
     cmdlineArgs: { get: () => args },
@@ -106,10 +75,6 @@ export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
           )
         )
       }
-    },
-    loader: {
-      await: () => runPromise(Deferred.await(ready)),
-      entries: () => runSync(activeEntries(loaded))
     }
   }
 
@@ -121,7 +86,10 @@ export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
       baseUrl: pathToFileURL(installAnchor).href,
       dshHome: profileContext.home,
       name: profileContext.name,
-      hostServices
+      hostServices: (entries) => ({
+        ...hostServices,
+        loader: { await: () => runPromise(Deferred.await(ready)), entries }
+      })
     })
     if (profileLoad.unknown.length > 0) {
       return yield* new UnknownProfilePlugins({ path: join(dir, "cordis.yml"), entries: profileLoad.unknown })
@@ -144,7 +112,6 @@ export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
       )
       const requestedExit = yield* Deferred.poll(exit)
       if (Option.isSome(requestedExit)) return yield* new DshStartupExit({ code: yield* requestedExit.value })
-      loaded = profileLoad
       yield* Deferred.succeed(ready, undefined)
       return { ...profileLoad, awaitExit }
     }).pipe(Effect.ensuring(

@@ -63,12 +63,18 @@ export const resolveCordisConfig = (schema: unknown, value: unknown): unknown =>
   return typeof schema === "function" ? schema(value) : value
 }
 
+export interface CordisEntry {
+  readonly id: string
+  readonly options: { readonly id: string; readonly name: string }
+}
+
 export type CordisFiber = Instance.Instance & {
   readonly uid: number | null
   readonly state: FiberState
   readonly inertia: Promise<void> | undefined
   readonly ctx: Context
   readonly parent: Context
+  readonly entry?: CordisEntry
   readonly runtime?: ComponentRuntime
   readonly config: unknown
   rawConfig: unknown

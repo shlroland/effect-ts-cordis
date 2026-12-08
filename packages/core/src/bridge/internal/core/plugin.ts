@@ -134,6 +134,9 @@ export const createComponentRegistry = (
             transformConfig: options?.transformConfig
           })
           Reflect.set(instance, "ctx", parent.extend({ fiber: instance }))
+          if (options?.entry !== undefined) {
+            Object.defineProperty(instance, "entry", { value: options.entry(handle.instance) })
+          }
           bindCordisStatus(instance, events)
           let runtime = runtimes.get(callback)
           if (runtime === undefined) {

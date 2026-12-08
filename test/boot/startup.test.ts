@@ -1,4 +1,5 @@
 import { boot, bootDsh } from "@etsc/app-boot"
+import { layer, reloadProfile, resolvePackageDirs } from "@etsc/loader"
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -100,6 +101,91 @@ export function apply(ctx) {
         : ["probe-profile", "rejected", "disposed"])
         .toSorted()
     )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("DSH loader discovers profile entries during activation and reconciles their lifecycle events", async () => {
+  const dir = mkdtempSync(join(import.meta.dir, ".profile-"))
+  try {
+    const packages = {
+      "discovery-probe": `
+export const inject = ["loader"]
+export function apply(ctx) {
+  const rows = () => [...ctx.loader.entries()]
+  const initial = rows().map(({ id }) => id)
+  const events = []
+  ctx.on("internal/plugin", (fiber) => {
+    if (fiber.entry?.options.name !== "contributor") return
+    events.push({ id: fiber.entry.id, visible: rows().some((row) => row === fiber.entry) })
+  })
+  ctx.plugin({ name: "contributor", apply() {} })
+  ctx.provide("discoveryProbe", { initial, events, get current() { return rows().map(({ id }) => id) } })
+}
+`,
+      contributor: `
+export function apply(_ctx, config) {
+  if (config?.fail) throw new Error("contributor failed to activate")
+}
+`
+    }
+    for (const [name, code] of Object.entries(packages)) {
+      const pkg = join(dir, "node_modules", name)
+      mkdirSync(pkg, { recursive: true })
+      writeFileSync(join(pkg, "package.json"), JSON.stringify({ name, main: "./index.mjs" }))
+      writeFileSync(join(pkg, "index.mjs"), code)
+    }
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({
+        dependencies: { "discovery-probe": "1.0.0", contributor: "1.0.0" }
+      })
+    )
+    writeFileSync(join(dir, "cordis.yml"), "- id: first\n  name: contributor\n- id: probe\n  name: discovery-probe\n")
+
+    await Effect.runPromise(Effect.scoped(
+      Effect.gen(function*() {
+        const loaded = yield* bootDsh({ profileDir: dir, dshHome: join(dir, "home") })
+        const probe = loaded.launched.cordis.get("discoveryProbe")
+        expect(probe).toMatchObject({ initial: ["first", "probe"], current: ["first", "probe"], events: [] })
+
+        const packageDirs = yield* resolvePackageDirs({ profileDir: dir, installAnchor: join(dir, "package.json") })
+        const first = { id: "first", name: "contributor" }
+        const second = { id: "second", name: "contributor" }
+        const observer = { id: "probe", name: "discovery-probe" }
+        const added = yield* reloadProfile(loaded, { base: [first, observer, second], layers: [], packageDirs })
+        expect(probe).toMatchObject({
+          current: ["first", "probe", "second"],
+          events: [{ id: "second", visible: true }]
+        })
+
+        const rolledBack = yield* reloadProfile(added, {
+          base: [observer, { ...second, config: { fail: true } }],
+          layers: [],
+          packageDirs
+        })
+        expect(rolledBack.rolledBack).toMatchObject([{ id: "second", restored: true }])
+        const rollbackEvents = [
+          { id: "second", visible: true },
+          { id: "first", visible: false },
+          { id: "second", visible: false },
+          { id: "second", visible: true },
+          { id: "second", visible: false },
+          { id: "second", visible: true }
+        ]
+        expect(probe).toMatchObject({
+          current: ["probe", "second"],
+          events: rollbackEvents
+        })
+
+        yield* reloadProfile(rolledBack, { base: [observer], layers: [], packageDirs })
+        expect(probe).toMatchObject({
+          current: ["probe"],
+          events: [...rollbackEvents, { id: "second", visible: false }]
+        })
+      }).pipe(Effect.provide(layer))
+    ))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

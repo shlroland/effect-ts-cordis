@@ -15,6 +15,7 @@ import {
 } from "effect"
 import { createHash } from "node:crypto"
 import { join, sep } from "node:path"
+import { pathToFileURL } from "node:url"
 import {
   evaluate,
   ExpressionError,
@@ -377,7 +378,7 @@ const planSlots = Effect.fnUntraced(function*(
 export const loadProfile = Effect.fnUntraced(function*(
   options: ProfileOptions & {
     /** Services owned by the profile root and available before any entry mounts. */
-    readonly hostServices?: Readonly<Record<string, unknown>>
+    readonly hostServices?: HostServices
   }
 ) {
   const moduleCache = yield* makeModuleCache
@@ -386,10 +387,7 @@ export const loadProfile = Effect.fnUntraced(function*(
     planned.mounted,
     options.name ?? "profile",
     planned.failed,
-    {
-      ...(options.profileContext === undefined ? {} : { profileContext: options.profileContext }),
-      ...options.hostServices
-    },
+    options,
     options.baseUrl
   )
   const failed = new Set(planned.failed.map(({ id }) => id))
@@ -821,7 +819,34 @@ const specOf = (entry: Entry) => ({
 /** Where slots mount: a root instance with the registry and events that serve it. */
 interface ProfileHost extends App.Launched {
   readonly cordis: Cordis.Context
+  readonly entryRows: WeakMap<Instance.Instance, () => LiveProfileEntry | undefined>
 }
+
+interface LiveProfileEntry extends Cordis.CordisEntry {
+  readonly disabled: false
+  readonly fiber: Pick<Cordis.CordisFiber, "state">
+  readonly parent: { readonly tree: { readonly ctx: { readonly baseUrl: string | undefined } } }
+}
+
+type HostServices =
+  | Readonly<Record<string, unknown>>
+  | ((entries: () => ReadonlyArray<LiveProfileEntry>) => Readonly<Record<string, unknown>>)
+
+const entryRow = (slot: MountSlot, fiber: LiveProfileEntry["fiber"]): LiveProfileEntry => ({
+  id: slot.id,
+  options: { id: slot.id, name: slot.name },
+  disabled: false,
+  fiber,
+  parent: {
+    tree: { ctx: { baseUrl: slot.dir === undefined ? undefined : pathToFileURL(join(slot.dir, "package.json")).href } }
+  }
+})
+
+const listLiveEntries = (host: ProfileHost): ReadonlyArray<LiveProfileEntry> =>
+  Effect.runSync(host.root.children).flatMap((container) => {
+    const row = host.entryRows.get(container)?.()
+    return row === undefined ? [] : [row]
+  })
 
 /**
  * Mount one slot under `host.root`. A graph mounts through `Instance.use`. A DSH component mounts through the Cordis
@@ -835,7 +860,20 @@ const mountInto = (host: ProfileHost, slot: MountSlot) => {
       parent: host.root,
       context: slot.context,
       events: host.events
-    }).pipe(Effect.provideService(Registry.Registry, host.registry))
+    }).pipe(
+      Effect.provideService(Registry.Registry, host.registry),
+      Effect.tap((container) =>
+        Effect.sync(() => {
+          if (slot.dir === undefined) return
+          // Keep packaged native graphs in the SDK package inventory when they have an active node.
+          const row = entryRow(slot, { state: Cordis.FiberState.ACTIVE })
+          host.entryRows.set(container, () => {
+            const children = Effect.runSync(container.children)
+            return children.some((child) => Effect.runSync(child.status) === "Active") ? row : undefined
+          })
+        })
+      )
+    )
   }
   // Same shape as a graph mount: a container named after the slot, with the component as its one plugin node.
   // `mountSlot` reads the plugin nodes under the container to see whether the component activated.
@@ -858,6 +896,11 @@ const mountInto = (host: ProfileHost, slot: MountSlot) => {
       const scope = mount.expressionScope
       ctx.plugin(mount.component, mount.config, slot.name, {
         inject,
+        entry: (fiber) => {
+          const row = entryRow(slot, fiber)
+          host.entryRows.set(container, () => fiber.state === Cordis.FiberState.DISPOSED ? undefined : row)
+          return row
+        },
         ...(scope === undefined ? {} : {
           transformConfig: (ctx: Cordis.Context, value: unknown) => {
             try {
@@ -876,7 +919,7 @@ const mountAll = (
   mounted: ReadonlyArray<MountSlot>,
   name: string,
   expressionFailures: Array<ExpressionError>,
-  hostServices: Readonly<Record<string, unknown>>,
+  { hostServices, profileContext }: { readonly hostServices?: HostServices; readonly profileContext?: ProfileContext },
   baseUrl: string | undefined
 ) =>
   Effect.gen(function*() {
@@ -890,8 +933,14 @@ const mountAll = (
     const launch = { root, registry, events, logger, engineContext: EngineContext.make() } satisfies App.Launched
     const cordis = yield* Cordis.Context.from(launch).pipe(Scope.provide(root.scope))
     cordis.baseUrl = baseUrl
-    const host = { ...launch, cordis } satisfies ProfileHost
-    for (const [key, value] of Object.entries(hostServices)) {
+    const host: ProfileHost = { ...launch, cordis, entryRows: new WeakMap() }
+    const services = typeof hostServices === "function" ? hostServices(() => listLiveEntries(host)) : hostServices
+    for (
+      const [key, value] of Object.entries({
+        ...(profileContext === undefined ? {} : { profileContext }),
+        ...services
+      })
+    ) {
       cordis.provide(key, value)
     }
     for (const item of mounted) {
