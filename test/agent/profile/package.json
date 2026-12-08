@@ -4,6 +4,7 @@
   "main": "./Uppercase.ts",
   "dependencies": {
     "@etsc/agent-runtime": "workspace:*",
+    "@etsc/context-compaction": "workspace:*",
     "@etsc/session-persistence": "workspace:*",
     "@etsc/session-persistence-jsonl": "workspace:*"
   }

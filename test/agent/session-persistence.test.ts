@@ -11,7 +11,7 @@ import { modelStream } from "./model-stream.ts"
 
 const installAnchor = join(import.meta.dir, "profile", "package.json")
 
-const makeProfile = Effect.fnUntraced(function*(compression: "none" | "zstd") {
+const makeProfile = Effect.fnUntraced(function*(compression: "none" | "zstd", automaticCompaction = false) {
   const fs = yield* FileSystem.FileSystem
   const profileDir = yield* fs.makeTempDirectoryScoped()
   const root = join(profileDir, "sessions")
@@ -29,6 +29,22 @@ name = "@etsc/session-persistence-jsonl"
 [plugins.config]
 root = ${JSON.stringify(root)}
 ${compression === "none" ? "compression = \"none\"" : ""}
+${
+      automaticCompaction
+        ? `[[plugins]]
+id = "compaction"
+name = "@etsc/context-compaction"
+[plugins.config]
+provider = "test"
+model = "summary"
+summaryWindow = 8000
+summaryOutputReserve = 300
+keepRecentTurns = 1
+[plugins.config.automatic]
+contextWindow = 2820
+outputReserve = 200`
+        : ""
+    }
 `
   )
   return { profile: { profileDir, installAnchor }, root }
@@ -326,6 +342,96 @@ test("compaction survives reopening without its plugin and rollback restores ori
         const session = yield* (yield* launched.registry.get(SessionManager)).resume(saved.id)
         expect(yield* session.contextHistory).toEqual([])
       }))
+    })).pipe(Effect.provide(layer))
+  )
+})
+
+test("a profile enables compaction for agent.send and the next process sends the restored summary", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { profile } = yield* makeProfile("zstd", true)
+      const run = (sessionId?: string) =>
+        Effect.promise(async () => {
+          const command = Bun.spawn([
+            process.execPath,
+            "-e",
+            `
+import { Agents, Llm } from "@etsc/agent-runtime"
+import { boot } from "@etsc/app-boot"
+import { Effect, Stream } from "effect"
+import { LanguageModel } from "effect/ai"
+import assert from "node:assert/strict"
+
+const resume = ${JSON.stringify(sessionId ?? null)}
+const older = "Archived fact ".repeat(88)
+const recent = "Keep this recent turn."
+const trigger = "New detail ".repeat(61)
+const followup = "Continue after restart."
+const summary = "The archived fact was recorded."
+const summaryMessage = "<history-summary>\\n" + summary + "\\n</history-summary>"
+const usage = { inputTokens: {}, outputTokens: {} }
+
+await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+  const { launched } = yield* boot(${JSON.stringify(profile)})
+  const llm = yield* launched.registry.get(Llm)
+  let summaries = 0
+  let requests = 0
+  yield* llm.registerProvider("test", (model) => LanguageModel.make({
+    generateText: ({ prompt }) => Effect.sync(() => {
+      assert.equal(model, "summary")
+      assert.equal(resume, null)
+      assert.ok(JSON.stringify(prompt).includes(older.trim()))
+      summaries++
+      return [
+        { type: "text", text: summary },
+        { type: "finish", reason: "stop", usage }
+      ]
+    }),
+    streamText: ({ prompt }) => Stream.unwrap(Effect.sync(() => {
+      assert.equal(model, "chat")
+      requests++
+      const inputs = prompt.content.flatMap((message) =>
+        message.role === "user" ? message.content.filter((part) => part.type === "text").map((part) => part.text) : []
+      )
+      const last = inputs.at(-1)
+      if (last === trigger) assert.deepEqual(inputs, [summaryMessage, recent, trigger])
+      if (last === followup) assert.deepEqual(inputs, [summaryMessage, recent, trigger, followup])
+      return Stream.make(
+        { type: "text-delta", id: "reply", delta: "Acknowledged" },
+        { type: "finish", reason: "stop", usage }
+      )
+    }))
+  }))
+  const agents = yield* launched.registry.get(Agents)
+  const agent = yield* agents.create({
+    provider: "test",
+    model: "chat",
+    ...(resume === null ? {} : { sessionId: resume })
+  })
+  if (resume === null) {
+    yield* agent.send(older)
+    yield* agent.send(recent)
+    assert.equal(yield* agent.send(trigger), "Acknowledged")
+    assert.equal(requests, 3)
+    assert.equal(summaries, 1)
+  } else {
+    assert.equal(agent.session.id, resume)
+    assert.ok((yield* agent.session.history).some((event) => event.kind === "user" && event.text === older))
+    assert.equal(yield* agent.send(followup), "Acknowledged")
+    assert.equal(requests, 1)
+    assert.equal(summaries, 0)
+  }
+  return agent.session.id
+}))).then(console.log)
+`
+          ], { stdout: "pipe", stderr: "inherit" })
+          const [code, output] = await Promise.all([command.exited, command.stdout.text()])
+          expect(code).toBe(0)
+          return output.trim()
+        })
+      const id = yield* run()
+      expect(id).not.toBe("")
+      expect(yield* run(id)).toBe(id)
     })).pipe(Effect.provide(layer))
   )
 })

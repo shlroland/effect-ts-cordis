@@ -198,7 +198,7 @@ test("busy and stale compaction do not publish partial summaries", async () => {
 
 test("overflow recovery retries the same step once without duplicating the input", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
-    const { session, compact, llm, loop } = yield* setup()
+    const { session, llm, loop } = yield* setup({ automatic: budget })
     const model = yield* summaryModel("Previous work")
     yield* llm.registerProvider("summary", () => Effect.succeed(model))
     yield* addTurn(session, "A".repeat(500))
@@ -220,7 +220,7 @@ test("overflow recovery retries the same step once without duplicating the input
         })
     })
     yield* llm.registerProvider("main", () => Effect.succeed(main))
-    expect(yield* compact.withAutomatic(loop.runTurn({ ...selection, session, text: "Continue" }), budget)).toBe(
+    expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe(
       "Recovered"
     )
     expect(calls).toBe(2)
@@ -302,7 +302,7 @@ test("core commit is idempotent and rejects unsafe boundaries and stale snapshot
 for (const scenario of ["overflow-again", "output-limit", "streamed-overflow"] as const) {
   test(`automatic recovery stops for ${scenario}`, async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
-      const { session, compact, llm, loop } = yield* setup()
+      const { session, llm, loop } = yield* setup({ automatic: budget })
       yield* addTurn(session, "A".repeat(500))
       yield* addTurn(session, "Keep")
       let summaries = 0
@@ -335,10 +335,8 @@ for (const scenario of ["overflow-again", "output-limit", "streamed-overflow"] a
       yield* llm.registerProvider("main", () => Effect.succeed(main))
       const run = loop.runTurn({ ...selection, session, text: "Continue" })
       const output: Array<string> = []
-      yield* compact.withAutomatic(
-        scenario === "streamed-overflow" ? run.pipe(withOutput((delta) => output.push(delta.text))) : run,
-        budget
-      ).pipe(Effect.flip)
+      yield* (scenario === "streamed-overflow" ? run.pipe(withOutput((delta) => output.push(delta.text))) : run)
+        .pipe(Effect.flip)
       expect(summaries).toBe(scenario === "overflow-again" ? 1 : 0)
       expect(requests).toBe(scenario === "overflow-again" ? 2 : scenario === "output-limit" ? 1 : 0)
       if (scenario === "streamed-overflow") expect(output).toEqual(["Visible"])
@@ -348,7 +346,7 @@ for (const scenario of ["overflow-again", "output-limit", "streamed-overflow"] a
 
 test("overflow after tool execution retries only the model step", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
-    const { session, compact, llm, loop, tools } = yield* setup()
+    const { session, llm, loop, tools } = yield* setup({ automatic: budget })
     yield* addTurn(session, "A".repeat(500))
     yield* addTurn(session, "Keep")
     const model = yield* summaryModel("Old work")
@@ -378,7 +376,7 @@ test("overflow after tool execution retries only the model step", async () => {
         })
     })
     yield* llm.registerProvider("main", () => Effect.succeed(main))
-    expect(yield* compact.withAutomatic(loop.runTurn({ ...selection, session, text: "Count once" }), budget)).toBe(
+    expect(yield* loop.runTurn({ ...selection, session, text: "Count once" })).toBe(
       "Done"
     )
     expect(executions).toBe(1)
@@ -389,7 +387,7 @@ test("overflow after tool execution retries only the model step", async () => {
 
 test("proactive compaction consumes the step's recovery allowance", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
-    const { session, compact, llm, loop } = yield* setup()
+    const { session, llm, loop } = yield* setup({ automatic: { contextWindow: 2000, outputReserve: 200 } })
     yield* addTurn(session, "A".repeat(1500))
     yield* addTurn(session, "Keep")
     const model = yield* summaryModel("Old work")
@@ -407,10 +405,7 @@ test("proactive compaction consumes the step's recovery allowance", async () => 
         })
     })
     yield* llm.registerProvider("main", () => Effect.succeed(main))
-    yield* compact.withAutomatic(loop.runTurn({ ...selection, session, text: "Continue" }), {
-      contextWindow: 2000,
-      outputReserve: 200
-    }).pipe(Effect.flip)
+    yield* loop.runTurn({ ...selection, session, text: "Continue" }).pipe(Effect.flip)
     expect(requests).toBe(1)
     expect((yield* session.records).filter((r) => r.type === "plugin:etsc/context-compaction")).toHaveLength(1)
   })))
@@ -451,7 +446,7 @@ test("session, turn and compaction IDs use the injected UUID service", async () 
 
 test("overflow after admitting a streamed tool call never retries that step", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
-    const { session, compact, llm, loop, tools } = yield* setup()
+    const { session, llm, loop, tools } = yield* setup({ automatic: budget })
     yield* addTurn(session, "A".repeat(500))
     yield* addTurn(session, "Keep")
     let summaries = 0
@@ -486,7 +481,7 @@ test("overflow after admitting a streamed tool call never retries that step", as
       }
     })
     yield* llm.registerProvider("main", () => Effect.succeed(model))
-    yield* compact.withAutomatic(loop.runTurn({ ...selection, session, text: "Count" }), budget).pipe(Effect.flip)
+    yield* loop.runTurn({ ...selection, session, text: "Count" }).pipe(Effect.flip)
     expect(executions).toBe(1)
     expect(requests).toBe(1)
     expect(summaries).toBe(0)

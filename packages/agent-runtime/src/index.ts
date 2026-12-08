@@ -26,6 +26,7 @@ export {
   type RunTurnOptions,
   withOutput
 } from "./AgentLoop.ts"
+export type { AgentLoopEvents, ModelRequestError, ModelStep } from "./AgentLoopEvents.ts"
 export {
   type Agent,
   AgentError,
@@ -84,12 +85,7 @@ export const plugin = (entry?: { readonly config?: unknown }) => {
   )
 }
 
-export {
-  AutomaticCompaction,
-  CompactionCommit,
-  type CompactionOutcome,
-  type CompactionSnapshot
-} from "./ContextCompaction.ts"
+export { CompactionCommit, type CompactionOutcome, type CompactionSnapshot } from "./ContextCompaction.ts"
 
 export { toPrompt } from "./AgentPrompt.ts"
 export { compactionRecord } from "./ContextCompaction.ts"

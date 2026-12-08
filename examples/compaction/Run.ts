@@ -1,9 +1,9 @@
 import {
-  AgentLoop,
   agentLoopPlugin,
+  Agents,
+  agentsPlugin,
   Llm,
   llmPlugin,
-  SessionManager,
   sessionManagerPlugin,
   systemPromptPlugin,
   toolsPlugin
@@ -14,6 +14,8 @@ import { memorySessionPersistencePlugin } from "@etsc/session-persistence"
 import { Effect, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 
+const budget = { contextWindow: 16000, outputReserve: 1000 }
+
 const program = Effect.scoped(Effect.gen(function*() {
   const app = yield* App.launch(Plugin.mergeAll(
     memorySessionPersistencePlugin(),
@@ -22,12 +24,14 @@ const program = Effect.scoped(Effect.gen(function*() {
     toolsPlugin(),
     systemPromptPlugin(),
     agentLoopPlugin(),
+    agentsPlugin(),
     contextCompactionPlugin({
       provider: "demo",
       model: "summary",
       summaryWindow: 8000,
       summaryOutputReserve: 500,
-      keepRecentTurns: 1
+      keepRecentTurns: 1,
+      automatic: budget
     })
   ))
   const llm = yield* app.registry.get(Llm)
@@ -50,16 +54,16 @@ const program = Effect.scoped(Effect.gen(function*() {
           usage: { inputTokens: {}, outputTokens: {} }
         })
     }))
-  const session = yield* (yield* app.registry.get(SessionManager)).create
-  const loop = yield* app.registry.get(AgentLoop)
+  const agents = yield* app.registry.get(Agents)
+  const agent = yield* agents.create({ provider: "demo", model: "chat" })
+  const { session } = agent
   for (const text of ["Implement compaction and preserve original history. ".repeat(20), "Keep the latest turn."]) {
-    yield* loop.runTurn({ session, provider: "demo", model: "chat", text })
+    yield* agent.send(text)
   }
   const compaction = yield* app.registry.get(ContextCompaction)
-  const budget = { contextWindow: 16000, outputReserve: 1000 }
   const outcome = yield* compaction.compact(session, { provider: "demo", model: "chat", prompt: "" }, budget)
   yield* Effect.log(outcome.kind, yield* session.contextHistory)
-  yield* compaction.withAutomatic(loop.runTurn({ session, provider: "demo", model: "chat", text: "Continue." }), budget)
+  yield* agent.send("Continue.")
 }))
 
 await Effect.runPromise(program)

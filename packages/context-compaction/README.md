@@ -12,7 +12,23 @@ Include `contextCompactionPlugin(options)` alongside `llmPlugin()` in the applic
 
 Call `compact(session, request, budget)` on an idle Session. The request supplies the actual system messages and tool definitions for budget calculation. Conversation history is always read from the Session; other messages in the supplied request are not substituted for it. The returned outcome is `committed` or `skipped`. A busy Session or failed attempt returns `SessionError`.
 
-Enable automatic compaction explicitly with `compaction.withAutomatic(loop.runTurn(options), budget)`. The wrapper installs a scoped capability consumed by AgentLoop while it holds the turn permit. It does not acquire that permit again. Mounting the plugin alone does not enable automatic compaction. Apply the wrapper where the AgentLoop effect executes; wrapping only a queue submission does not configure an already-running agent worker.
+Set `automatic` to a request budget to enable automatic compaction for native Sessions that use the plugin's Llm service. The plugin registers awaited model-step hooks for its activation scope. AgentLoop holds the turn permit while it waits for compaction and then uses the refreshed request. Applications continue to call `agent.send(text)`.
+
+A TOML profile can enable it alongside the agent runtime and the session persistence plugin.
+
+```toml
+[[plugins]]
+id = "compaction"
+name = "@etsc/context-compaction"
+[plugins.config]
+provider = "deepseek"
+model = "deepseek-flash"
+summaryWindow = 16384
+summaryOutputReserve = 2048
+[plugins.config.automatic]
+contextWindow = 16384
+outputReserve = 2048
+```
 
 ## Options
 
@@ -26,6 +42,7 @@ Enable automatic compaction explicitly with `compaction.withAutomatic(loop.runTu
 | maxCalls             | Maximum summary model calls per logical operation                    | 32               |
 | timeoutMs            | Timeout for the complete operation                                   | 120000           |
 | estimate             | Estimate text and serialized request token costs                     | UTF-8 byte count |
+| automatic            | Request budget for awaited automatic compaction                      | Disabled         |
 
 The request budget requires `contextWindow` and `outputReserve`. `safetyMargin` defaults to 5% of the conversation window. Proactive compaction starts above 90% of available input capacity and aims below 75%. Summary requests separately reserve 5% of their model window.
 

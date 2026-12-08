@@ -1,14 +1,14 @@
-import { Plugin } from "@etsc/core"
+import { Events, Plugin } from "@etsc/core"
 import * as Uuid from "@etsc/shared/Uuid"
-import { Cause, Context, Effect, Exit, Result, Schema, Stream } from "effect"
+import { Cause, Context, Effect, Exit, Option, Result, Schema, Stream } from "effect"
 import { AiError, Prompt } from "effect/ai"
+import type { AgentLoopEvents, ModelRequestError, ModelStep } from "./AgentLoopEvents.ts"
 import { toPrompt } from "./AgentPrompt.ts"
-import { AutomaticCompaction } from "./ContextCompaction.ts"
 import { Llm, type LlmError, type LlmRequest } from "./Llm.ts"
 import {
   ModelLimitReason,
   type Session,
-  type SessionError,
+  SessionError,
   type SessionEvent,
   toolNotStarted,
   toolOutcomeUnknown,
@@ -61,8 +61,7 @@ const TurnOutput = Context.Reference<((delta: OutputDelta) => void) | undefined>
 export const withOutput = (onOutput: (delta: OutputDelta) => void) => Effect.provideService(TurnOutput, onOutput)
 
 type RunTurnError =
-  | AgentLoopError
-  | Effect.Error<ReturnType<typeof Llm.Service.generate>>
+  | ModelRequestError
   | Effect.Error<ReturnType<typeof SystemPrompt.Service.assemble>>
   | Effect.Error<ReturnType<Session["append"]>>
 
@@ -71,10 +70,11 @@ export const AgentLoop = Plugin.service<{
 }>("@etsc/agent-runtime/AgentLoop")
 
 export const agentLoopPlugin = () =>
-  Plugin.effect(AgentLoop, [Llm, SystemPrompt, Tools], function*() {
+  Plugin.effect(AgentLoop, function*() {
     const llm = yield* Llm
     const systemPrompt = yield* SystemPrompt
     const tools = yield* Tools
+    const events = yield* Events.as<AgentLoopEvents>()
 
     const runStep = Effect.fnUntraced(function*(
       { session, provider, model }: RunTurnOptions,
@@ -83,37 +83,30 @@ export const agentLoopPlugin = () =>
     ) {
       const onOutput = yield* TurnOutput
       const instructions = yield* systemPrompt.assemble({ sessionId: session.id, provider, model })
-      const compaction = yield* AutomaticCompaction
-      let prompt = toPrompt(yield* session.contextHistory)
       const stepTools = yield* tools.snapshot
-      let request = {
-        provider,
-        model,
-        prompt: instructions === "" ? prompt : Prompt.prependSystem(prompt, instructions),
-        tools: stepTools.definitions
-      }
-      let attemptedCompaction = false
-      const refresh = Effect.gen(function*() {
-        prompt = toPrompt(yield* session.contextHistory)
-        request = { ...request, prompt: instructions === "" ? prompt : Prompt.prependSystem(prompt, instructions) }
+      const buildRequest = Effect.gen(function*(): Effect.fn.Return<LlmRequest, SessionError> {
+        const prompt = toPrompt(yield* session.contextHistory)
+        return {
+          provider,
+          model,
+          prompt: instructions === "" ? prompt : Prompt.prependSystem(prompt, instructions),
+          tools: stepTools.definitions
+        }
       })
-      if (compaction !== undefined && (yield* compaction.shouldCompact(request))) {
-        attemptedCompaction = true
-        const compacted = yield* Effect.result(compaction.compact(session, request))
-        if (Result.isFailure(compacted)) {
-          yield* Effect.logWarning("Proactive compaction failed", {
-            sessionId: session.id,
-            message: compacted.failure.message
+      let request = yield* buildRequest
+      const modelStep: ModelStep = {
+        session,
+        llm,
+        get request() {
+          return request
+        },
+        refreshRequest: buildRequest.pipe(Effect.tap((next) =>
+          Effect.sync(() => {
+            request = next
           })
-        }
-        yield* refresh
-        if (!(yield* compaction.fits(request))) {
-          return yield* new AgentLoopError({
-            message: Result.isFailure(compacted) ? compacted.failure.message : "Context remains over budget",
-            reason: "context-overflow"
-          })
-        }
+        ))
       }
+      yield* events.serial("etsc/agent/pre-step", modelStep)
       const batch = yield* stepTools.makeBatch<SessionError>()
       const pending = new Map<string, { name: string; started: boolean }>()
       const calls = new Set<string>()
@@ -213,24 +206,9 @@ export const agentLoopPlugin = () =>
         )
       )
       const recoverableConsume = consume.pipe(Effect.catch(Effect.fnUntraced(function*(error) {
-        if (
-          compaction === undefined || attemptedCompaction || blocks.size > 0 || calls.size > 0 ||
-          !(error instanceof AgentLoopError) || error.reason !== "context-overflow"
-        ) return yield* error
-        attemptedCompaction = true
-        const compacted = yield* compaction.compact(session, request).pipe(Effect.mapError((failure) =>
-          new AgentLoopError({
-            message: `${error.message}; compaction failed: ${failure.message}`,
-            reason: "context-overflow"
-          })
-        ))
-        if (compacted.kind !== "committed") {
-          return yield* error
-        }
-        yield* refresh
-        if (!(yield* compaction.fits(request))) {
-          return yield* error
-        }
+        if (blocks.size > 0 || calls.size > 0 || error instanceof SessionError) return yield* error
+        const action = yield* events.bail("etsc/agent/request-error", { step: modelStep, error })
+        if (Option.isNone(action) || action.value !== "retry") return yield* error
         pendingParams.clear()
         finished = false
         return yield* consume
@@ -249,9 +227,7 @@ export const agentLoopPlugin = () =>
         yield* Effect.raceFirst(
           recoverableConsume.pipe(
             Effect.andThen(finish),
-            Effect.onError(() =>
-              batch.stop
-            )
+            Effect.onError(() => batch.stop)
           ),
           batch.awaitFailure
         )
@@ -342,4 +318,4 @@ export const agentLoopPlugin = () =>
         }))
       }
     }
-  })
+  }).pipe(Plugin.requires([Llm, SystemPrompt, Tools]))
