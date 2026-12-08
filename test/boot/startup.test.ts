@@ -1,4 +1,4 @@
-import { boot } from "@etsc/app-boot"
+import { boot, bootDsh } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -40,6 +40,66 @@ export const plugin = () => Plugin.mergeAll(
       expect(error._tag).toBe("ChildFailed")
       expect(readFileSync(marker, "utf8")).toBe("released")
     })))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test.each(["ready", "failed", "exited"])("signals DSH startup outcome to the plugin (%s)", async (outcome) => {
+  const dir = mkdtempSync(join(import.meta.dir, ".profile-"))
+  try {
+    const plugin = join(dir, "node_modules", "boot-probe")
+    const marker = join(dir, "lifecycle")
+    mkdirSync(plugin, { recursive: true })
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: { "boot-probe": "1.0.0" } }))
+    writeFileSync(join(dir, "cordis.yml"), "- id: probe\n  name: boot-probe\n")
+    writeFileSync(join(plugin, "package.json"), JSON.stringify({ main: "./index.ts" }))
+    writeFileSync(
+      join(plugin, "index.ts"),
+      `import { appendFileSync } from "node:fs"
+const record = (event) => appendFileSync(${JSON.stringify(marker)}, event + "\\n")
+export const inject = ["cmdlineArgs", "profileContext", "loader"]
+export function apply(ctx) {
+  record(ctx.profileContext.name)
+  const [outcome] = ctx.cmdlineArgs.get()
+  const appReady = ctx.get("appReady")
+  const appExit = ctx.get("appExit")
+  ctx.effect(() => () => {
+    record("disposed")
+  })
+  const cancel = appReady.onReady(() => record("cancelled listener fired"))
+  cancel()
+  ctx.effect(() => appReady.onReady(() => {
+    record("ready")
+    appExit(0)
+    appExit(1)
+  }))
+  ctx.loader.await().then(() => record("settled"), () => record("rejected"))
+  if (outcome === "failed") throw new Error("startup probe failed")
+  if (outcome === "exited") appExit(23)
+}
+`
+    )
+
+    const options = { profileDir: dir, name: "probe-profile", args: [outcome] }
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      if (outcome === "ready") {
+        const profile = yield* bootDsh(options)
+        expect(yield* profile.awaitExit.pipe(Effect.timeout("1 second"))).toBe(0)
+      } else {
+        const error = yield* Effect.flip(boot({ ...options, format: "dsh" }))
+        if (outcome === "exited") expect(error).toMatchObject({ _tag: "DshStartupExit", code: 23 })
+        else expect(error._tag).toBe("ChildFailed")
+      }
+    })))
+
+    const events = readFileSync(marker, "utf8").trim().split("\n")
+    expect(events.toSorted()).toEqual(
+      (outcome === "ready"
+        ? ["probe-profile", "ready", "settled", "disposed"]
+        : ["probe-profile", "rejected", "disposed"])
+        .toSorted()
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

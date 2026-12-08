@@ -356,10 +356,15 @@ const planSlots = Effect.fnUntraced(function*(
   return { composed, mounted, unknown, failed, unloaded }
 })
 
-export const loadProfile = Effect.fnUntraced(function*(options: ProfileOptions) {
+export const loadProfile = Effect.fnUntraced(function*(
+  options: ProfileOptions & {
+    /** Services owned by the profile root and available before any entry mounts. */
+    readonly hostServices?: Readonly<Record<string, unknown>>
+  }
+) {
   const moduleCache = yield* makeModuleCache
   const planned = yield* planSlots(options).pipe(Effect.provideService(ModuleCache, moduleCache))
-  const launched = yield* mountAll(planned.mounted, options.name ?? "profile")
+  const launched = yield* mountAll(planned.mounted, options.name ?? "profile", options.hostServices)
   return profileFrom(planned, planned.mounted, launched, moduleCache, [])
 })
 
@@ -823,7 +828,8 @@ const mountInto = (host: ProfileHost, slot: MountSlot) => {
 
 const mountAll = (
   mounted: ReadonlyArray<MountSlot>,
-  name: string
+  name: string,
+  hostServices: Readonly<Record<string, unknown>> = {}
 ) =>
   Effect.gen(function*() {
     const registry = yield* Registry.Registry
@@ -836,6 +842,9 @@ const mountAll = (
     const launch = { root, registry, events, logger, engineContext: EngineContext.make() } satisfies App.Launched
     const cordis = yield* Cordis.Context.from(launch).pipe(Scope.provide(root.scope))
     const host = { ...launch, cordis } satisfies ProfileHost
+    for (const [key, value] of Object.entries(hostServices)) {
+      cordis.provide(key, value)
+    }
     for (const item of mounted) {
       yield* mountInto(host, item)
     }

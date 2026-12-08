@@ -85,6 +85,7 @@
       "name": "@etsc/app-boot",
       "version": "0.0.0",
       "dependencies": {
+        "@etsc/core": "workspace:*",
         "@etsc/loader": "workspace:*",
       },
       "peerDependencies": {
