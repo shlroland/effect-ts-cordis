@@ -4,6 +4,7 @@ import {
   Llm,
   type OutputDelta,
   SessionManager,
+  SystemPrompt,
   type ToolEvents,
   Tools,
   TurnId,
@@ -11,8 +12,9 @@ import {
 } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Events } from "@etsc/core"
+import { layer } from "@etsc/loader"
 import { expect, test } from "bun:test"
-import { Deferred, Effect, Exit, Fiber, Queue, Schema, Scope, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, FileSystem, Queue, Schema, Scope, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
@@ -20,6 +22,62 @@ import { modelStream } from "./model-stream.ts"
 
 const profileDir = join(import.meta.dir, "profile")
 const selection = { provider: "test", model: "test-model" }
+
+test("AgentLoop sends the TOML persona around the registered system prompt sections", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const dir = yield* fs.makeTempDirectoryScoped()
+      yield* fs.writeFileString(join(dir, "package.json"), "{}")
+      yield* fs.writeFileString(
+        join(dir, "profile.toml"),
+        `
+[[plugins]]
+id = "runtime"
+name = "@etsc/agent-runtime"
+[plugins.config]
+personaPrefix = "Model {{model}} via {{provider}}."
+systemPrompt = "Keep answers concise."
+personaSuffix = "Session {{sessionId}}."
+
+[[plugins]]
+id = "session-persistence"
+name = "@etsc/session-persistence"
+`
+      )
+
+      const { launched } = yield* boot({ profileDir: dir, installAnchor: join(profileDir, "package.json") })
+      const loop = yield* launched.registry.get(AgentLoop)
+      const session = yield* (yield* launched.registry.get(SessionManager)).create
+      const llm = yield* launched.registry.get(Llm)
+      const systemPrompt = yield* launched.registry.get(SystemPrompt)
+      yield* systemPrompt.register({ name: "workspace", order: 10, text: "Follow the workspace conventions." })
+      const model = yield* LanguageModel.make({
+        generateText: () => Effect.die("Expected a streaming request"),
+        streamText: ({ prompt }) =>
+          modelStream(Effect.sync(() => {
+            expect(prompt.content[0]).toMatchObject({
+              role: "system",
+              content: [
+                "Model test-model via test.",
+                "Keep answers concise.",
+                "Follow the workspace conventions.",
+                `Session ${session.id}.`
+              ].join("\n\n")
+            })
+            return [{ type: "text-delta", id: "reply", delta: "Ready." }]
+          }))
+      })
+      yield* llm.registerProvider(selection.provider, () => Effect.succeed(model))
+
+      expect(yield* loop.runTurn({ ...selection, session, text: "Hello." })).toBe("Ready.")
+      expect(yield* systemPrompt.assemble().pipe(Effect.flip)).toMatchObject({
+        _tag: "SystemPromptError",
+        message: "personaPrefix: no value for variable {{model}}"
+      })
+    })).pipe(Effect.provide(layer))
+  )
+})
 
 test("AgentLoop builds its next prompt from the retained history after a revert", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {

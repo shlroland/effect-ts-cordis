@@ -17,6 +17,18 @@ DEEPSEEK_MODEL="deepseek-flash" \
 
 每行输入触发一次 `AgentLoop.runTurn`。同一进程中的多轮对话共享一个内存 Session。输入 `/exit` 或发送 EOF 结束对话。系统提示由 [`profile.toml`](profile.toml) 提供。
 
+在 `runtime` 条目的 `config` 里可以设置 `personaPrefix` 和 `personaSuffix`。前缀放在基础 `systemPrompt` 之前，后缀放在注册的提示词片段之后。两者支持 `{{model}}`、`{{provider}}` 和 `{{sessionId}}`。
+
+```toml
+[[plugins]]
+id = "runtime"
+name = "@etsc/agent-runtime"
+[plugins.config]
+personaPrefix = "You are a coding assistant powered by {{model}}."
+systemPrompt = "Respond in the user's language."
+personaSuffix = "Keep the final answer concise."
+```
+
 AgentLoop 收到完整工具参数后即可执行工具，同时继续读取模型流。要在终端试用已注册的原生工具和 DSH 工具，可以运行 [混合运行时示例](../mixed-runtime/README.md)。
 
 要在重启后续聊，把 `profile.toml` 中的内存后端条目替换为 JSONL 后端。已有 profile 可将 `runtime` 条目里原来的 `config.sessionPersistence` 移到这个独立条目的 `config`。沿用原来的 `root` 和 `compression` 就能继续读取旧日志。相对路径从启动目录解析。

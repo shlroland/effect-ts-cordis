@@ -22,11 +22,38 @@ export const SystemPrompt = Plugin.service<{
   readonly assemble: (context?: PromptContext) => Effect.Effect<string, SystemPromptError>
 }>("@etsc/agent-runtime/SystemPrompt")
 
-const Config = Schema.Struct({ systemPrompt: Schema.optional(Schema.String) })
+const Config = Schema.Struct({
+  systemPrompt: Schema.optional(Schema.String),
+  personaPrefix: Schema.optional(Schema.String),
+  personaSuffix: Schema.optional(Schema.String)
+})
+
+const renderPersona = (field: "personaPrefix" | "personaSuffix", text: string, context: PromptContext) => {
+  if (!text.includes("{{")) return Effect.succeed(text)
+  return Effect.try({
+    try: () => {
+      const values = new Map([
+        ["sessionId", context.sessionId],
+        ["provider", context.provider],
+        ["model", context.model]
+      ])
+      return text.replace(/\{\{(.*?)\}\}/gs, (reference, name: string) => {
+        if (!values.has(name)) throw new Error(`unknown variable ${reference}`)
+        const value = values.get(name)
+        if (value === undefined) throw new Error(`no value for variable ${reference}`)
+        return value
+      })
+    },
+    catch: (cause) =>
+      new SystemPromptError({ message: `${field}: ${cause instanceof Error ? cause.message : String(cause)}` })
+  })
+}
 
 export const systemPromptPlugin = (config: unknown = {}) =>
   Plugin.effect(SystemPrompt, function*() {
-    const { systemPrompt } = yield* Schema.decodeUnknownEffect(Config)(config)
+    const { systemPrompt = "", personaPrefix = "", personaSuffix = "" } = yield* Schema.decodeUnknownEffect(Config)(
+      config
+    )
     const sections = new Map<string, PromptSection>()
     return {
       register: (section) =>
@@ -45,10 +72,12 @@ export const systemPromptPlugin = (config: unknown = {}) =>
           (name) => Effect.sync(() => sections.delete(name))
         ).pipe(Effect.asVoid),
       assemble: Effect.fnUntraced(function*(context: PromptContext = {}) {
+        const prefix = yield* renderPersona("personaPrefix", personaPrefix, context)
+        const suffix = yield* renderPersona("personaSuffix", personaSuffix, context)
         const ordered = [...sections.values()].sort((a, b) => a.order - b.order)
         const text = yield* Effect.forEach(ordered, (section) =>
           typeof section.text === "string" ? Effect.succeed(section.text) : section.text(context))
-        return [systemPrompt ?? "", ...text].map((part) =>
+        return [prefix, systemPrompt, ...text, suffix].map((part) =>
           part.trim()
         ).filter(Boolean).join("\n\n")
       })
