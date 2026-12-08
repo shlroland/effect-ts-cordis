@@ -1,0 +1,180 @@
+diff --git a/lib/bun-pty.js b/lib/bun-pty.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..d9679e7afa7aefaf335e8fcbc9b08cb8d2e92145
+--- /dev/null
++++ b/lib/bun-pty.js
+@@ -0,0 +1,70 @@
++import { constants } from "node:os";
++import { PassThrough } from "node:stream";
++
++// Bun's PTY data callback cannot pause reads. Bound unread bytes and report
++// overflow as a transport failure so the owner can tear down the session.
++const MAX_UNREAD_BYTES = 8 * 1024 * 1024;
++
++export function spawnBunPty(file, args, { cwd, env, name, cols, rows }) {
++  const output = new PassThrough();
++  const drained = Promise.withResolvers();
++  let failure;
++  const fail = (error) => {
++    failure ??= error;
++    output.destroy(failure);
++  };
++  const child = Bun.spawn([file, ...args], {
++    cwd,
++    env,
++    terminal: {
++      name,
++      cols,
++      rows,
++      data(_terminal, bytes) {
++        if (output.destroyed) return;
++        if (output.readableLength + output.writableLength + bytes.byteLength > MAX_UNREAD_BYTES) {
++          fail(new Error("Bun PTY exceeded the unread output limit"));
++          return;
++        }
++        output.write(Buffer.from(bytes));
++      },
++      exit(_terminal, status) {
++        if (status === 0) output.end();
++        else fail(new Error("Bun PTY failed to read terminal output"));
++        drained.resolve();
++      }
++    }
++  });
++  const terminal = child.terminal;
++  const exited = child.exited.catch((error) => {
++    fail(error);
++    terminal.close();
++    drained.resolve();
++  });
++  const settled = Promise.all([exited, drained.promise]).then(() => {
++    terminal.close();
++    const signal = child.signalCode;
++    return {
++      exitCode: child.exitCode,
++      signal: typeof signal === "string" ? constants.signals[signal] : signal ?? 0,
++      error: failure
++    };
++  });
++
++  return {
++    pid: child.pid,
++    output,
++    write: (data) => terminal.write(data),
++    resize: (cols, rows) => terminal.resize(cols, rows),
++    kill: (signal) => {
++      if (child.exitCode === null && child.signalCode === null) child.kill(signal);
++    },
++    onExit(listener) {
++      let subscribed = true;
++      void settled.then((outcome) => {
++        if (subscribed) listener(outcome);
++      });
++      return { dispose: () => { subscribed = false; } };
++    }
++  };
++}
+diff --git a/lib/index.js b/lib/index.js
+index 1cba019ee6f7dc0d8f71dda5b3b63566eec31ad4..f31037a63b44f5fe6ae50df12b33504858bff2d0 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -12,6 +12,7 @@ import { randomBytes } from "node:crypto";
+ import { loadWin32ProcessBindings, probeCurrentTokenJobSupport } from "@deepseek-ai/dsh-win32-process";
+ import { Buffer } from "node:buffer";
+ import { PassThrough } from "node:stream";
++import { spawnBunPty } from "./bun-pty.js";
+ //#region lib/types/linux-scope.js
+ /** Linux user-systemd scope launch and managed-range ownership. */
+ const SYSTEMCTL_TIMEOUT_MS = 5e3;
+@@ -932,7 +933,7 @@ var LocalTerminalHandle = class {
+ 	onQuiescence;
+ 	observeShellExit;
+ 	pid;
+-	output = new PassThrough();
++	output;
+ 	done;
+ 	outcome = Promise.withResolvers();
+ 	dataDisposable;
+@@ -971,27 +972,38 @@ var LocalTerminalHandle = class {
+ 			this.rootIdentity = void 0;
+ 		}
+ 		this.done = this.outcome.promise;
+-		const resume = () => {
+-			if (!this.outputPaused) return;
+-			this.outputPaused = false;
+-			if (!this.exited) terminal.resume();
+-		};
+-		this.output.on("drain", resume);
+-		this.output.once("close", () => {
+-			this.output.off("drain", resume);
+-		});
+-		this.dataDisposable = terminal.onData((data) => {
+-			if (!this.output.write(Buffer.from(data, "utf8")) && this.cleanup === void 0 && !this.outputPaused) {
+-				this.outputPaused = true;
+-				terminal.pause();
+-			}
+-		});
+-		this.exitDisposable = terminal.onExit(({ exitCode, signal: exitSignal }) => {
++		this.output = terminal.output ?? new PassThrough();
++		if (terminal.output !== void 0) {
++			const onError = () => { void this.terminate().catch(() => {}); };
++			this.output.on("error", onError);
++			this.dataDisposable = { dispose: () => this.output.off("error", onError) };
++		} else {
++			const resume = () => {
++				if (!this.outputPaused) return;
++				this.outputPaused = false;
++				if (!this.exited) terminal.resume();
++			};
++			this.output.on("drain", resume);
++			this.output.once("close", () => {
++				this.output.off("drain", resume);
++			});
++			this.dataDisposable = terminal.onData((data) => {
++				if (!this.output.write(Buffer.from(data, "utf8")) && this.cleanup === void 0 && !this.outputPaused) {
++					this.outputPaused = true;
++					terminal.pause();
++				}
++			});
++		}
++		this.exitDisposable = terminal.onExit(({ exitCode, signal: exitSignal, error }) => {
+ 			if (this.exited) return;
+ 			this.exited = true;
+ 			if (this.managedOwner !== void 0 && this.observeShellExit) this.managedOwner.waitForExit().then(() => {
+ 				this.managedRangeEmpty = true;
+ 			}).catch(() => {});
++			if (error !== void 0) {
++				this.outcome.reject(error);
++				return;
++			}
+ 			this.output.end();
+ 			const outcome = {
+ 				exitCode: exitSignal === void 0 || exitSignal === 0 ? exitCode : null,
+@@ -1178,13 +1190,13 @@ var LocalTerminalHandle = class {
+ 			try {
+ 				this.terminal.kill("SIGTERM");
+ 			} catch (_topLevelAlreadyExitedDuringTerm) {}
+-			await Promise.race([this.done.then(() => void 0), delay(this.graceMs)]);
++			await Promise.race([this.done.catch(() => {}), delay(this.graceMs)]);
+ 		}
+ 		if (!this.exited) {
+ 			try {
+ 				this.terminal.kill("SIGKILL");
+ 			} catch (_topLevelAlreadyExitedDuringKill) {}
+-			await Promise.race([this.done.then(() => void 0), delay(this.graceMs)]);
++			await Promise.race([this.done.catch(() => {}), delay(this.graceMs)]);
+ 		}
+ 		if (!this.exited) throw new Error(`terminal cleanup failed; surviving pid: ${this.pid}`);
+ 	}
+@@ -1667,7 +1679,10 @@ var LocalSubprocessRuntime = class extends SubprocessRuntime {
+ 				options.cwd = scope.cwd;
+ 				options.env = scope.env;
+ 			}
+-			terminal = loadNodePty().spawn(scope?.command ?? file, scope?.args ?? [...launch.argv.slice(1)], options);
++			const spawnPty = platform === "darwin" && typeof globalThis.Bun?.Terminal === "function"
++				? spawnBunPty
++				: loadNodePty().spawn;
++			terminal = spawnPty(scope?.command ?? file, scope?.args ?? [...launch.argv.slice(1)], options);
+ 		} catch (error) {
+ 			scope?.cleanup();
+ 			activity?.dispose();

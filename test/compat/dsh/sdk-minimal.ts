@@ -159,7 +159,7 @@ async function runSdk(
       const results = events.filter(({ type }) => type === "tool/result")
       const printedMarker = results.some(({ data }) => {
         const { message } = decodeMessage(data)
-        return message.isError !== true && message.content.some(({ text }) => text?.trim() === marker)
+        return message.isError !== true && message.content.some(({ text }) => text?.split(/\r?\n/).includes(marker))
       })
       assert.ok(printedMarker, JSON.stringify(results))
     }
