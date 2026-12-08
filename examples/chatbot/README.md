@@ -17,10 +17,13 @@ DEEPSEEK_MODEL="deepseek-flash" \
 
 每行输入触发一次 `AgentLoop.runTurn`。同一进程中的多轮对话共享一个内存 Session。输入 `/exit` 或发送 EOF 结束对话。系统提示由 [`profile.toml`](profile.toml) 提供。
 
-要在重启后续聊，在 `profile.toml` 的运行时插件配置中加入 `sessionPersistence`。相对路径从启动目录解析。
+要在重启后续聊，把 `profile.toml` 中的内存后端条目替换为 JSONL 后端。已有 profile 可将 `runtime` 条目里原来的 `config.sessionPersistence` 移到这个独立条目的 `config`。沿用原来的 `root` 和 `compression` 就能继续读取旧日志。相对路径从启动目录解析。
 
 ```toml
-config = { systemPrompt = "You are a concise, helpful assistant. Respond in the user's language.", sessionPersistence = { root = ".etsc/sessions" } }
+[[plugins]]
+id = "session-persistence"
+name = "@etsc/session-persistence-jsonl"
+config = { root = ".etsc/sessions" }
 ```
 
 启动时会打印 Session ID。退出后带上同一个 ID 即可继续。

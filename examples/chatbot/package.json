@@ -9,6 +9,8 @@
     "@effect/ai-openai-compat": "4.1.4",
     "@etsc/agent-runtime": "workspace:*",
     "@etsc/app-boot": "workspace:*",
+    "@etsc/session-persistence": "workspace:*",
+    "@etsc/session-persistence-jsonl": "workspace:*",
     "effect": "^4.1.4"
   }
 }

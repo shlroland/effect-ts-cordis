@@ -1,0 +1,14 @@
+{
+  "name": "@etsc/session-persistence-jsonl",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "dependencies": {
+    "@etsc/core": "workspace:*",
+    "@etsc/session-persistence": "workspace:*"
+  },
+  "peerDependencies": {
+    "effect": "^4.1.4"
+  }
+}

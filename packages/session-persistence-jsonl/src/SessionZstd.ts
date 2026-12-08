@@ -1,6 +1,6 @@
+import { SessionPersistenceError } from "@etsc/session-persistence"
 import { Effect } from "effect"
 import { constants, zstdCompress, zstdDecompress } from "node:zlib"
-import { SessionPersistenceError } from "./SessionPersistence.ts"
 
 const magic = 0xfd2fb528
 

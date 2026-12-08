@@ -12,6 +12,8 @@
     "packages/core/src",
     "packages/effect-ts-cordis/src",
     "packages/loader/src",
+    "packages/session-persistence/src",
+    "packages/session-persistence-jsonl/src",
     "test",
     "examples"
   ]

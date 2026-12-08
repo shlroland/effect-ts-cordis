@@ -100,7 +100,8 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 
 日志保存初始历史段、会话记录和回退操作。回退创建新段并在同一条日志记录里切换当前段。恢复时，Session 用日志计算当前历史，并为崩溃时未结束的轮次补上中止记录。结果未知的工具调用会补一条失败结果。
 
-- 原生运行时默认使用内存后端。在 profile 的运行时插件配置中设置 `sessionPersistence.root` 即可启用 JSONL。JSONL 使用 Effect 的 `FileSystem` 和 `Path`，宿主提供平台 Layer。[Loader 的 Bun 平台 Layer](../packages/loader/src/Live.ts)
+- 原生 `SessionManager` 通过 `Plugin.requires(SessionPersistence)` 等待存储服务，再用 `yield* SessionPersistence` 得到实现。选型由 profile 决定。同一个服务域挂载一个后端，`@etsc/session-persistence` 提供内存后端，`@etsc/session-persistence-jsonl` 提供磁盘后端。JSONL 的 `root` 和 `compression` 配在它自己的条目下。[默认内存 profile](../examples/chatbot/profile.toml) · [JSONL 配置与迁移](../examples/chatbot/README.md)
+- 程序化组装时，给 `sessionManagerPlugin()` 搭配 `memorySessionPersistencePlugin()` 或 `jsonlSessionPersistencePlugin({ root })`。后者从 `@etsc/session-persistence-jsonl` 导入，由宿主提供 Effect 的 `FileSystem` 和 `Path`。[Loader 的 Bun 平台 Layer](../packages/loader/src/Live.ts)
 - 每场会话一个带版本的日志。默认使用带校验和的 Zstandard frame。设置 `compression = "none"` 可写纯文本 JSONL。每个存储目录使用一种编码。写入批次同步到文件后才更新 `Session`。打开日志时丢弃最后一个不完整批次，完整批次解码失败会报告错误。
 - 写入句柄随 `Scope` 释放。单写者保护以一个后端实例为范围。同一目录使用一个写入进程和一个后端实例。
 - 如果以后增加 SQLite 后端，查询和事务通过 `effect/sql` 的 `SqlClient` 执行，宿主提供 SQLite 客户端 Layer。

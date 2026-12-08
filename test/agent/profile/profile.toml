@@ -4,5 +4,9 @@ name = "@etsc/agent-runtime"
 config = { systemPrompt = "You are a concise assistant." }
 
 [[plugins]]
+id = "session-persistence"
+name = "@etsc/session-persistence"
+
+[[plugins]]
 id = "uppercase"
 name = "uppercase-test-plugin"
