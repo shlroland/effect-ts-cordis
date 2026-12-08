@@ -1,14 +1,12 @@
-import { Plugin } from "@etsc/core"
-import { Effect, FileSystem, Path, Schema } from "effect"
 import {
-  makeSessionLog,
-  makeWriterClaims,
   SessionId,
   SessionLogEntry,
   SessionLogHeader,
   SessionPersistence,
   SessionPersistenceError
-} from "./SessionPersistence.ts"
+} from "@etsc/session-persistence"
+import { makeSessionLog, makeWriterClaims } from "@etsc/session-persistence/backend"
+import { Effect, FileSystem, Path, Schema } from "effect"
 import { compressFrame, decompressFrame, frameEnd } from "./SessionZstd.ts"
 
 export const JsonlSessionPersistenceConfig = Schema.Struct({
@@ -157,8 +155,3 @@ export const makeJsonlSessionPersistence = Effect.fnUntraced(function*(config: J
     }).pipe(Effect.mapError(persistenceError))
   })
 })
-
-export const jsonlSessionPersistencePlugin = (config: JsonlSessionPersistenceConfig) =>
-  Plugin.effect(SessionPersistence, function*() {
-    return yield* makeJsonlSessionPersistence(config)
-  })

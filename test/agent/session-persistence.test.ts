@@ -1,15 +1,7 @@
-import {
-  Agents,
-  Llm,
-  SessionId,
-  SessionManager,
-  SessionPersistence,
-  Tools,
-  TurnId,
-  withOutput
-} from "@etsc/agent-runtime"
+import { Agents, Llm, SessionManager, Tools, TurnId, withOutput } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { layer } from "@etsc/loader"
+import { SessionId, SessionPersistence } from "@etsc/session-persistence"
 import { expect, test } from "bun:test"
 import { Effect, FileSystem, Schema, Stream } from "effect"
 import { AiError, LanguageModel } from "effect/ai"
@@ -30,7 +22,11 @@ const makeProfile = Effect.fnUntraced(function*(compression: "none" | "zstd") {
 [[plugins]]
 id = "runtime"
 name = "@etsc/agent-runtime"
-[plugins.config.sessionPersistence]
+
+[[plugins]]
+id = "session-persistence"
+name = "@etsc/session-persistence-jsonl"
+[plugins.config]
 root = ${JSON.stringify(root)}
 ${compression === "none" ? "compression = \"none\"" : ""}
 `

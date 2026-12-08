@@ -10,6 +10,8 @@
         "@etsc/app-boot": "workspace:*",
         "@etsc/core": "workspace:*",
         "@etsc/loader": "workspace:*",
+        "@etsc/session-persistence": "workspace:*",
+        "@etsc/session-persistence-jsonl": "workspace:*",
         "@oxlint/plugins": "^1.93.0",
         "@types/bun": "latest",
         "dprint": "^0.64.3",
@@ -26,6 +28,8 @@
         "@effect/ai-openai": "4.1.4",
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/app-boot": "workspace:*",
+        "@etsc/session-persistence": "workspace:*",
+        "@etsc/session-persistence-jsonl": "workspace:*",
         "effect": "^4.1.4",
       },
     },
@@ -67,6 +71,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@etsc/core": "workspace:*",
+        "@etsc/session-persistence": "workspace:*",
       },
       "peerDependencies": {
         "effect": "^4.1.4",
@@ -118,6 +123,27 @@
         "@etsc/core": "workspace:*",
         "smol-toml": "^1.9.1",
         "yaml": "^2.8.2",
+      },
+      "peerDependencies": {
+        "effect": "^4.1.4",
+      },
+    },
+    "packages/session-persistence": {
+      "name": "@etsc/session-persistence",
+      "version": "0.0.0",
+      "dependencies": {
+        "@etsc/core": "workspace:*",
+      },
+      "peerDependencies": {
+        "effect": "^4.1.4",
+      },
+    },
+    "packages/session-persistence-jsonl": {
+      "name": "@etsc/session-persistence-jsonl",
+      "version": "0.0.0",
+      "dependencies": {
+        "@etsc/core": "workspace:*",
+        "@etsc/session-persistence": "workspace:*",
       },
       "peerDependencies": {
         "effect": "^4.1.4",
@@ -254,6 +280,10 @@
     "@etsc/mixed-runtime-example": ["@etsc/mixed-runtime-example@workspace:examples/mixed-runtime"],
 
     "@etsc/mixed-runtime-plugins": ["@etsc/mixed-runtime-plugins@workspace:examples/mixed-runtime/runtime"],
+
+    "@etsc/session-persistence": ["@etsc/session-persistence@workspace:packages/session-persistence"],
+
+    "@etsc/session-persistence-jsonl": ["@etsc/session-persistence-jsonl@workspace:packages/session-persistence-jsonl"],
 
     "@oxlint/binding-android-arm-eabi": ["@oxlint/binding-android-arm-eabi@1.94.0", "", { "os": "android", "cpu": "arm" }, "sha512-730FKSBsKg/NawYnpI3gXRroXptOVqY32iYBPLUZaSx0vgYzOeiNtwojZL4gJdzo9wDvHUlstShmGRHrWcbRYg=="],
 

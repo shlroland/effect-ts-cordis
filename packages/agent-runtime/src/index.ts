@@ -1,16 +1,23 @@
 import { Plugin } from "@etsc/core"
-import { Predicate, Schema } from "effect"
+import { Predicate } from "effect"
 import { agentLoopPlugin } from "./AgentLoop.ts"
 import { agentsPlugin } from "./Agents.ts"
 import { cordisSessions, type DshSessionsOptions } from "./compat/CordisSessions.ts"
 import { cordisTools, type DshToolsOptions } from "./compat/CordisTools.ts"
-import { JsonlSessionPersistenceConfig, makeJsonlSessionPersistence } from "./JsonlSessionPersistence.ts"
 import { llmPlugin } from "./Llm.ts"
 import { nativeSessionManagerPlugin } from "./Session.ts"
-import { memorySessionPersistencePlugin, SessionPersistence } from "./SessionPersistence.ts"
 import { systemPromptPlugin } from "./SystemPrompt.ts"
 import { toolsPlugin as nativeToolsPlugin } from "./Tools.ts"
 
+export {
+  memorySessionPersistencePlugin,
+  SessionId,
+  type SessionLog,
+  SessionLogEntry,
+  SessionLogHeader,
+  SessionPersistence,
+  SessionPersistenceError
+} from "@etsc/session-persistence"
 export {
   AgentLoop,
   AgentLoopError,
@@ -31,7 +38,6 @@ export {
 export type { DshSession, DshSessionsOptions } from "./compat/CordisSessions.ts"
 export type { DshToolsOptions } from "./compat/CordisTools.ts"
 export { type Inbox, type InboxTarget, makeInbox, type PendingMessage, PendingMessageId } from "./Inbox.ts"
-export { JsonlSessionPersistenceConfig, jsonlSessionPersistencePlugin } from "./JsonlSessionPersistence.ts"
 export { Llm, LlmError, llmPlugin, type LlmProvider, type LlmRequest, type LlmResponse } from "./Llm.ts"
 export {
   type HistorySegment,
@@ -45,15 +51,6 @@ export {
   type ToolResult,
   TurnId
 } from "./Session.ts"
-export {
-  memorySessionPersistencePlugin,
-  SessionId,
-  type SessionLog,
-  SessionLogEntry,
-  SessionLogHeader,
-  SessionPersistence,
-  SessionPersistenceError
-} from "./SessionPersistence.ts"
 export {
   type PromptContext,
   type PromptSection,
@@ -78,12 +75,6 @@ export function toolsPlugin(options?: DshToolsOptions) {
 export const plugin = (entry?: { readonly config?: unknown }) => {
   const config = Predicate.isObject(entry?.config) ? entry.config : undefined
   return Plugin.mergeAll(
-    config?.sessionPersistence === undefined
-      ? memorySessionPersistencePlugin()
-      : Plugin.effect(SessionPersistence, function*() {
-        const options = yield* Schema.decodeUnknownEffect(JsonlSessionPersistenceConfig)(config.sessionPersistence)
-        return yield* makeJsonlSessionPersistence(options)
-      }),
     nativeSessionManagerPlugin(),
     nativeToolsPlugin(),
     llmPlugin(),

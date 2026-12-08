@@ -1,7 +1,4 @@
 import { Plugin } from "@etsc/core"
-import { Clock, Effect, Exit, Result, Schema, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
-import { randomUUID } from "node:crypto"
-import { readMessageRecord } from "./SessionHistory.ts"
 import {
   HistorySegmentId,
   SessionId,
@@ -9,9 +6,12 @@ import {
   type SessionLogEntry,
   SessionPersistence,
   type SessionPersistenceError
-} from "./SessionPersistence.ts"
+} from "@etsc/session-persistence"
+import { Clock, Effect, Exit, Result, Schema, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
+import { randomUUID } from "node:crypto"
+import { readMessageRecord } from "./SessionHistory.ts"
 
-export { HistorySegmentId } from "./SessionPersistence.ts"
+export { HistorySegmentId } from "@etsc/session-persistence"
 
 const ToolResultSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("success"), value: Schema.Json }),

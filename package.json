@@ -26,6 +26,8 @@
     "@etsc/app-boot": "workspace:*",
     "@etsc/core": "workspace:*",
     "@etsc/loader": "workspace:*",
+    "@etsc/session-persistence": "workspace:*",
+    "@etsc/session-persistence-jsonl": "workspace:*",
     "@oxlint/plugins": "^1.93.0",
     "@types/bun": "latest",
     "dprint": "^0.64.3",

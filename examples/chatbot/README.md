@@ -19,10 +19,13 @@ DEEPSEEK_MODEL="deepseek-flash" \
 
 AgentLoop 收到完整工具参数后即可执行工具，同时继续读取模型流。要在终端试用已注册的原生工具和 DSH 工具，可以运行 [混合运行时示例](../mixed-runtime/README.md)。
 
-要在重启后续聊，在 `profile.toml` 的运行时插件配置中加入 `sessionPersistence`。相对路径从启动目录解析。
+要在重启后续聊，把 `profile.toml` 中的内存后端条目替换为 JSONL 后端。已有 profile 可将 `runtime` 条目里原来的 `config.sessionPersistence` 移到这个独立条目的 `config`。沿用原来的 `root` 和 `compression` 就能继续读取旧日志。相对路径从启动目录解析。
 
 ```toml
-config = { systemPrompt = "You are a concise, helpful assistant. Respond in the user's language.", sessionPersistence = { root = ".etsc/sessions" } }
+[[plugins]]
+id = "session-persistence"
+name = "@etsc/session-persistence-jsonl"
+config = { root = ".etsc/sessions" }
 ```
 
 启动时会打印 Session ID。退出后带上同一个 ID 即可继续。
