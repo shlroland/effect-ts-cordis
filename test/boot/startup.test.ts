@@ -81,7 +81,7 @@ export function apply(ctx) {
 `
     )
 
-    const options = { profileDir: dir, name: "probe-profile", args: [outcome] }
+    const options = { profileDir: dir, name: "probe-profile", args: [outcome], dshHome: join(dir, "home") }
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       if (outcome === "ready") {
         const profile = yield* bootDsh(options)

@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
@@ -13,11 +13,32 @@ const RpcFrame = Schema.Struct({
   params: Schema.optionalKey(Schema.Unknown)
 })
 const decodeFrame = Schema.decodeUnknownSync(Schema.fromJsonString(RpcFrame))
-const marker = "sdk-minimal-tool-probe"
+const [anchor, profile = "sdk-minimal", mode] = process.argv.slice(2)
+assert(anchor, "Usage: bun test/compat/dsh/sdk-minimal.ts <installation/package.json> [sdk-minimal|sdk] [--live]")
+assert(profile === "sdk-minimal" || profile === "sdk", "Expected sdk-minimal or sdk")
+assert(mode === undefined || mode === "--live", "Expected --live or no mode")
+const live = mode === "--live"
+if (live) assert(process.env.DEEPSEEK_API_KEY, "Set DEEPSEEK_API_KEY or load it from .env")
+const launcher = resolve(import.meta.dir, `../../../examples/dsh-${profile}/Run.ts`)
+const marker = live ? `sdk-probe-${crypto.randomUUID()}` : "sdk-tool-probe"
 const shell = process.platform === "win32" ? "pwsh" : "bash"
-const firstPrompt = "Run the SDK bundle tool probe."
-const secondPrompt = "Continue the original SDK session."
-const model = "deepseek-flash"
+const command = process.platform === "win32" ? `Write-Output ${marker}` : `printf '%s\\n' '${marker}'`
+const firstPrompt = live
+  ? `Use the ${shell} tool once to run this exact command: ${command}. Then reply with just its output.`
+  : "Run the SDK bundle tool probe."
+const secondPrompt = live
+  ? "Reply with just the exact marker printed by the shell in the previous turn."
+  : "Continue the original SDK session."
+const model = (live ? process.env.DEEPSEEK_MODEL : undefined) ?? "deepseek-flash"
+const decodeEvent = Schema.decodeUnknownSync(Schema.Struct({
+  event: Schema.Struct({ type: Schema.String, data: Schema.Unknown })
+}))
+const decodeMessage = Schema.decodeUnknownSync(Schema.Struct({
+  message: Schema.Struct({
+    isError: Schema.optionalKey(Schema.Boolean),
+    content: Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) }))
+  })
+}))
 
 async function* readFrames(stream: ReadableStream<Uint8Array>) {
   const decoder = new TextDecoder()
@@ -47,7 +68,8 @@ function modelResponse(index: number) {
         ? {
           type: "input_json_delta",
           partial_json: JSON.stringify({
-            command: process.platform === "win32" ? `Write-Output ${marker}` : `printf '%s\\n' ${marker}`
+            command,
+            description: "Print the SDK verification marker"
           })
         }
         : { type: "text_delta", text: index === 1 ? "Tool verified." : "Session resumed." }
@@ -61,25 +83,40 @@ function modelResponse(index: number) {
   })
 }
 
+function spawnSdk(
+  installAnchor: string,
+  workspace: string,
+  home: string,
+  endpoint: string | undefined,
+  args: ReadonlyArray<string> = []
+) {
+  return Bun.spawn([process.execPath, launcher, installAnchor, ...args], {
+    cwd: workspace,
+    env: {
+      ...process.env,
+      DSH_HOME: home,
+      DSH_TELEMETRY_MODE: "DISABLED",
+      DSH_PRIMARY_RUNTIME: "",
+      ...(endpoint === undefined ? {} : { DEEPSEEK_BASE_URL: endpoint, DEEPSEEK_API_KEY: "sdk-test" })
+    },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "inherit",
+    timeout: live ? 120_000 : 30_000
+  })
+}
+
 async function runSdk(
   installAnchor: string,
   workspace: string,
   home: string,
-  endpoint: string,
+  endpoint: string | undefined,
   sessionId: string,
   resume: boolean
 ) {
-  const launcher = resolve(import.meta.dir, "../../../examples/dsh-sdk-minimal/Run.ts")
-  const child = Bun.spawn([process.execPath, launcher, installAnchor], {
-    cwd: workspace,
-    env: { ...process.env, DSH_HOME: home, DEEPSEEK_BASE_URL: endpoint, DEEPSEEK_API_KEY: "sdk-minimal-test" },
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "inherit"
-  })
-  const deadline = setTimeout(() => child.kill(), 30_000)
+  const child = spawnSdk(installAnchor, workspace, home, endpoint)
   const frames = readFrames(child.stdout)
-  const notifications: Array<unknown> = []
+  const events: Array<ReturnType<typeof decodeEvent>["event"]> = []
   let nextId = 0
 
   const request = async (method: string, params?: object) => {
@@ -90,44 +127,55 @@ async function runSdk(
       const next = await frames.next()
       if (next.done) break
       const frame = next.value
-      if (frame.method === "session.event") notifications.push(frame.params)
+      if (frame.method === "session.event") events.push(decodeEvent(frame.params).event)
       if (frame.id !== id) continue
       assert.equal(frame.error, undefined, `${method}: ${JSON.stringify(frame.error)}`)
       return frame.result
     }
-    throw new Error(`SDK exited before responding to ${method}: ${JSON.stringify(notifications).slice(-2400)}`)
+    throw new Error(`SDK exited before responding to ${method}: ${JSON.stringify(events).slice(-2400)}`)
   }
 
   try {
-    const initialized = await request("initialize", { cwd: workspace, provider: "deepseek-official", model })
+    const initialized = await request("initialize", {
+      cwd: workspace,
+      provider: "deepseek-official",
+      model,
+      ...(live ? { maxTokens: 2048 } : {})
+    })
     assert.match(JSON.stringify(initialized), /deepseek-harness-sdk-runtime/)
     if (resume) await request("session/resume", { sessionId })
     const text = resume ? secondPrompt : firstPrompt
     await request("session/prompt", { sessionId, contentBlocks: [{ type: "text", text }] })
     await request("session/wait", { sessionId })
-    const events = JSON.stringify(notifications)
-    assert.match(events, /"type":"turn\/end"/)
-    assert.ok(events.includes(resume ? "Session resumed." : "Tool verified."))
+    const end = events.findLast(({ type }) => type === "turn/end")
+    assert.match(JSON.stringify(end ?? null), /"reason":\{"kind":"completed"/)
+    const answer = events.filter(({ type }) => type === "assistant/message")
+      .flatMap(({ data }) => decodeMessage(data).message.content)
+      .filter(({ type }) => type === "text")
+      .map(({ text }) => text)
+      .join("")
+    assert.ok(answer.includes(live ? marker : resume ? "Session resumed." : "Tool verified."), answer)
     if (!resume) {
-      assert.match(events, /"type":"tool\/result"/)
-      assert.ok(events.includes(marker))
+      const results = events.filter(({ type }) => type === "tool/result")
+      const printedMarker = results.some(({ data }) => {
+        const { message } = decodeMessage(data)
+        return message.isError !== true && message.content.some(({ text }) => text?.trim() === marker)
+      })
+      assert.ok(printedMarker, JSON.stringify(results))
     }
     if (resume) child.stdin.end()
     else await request("shutdown")
     assert.equal(await child.exited, 0)
   } finally {
-    clearTimeout(deadline)
     if (child.exitCode === null) child.kill()
     await child.exited
   }
 }
 
-const [anchor] = process.argv.slice(2)
-assert(anchor, "Usage: bun test/compat/dsh/sdk-minimal.ts <installation/package.json>")
-const workspace = await mkdtemp(join(tmpdir(), "etsc-sdk-minimal-workspace-"))
-const home = await mkdtemp(join(tmpdir(), "etsc-sdk-minimal-home-"))
+const workspace = await mkdtemp(join(tmpdir(), "etsc-sdk-workspace-"))
+const home = await mkdtemp(join(tmpdir(), "etsc-sdk-home-"))
 const requests: Array<string> = []
-const server = Bun.serve({
+const server = live ? undefined : Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
   async fetch(request) {
@@ -141,17 +189,30 @@ const server = Bun.serve({
 try {
   const sessionId = crypto.randomUUID()
   const installAnchor = resolve(anchor)
-  await runSdk(installAnchor, workspace, home, server.url.origin, sessionId, false)
-  await runSdk(installAnchor, workspace, home, server.url.origin, sessionId, true)
-  assert.equal(requests.length, 3)
-  const [initial, afterTool, resumed] = requests
-  assert.ok(initial?.includes(`"name":${JSON.stringify(shell)}`))
-  assert.ok(afterTool?.includes(marker))
-  assert.ok(resumed?.includes(firstPrompt))
-  assert.ok(resumed?.includes(marker))
-  assert.ok(resumed?.includes(secondPrompt))
-  process.stdout.write("sdk-minimal initialized, ran its shell tool, and resumed the saved Session\n")
+  const overlay = join(workspace, "sdk-probe.yml")
+  await writeFile(overlay, "- id: sdk-app-startup\n  config: { profile: sdk-probe }\n")
+  const endpoint = server?.url.origin
+  const help = spawnSdk(installAnchor, workspace, home, endpoint, ["--patch", "sdk-probe.yml", "--help"])
+  const [helpText, helpCode] = await Promise.all([new Response(help.stdout).text(), help.exited])
+  assert.equal(helpCode, 0)
+  assert.match(helpText, /^Usage: dsh --profile sdk-probe /)
+  assert.equal(requests.length, 0)
+
+  await runSdk(installAnchor, workspace, home, endpoint, sessionId, false)
+  await runSdk(installAnchor, workspace, home, endpoint, sessionId, true)
+  if (server !== undefined) {
+    assert.equal(requests.length, 3)
+    const [initial, afterTool, resumed] = requests
+    assert.ok(initial?.includes(`"name":${JSON.stringify(shell)}`))
+    assert.ok(afterTool?.includes(marker))
+    assert.ok(resumed?.includes(firstPrompt))
+    assert.ok(resumed?.includes(marker))
+    assert.ok(resumed?.includes(secondPrompt))
+  }
+  process.stdout.write(
+    `${profile} initialized, ran its shell tool, and resumed the saved Session${live ? ` with ${model}` : ""}\n`
+  )
 } finally {
-  await server.stop(true)
+  await server?.stop(true)
   await Promise.all([rm(workspace, { recursive: true, force: true }), rm(home, { recursive: true, force: true })])
 }

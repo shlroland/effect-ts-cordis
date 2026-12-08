@@ -25,6 +25,7 @@ export interface ProfileContext {
 
 export interface ScopeOptions {
   readonly profileContext?: ProfileContext | undefined
+  readonly baseUrl?: string | undefined
   /** Overrides `$DSH_HOME`, then `~/.dsh`, as the base of `dshHomePath`. */
   readonly dshHome?: string | undefined
 }
@@ -48,6 +49,7 @@ export const makeScope = (options: ScopeOptions = {}) => {
   }
   return {
     ctx: { get: (name: string) => services.get(name) },
+    baseUrl: options.baseUrl,
     dshHomePath: (...segments: Array<string>) => join(home, ...segments)
   }
 }

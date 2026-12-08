@@ -119,6 +119,10 @@ export const readProfileLayers = Effect.fnUntraced(function*(options: {
   readonly dir: string
   /** Absolute path of the installation `package.json`. Used when `resolveBundle` is omitted. */
   readonly installAnchor?: string
+  /** Load this DSH home's optional patch after the profile's own patch. */
+  readonly home?: string
+  /** Required patch files, applied in the order supplied after the home patch. */
+  readonly overlayPaths?: ReadonlyArray<string>
   /**
    * Maps a bundle name to its directory. When set, `installAnchor` is not consulted, so a fixture can point at a
    * package that is not installed under `node_modules`.
@@ -190,15 +194,20 @@ export const readProfileLayers = Effect.fnUntraced(function*(options: {
     skipped.push({ _tag: "SkippedBundle", packageName: bundle.packageName, reason: bundle.reason })
   }
 
-  const userPatch = path.join(options.dir, USER_PATCH)
-  const userPatchExists = yield* fs.exists(userPatch).pipe(
-    Effect.mapError((cause) => new ManifestError({ path: userPatch, message: messageOf(cause) }))
-  )
-  if (userPatchExists) {
-    if (!watched.includes(userPatch)) {
-      watched.push(userPatch)
-    }
+  const patchDirs = new Set([path.resolve(options.dir), path.resolve(options.home ?? options.dir)])
+  for (const dir of patchDirs) {
+    const userPatch = path.join(dir, USER_PATCH)
+    const exists = yield* fs.exists(userPatch).pipe(
+      Effect.mapError((cause) => new ManifestError({ path: userPatch, message: messageOf(cause) }))
+    )
+    if (!exists) continue
+    if (!watched.includes(userPatch)) watched.push(userPatch)
     layers.push(yield* readPatchFile(userPatch))
+  }
+  for (const file of options.overlayPaths ?? []) {
+    const absolute = path.resolve(file)
+    layers.push(yield* readPatchFile(absolute))
+    if (!watched.includes(absolute)) watched.push(absolute)
   }
   return { base, bundles, layers, skipped, watched }
 })

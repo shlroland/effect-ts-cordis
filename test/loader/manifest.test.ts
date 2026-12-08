@@ -120,4 +120,40 @@ describe("readProfileLayers", () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test("applies the home patch and explicit overlays after the profile patch", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "etsc-loader-overlays-"))
+    const home = join(dir, "home")
+    const first = join(dir, "first.yml")
+    const second = join(dir, "second.yml")
+    try {
+      mkdirSync(home)
+      writeFileSync(join(dir, "package.json"), "{}")
+      writeFileSync(join(dir, "cordis.yml"), "- id: storage\n  name: storage\n")
+      const writePatch = (path: string, root: string) =>
+        writeFileSync(path, `- id: storage\n  config: { root: ${root} }\n`)
+      writePatch(join(dir, "cordis.patch.yml"), "profile")
+      writePatch(join(home, "cordis.patch.yml"), "home")
+      writePatch(first, "first")
+      writePatch(second, "second")
+
+      await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+        const read = (overlayPaths: ReadonlyArray<string>) =>
+          readProfileLayers({ dir, home, overlayPaths }).pipe(Effect.provide(layer))
+        const homeProfile = yield* read([])
+        const homeApp = yield* loadProfile({ ...homeProfile, catalog: profileCatalog() })
+        expect((yield* homeApp.launched.registry.get(Storage)).root).toBe("home")
+
+        const patched = yield* read([first, second])
+        const patchedApp = yield* loadProfile({ ...patched, catalog: profileCatalog() })
+        expect((yield* patchedApp.launched.registry.get(Storage)).root).toBe("second")
+        expect(patched.watched.slice(-3)).toEqual([join(home, "cordis.patch.yml"), first, second])
+
+        const missing = join(dir, "missing.yml")
+        expect(yield* read([missing]).pipe(Effect.flip)).toMatchObject({ _tag: "PatchFileError", path: missing })
+      })))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

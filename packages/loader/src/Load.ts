@@ -248,6 +248,8 @@ type ProfileOptions = {
   /** Package name to directory, usually from `resolvePackageDirs`. */
   readonly packageDirs?: ReadonlyMap<string, string>
   readonly name?: string
+  /** Resolution anchor available as `baseUrl` inside expressions and on Cordis contexts. */
+  readonly baseUrl?: string | undefined
   /** What `ctx.get("profileContext")` returns in a `!!js` expression. Absent means the profile reports nothing. */
   readonly profileContext?: ProfileContext
   /** Base of `dshHomePath` in a `!!js` expression. Defaults to `$DSH_HOME`, then `~/.dsh`. */
@@ -264,7 +266,11 @@ const planSlots = Effect.fnUntraced(function*(
   }
 ) {
   const composed = compose(options.base ?? [], options.layers)
-  const scope = makeScope({ profileContext: options.profileContext, dshHome: options.dshHome })
+  const scope = makeScope({
+    profileContext: options.profileContext,
+    dshHome: options.dshHome,
+    baseUrl: options.baseUrl
+  })
   const unknown: Array<UnknownPlugin> = []
   const failed: Array<ExpressionError> = []
   const unloaded: Array<ActivationFailure> = []
@@ -370,8 +376,6 @@ const planSlots = Effect.fnUntraced(function*(
 
 export const loadProfile = Effect.fnUntraced(function*(
   options: ProfileOptions & {
-    /** Resolution anchor inherited by Cordis components. */
-    readonly baseUrl?: string
     /** Services owned by the profile root and available before any entry mounts. */
     readonly hostServices?: Readonly<Record<string, unknown>>
   }
@@ -459,7 +463,7 @@ const within = (file: string, dir: string) => file === dir || file.startsWith(di
  */
 export const reloadProfile = Effect.fnUntraced(function*(
   current: LoadedProfile,
-  options: ProfileOptions,
+  options: Omit<ProfileOptions, "baseUrl">,
   changed: ReadonlyArray<string> = []
 ) {
   const dependents = yield* current.moduleCache.dependents(changed)
@@ -472,10 +476,14 @@ export const reloadProfile = Effect.fnUntraced(function*(
   yield* current.moduleCache.invalidate([...changed, ...changedDirs, ...dependents])
   // A module that fails to import is recorded in `unloaded` and left out of `mounted`, so the old instance is disposed
   // below and not started again. DSH stops that plugin and does not keep the previous code running.
-  const planned = yield* planSlots({ ...options, recordModuleErrors: true }).pipe(
+  const launched = current.launched
+  const planned = yield* planSlots({
+    ...options,
+    baseUrl: launched.cordis.baseUrl,
+    recordModuleErrors: true
+  }).pipe(
     Effect.provideService(ModuleCache, current.moduleCache)
   )
-  const launched = current.launched
   const children = yield* launched.root.children
   const stale = children.filter((child) => {
     const slot = planned.mounted.find((item) => item.id === child.name)
@@ -853,7 +861,7 @@ const mountInto = (host: ProfileHost, slot: MountSlot) => {
         ...(scope === undefined ? {} : {
           transformConfig: (ctx: Cordis.Context, value: unknown) => {
             try {
-              return interpolate({ ...scope, ctx }, value)
+              return interpolate({ ...scope, baseUrl: ctx.baseUrl, ctx }, value)
             } catch (cause) {
               throw new ExpressionError({ id: slot.id, field: "config", message: messageOf(cause) })
             }

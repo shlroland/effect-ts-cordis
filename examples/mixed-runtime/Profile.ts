@@ -28,7 +28,11 @@ export async function withMixedRuntimeProfile<A>(
       const contents = readFileSync(join(import.meta.dir, file), "utf8")
       writeFileSync(join(profileDir, file), contents.replace("\"PAYLOAD_PATH\"", JSON.stringify(payload)))
     }
-    return await run({ profileDir, installAnchor: join(import.meta.dir, "package.json"), format }, paths)
+    const startup = { profileDir, installAnchor: join(import.meta.dir, "package.json") }
+    return await run(
+      format === "dsh" ? { ...startup, format, dshHome: join(profileDir, "home") } : { ...startup, format },
+      paths
+    )
   } finally {
     rmSync(profileDir, { force: true, recursive: true })
   }

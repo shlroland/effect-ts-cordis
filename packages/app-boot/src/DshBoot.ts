@@ -14,6 +14,10 @@ import { inStartupScope, type ProfileBootOptions, UnknownProfilePlugins } from "
 
 export interface DshBootOptions extends ProfileBootOptions {
   readonly args?: ReadonlyArray<string>
+  /** DSH home for patch lookup and expression resolution. Defaults to the launcher environment. */
+  readonly dshHome?: string
+  /** Patch paths, in the same order as repeated DSH `--patch` flags. */
+  readonly overlayPaths?: ReadonlyArray<string>
   /** Application-specific services that must be available before publishing readiness. */
   readonly requiredServices?: ReadonlyArray<string>
 }
@@ -52,7 +56,9 @@ const activeEntries = Effect.fnUntraced(function*(loaded: LoadedProfile | undefi
 export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
   const dir = resolve(options.profileDir)
   const installAnchor = resolve(options.installAnchor ?? join(dir, "package.json"))
-  const profile = yield* readProfileLayers({ dir, installAnchor })
+  const home = resolveDshHome(options.dshHome)
+  const overlayPaths = options.overlayPaths?.map((file) => resolve(file)) ?? []
+  const profile = yield* readProfileLayers({ dir, installAnchor, home, overlayPaths })
   if (profile.skipped.length > 0) {
     return yield* new DshStartupError({
       message: profile.skipped.map(({ packageName, reason }) => `${packageName}: ${reason}`).join("\n")
@@ -64,9 +70,9 @@ export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
     installAnchor,
     patchPath: join(dir, "cordis.patch.yml"),
     cwd: process.cwd(),
-    home: resolveDshHome(),
+    home,
     startedBundles: profile.bundles,
-    overlayPaths: [],
+    overlayPaths,
     telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED
   }
   const packageDirs = yield* resolvePackageDirs({ profileDir: dir, installAnchor })
