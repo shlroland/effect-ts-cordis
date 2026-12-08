@@ -48,7 +48,7 @@ export type UnknownPlugin = {
 }
 
 export interface LoadedProfile {
-  readonly launched: App.Launched
+  readonly launched: ProfileHost
   /** The composed entries with `!!js` unresolved, so a caller can write them back. */
   readonly entries: ReadonlyArray<Entry>
   readonly warnings: ReadonlyArray<PatchWarning>
@@ -371,7 +371,7 @@ const profileFrom = (
     readonly failed: ReadonlyArray<ExpressionError>
   },
   mounted: ReadonlyArray<MountSlot>,
-  launched: App.Launched,
+  launched: ProfileHost,
   moduleCache: ModuleCache,
   rolledBack: ReadonlyArray<ActivationFailure>
 ): LoadedProfile => ({
@@ -391,7 +391,7 @@ const profileFrom = (
  * reason the first inactive plugin gave; `None` means every plugin is active or held. Mounting itself can still fail
  * with an error.
  */
-const mountSlot = (launched: App.Launched, slot: MountSlot) =>
+const mountSlot = (launched: ProfileHost, slot: MountSlot) =>
   Effect.gen(function*() {
     yield* mountInto(launched, slot)
     const mounted = (yield* launched.root.children).find((child) => child.name === slot.id)
@@ -780,18 +780,15 @@ const specOf = (entry: Entry) => ({
 })
 
 /** Where slots mount: a root instance with the registry and events that serve it. */
-type MountHost = {
-  readonly root: Instance.Instance
-  readonly registry: Registry.Registry
-  readonly events: Events.Events
-  readonly logger: Logger.Logger
+interface ProfileHost extends App.Launched {
+  readonly cordis: Cordis.Context
 }
 
 /**
  * Mount one slot under `host.root`. A graph mounts through `Instance.use`. A DSH component mounts through the Cordis
  * facade over the same root, using the slot's isolate map, so `ctx.effect` disposers run when the slot is disposed.
  */
-const mountInto = (host: MountHost, slot: MountSlot) => {
+const mountInto = (host: ProfileHost, slot: MountSlot) => {
   const mount = slot.mount
   if (mount._tag === "Graph") {
     return Instance.use(mount.graph, {
@@ -812,7 +809,8 @@ const mountInto = (host: MountHost, slot: MountSlot) => {
         events: host.events,
         logger: host.logger,
         engineContext: slot.context,
-        runtimeScope: container.scope
+        runtimeScope: container.scope,
+        parentContext: host.cordis
       })
       const inject = mount.inject.reduce<Record<string, unknown>>(
         (resolved, declaration) => Cordis.Inject.resolve(declaration, resolved),
@@ -835,9 +833,11 @@ const mountAll = (
       Instance.make({ name }),
       (root) => Instance.dispose(root).pipe(Effect.provideService(Registry.Registry, registry))
     )
-    const engineContext = EngineContext.make()
+    const launch = { root, registry, events, logger, engineContext: EngineContext.make() } satisfies App.Launched
+    const cordis = yield* Cordis.Context.from(launch).pipe(Scope.provide(root.scope))
+    const host = { ...launch, cordis } satisfies ProfileHost
     for (const item of mounted) {
-      yield* mountInto({ root, registry, events, logger }, item)
+      yield* mountInto(host, item)
     }
     const children = yield* root.children
     for (const child of children) {
@@ -846,5 +846,5 @@ const mountAll = (
         yield* awaitActive(plugin)
       }
     }
-    return { root, registry, events, logger, engineContext } satisfies App.Launched
+    return host
   }).pipe(Effect.provide(Registry.layer))

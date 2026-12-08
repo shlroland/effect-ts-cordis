@@ -75,6 +75,7 @@ const readPackageManifest = Effect.fnUntraced(function*(file: string) {
  * package.
  */
 const walkDependencies = Effect.fnUntraced(function*(anchor: string, dirs: Map<string, string>) {
+  const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const root = yield* readPackageManifest(anchor)
   const rootName = root.name
@@ -99,8 +100,14 @@ const walkDependencies = Effect.fnUntraced(function*(anchor: string, dirs: Map<s
       }
       const manifestPath = path.join(dir, "package.json")
       const manifest = yield* readPackageManifest(manifestPath)
+      const dependencyAnchor = yield* fs.lstat(dir).pipe(
+        Effect.flatMap(({ type }) =>
+          type === "SymbolicLink" ? fs.realPath(manifestPath) : Effect.succeed(manifestPath)
+        ),
+        Effect.mapError((cause) => new PackageResolveError({ path: manifestPath, message: messageOf(cause) }))
+      )
       dirs.set(dep, dir)
-      queue.push({ anchor: manifestPath, manifest })
+      queue.push({ anchor: dependencyAnchor, manifest })
     }
   }
 })

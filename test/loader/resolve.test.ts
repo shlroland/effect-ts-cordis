@@ -139,6 +139,25 @@ describe("resolvePackageDirs", () => {
 
   afterAll(() => rmSync(tableRoot, { recursive: true, force: true }))
 
+  test("walks a linked bundle's dependencies from its isolated installation", async () => {
+    const isolatedInstall = join(tableRoot, "isolated")
+    const bundleModules = join(isolatedInstall, "node_modules", ".store", "bundle", "node_modules")
+    const storedBundle = join(bundleModules, "linked-bundle")
+    writeJson(isolatedInstall, { name: "isolated", dependencies: { "linked-bundle": "1" } })
+    writeJson(storedBundle, { name: "linked-bundle", dependencies: { "bundle-child": "1" } })
+    writeJson(join(bundleModules, "bundle-child"), { name: "bundle-child" })
+    writeJson(join(isolatedInstall, "node_modules", "bundle-child"), { name: "bundle-child" })
+    symlinkSync(storedBundle, join(isolatedInstall, "node_modules", "linked-bundle"), "dir")
+
+    const dirs = await provide(resolvePackageDirs({
+      installAnchor: join(isolatedInstall, "package.json"),
+      profileDir: profile
+    }))
+
+    expect(dirs.get("linked-bundle")).toBe(join(isolatedInstall, "node_modules", "linked-bundle"))
+    expect(dirs.get("bundle-child")).toEndWith(join("bundle", "node_modules", "bundle-child"))
+  })
+
   test("keeps the installation copy and adds profile packages it does not supply", async () => {
     const dirs = await provide(resolvePackageDirs({
       installAnchor: join(install, "package.json"),

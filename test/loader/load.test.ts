@@ -1,7 +1,9 @@
-import { Registry } from "@etsc/core"
+import { type Cordis, Plugin, Registry } from "@etsc/core"
 import { decodePatches, loadProfile } from "@etsc/loader"
 import { describe, expect, test } from "bun:test"
 import { Effect, Option } from "effect"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { profileCatalog, Storage, StorageJson, Timer } from "../../examples/profile-plugins.ts"
 
 const patches = (input: unknown) => Effect.runSync(decodePatches(input))
@@ -18,6 +20,36 @@ const base = () =>
   ])
 
 describe("loadProfile", () => {
+  test("a Cordis component can dispose the whole profile from its root context", async () => {
+    const dir = mkdtempSync(join(import.meta.dir, ".root-context-"))
+    try {
+      writeFileSync(
+        join(dir, "index.ts"),
+        `import { Cordis } from "@etsc/core"
+export function apply(ctx) { ctx.provide("probeRoot", ctx[Cordis.Context.root].fiber) }`
+      )
+      const probeRoot = Plugin.service<Cordis.Context["fiber"]>("probeRoot")
+      const disposed: Array<string> = []
+      const sibling = Plugin.gen(function*() {
+        yield* Effect.addFinalizer(() => Effect.sync(() => disposed.push("sibling")))
+      })
+      await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+        const { launched } = yield* loadProfile({
+          base: [{ id: "probe", name: "probe" }, { id: "sibling", name: "sibling" }],
+          layers: [],
+          packageDirs: new Map([["probe", dir]]),
+          catalog: new Map([["sibling", () => sibling]])
+        })
+        const root = yield* launched.registry.get(probeRoot)
+        expect(root.id).toBe(launched.root.id)
+        yield* Effect.promise(() => root.dispose())
+        expect(disposed).toEqual(["sibling"])
+      })))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("mounts timer and storage after a cordis patch replaces the storage root", async () => {
     const user = patches([
       { id: "storage", config: { root: "second" } }
