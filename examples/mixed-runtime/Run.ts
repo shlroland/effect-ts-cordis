@@ -4,10 +4,10 @@ import { SessionProjectionRegistry } from "@deepseek-ai/dsh-session-projection"
 import { AgentLoop, Llm, SessionManager, Tools, TurnId } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Cordis, Instance, Plugin } from "@etsc/core"
+import * as Uuid from "@etsc/shared/Uuid"
 import { Effect, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { withMixedRuntimeProfile } from "./Profile.ts"
 
@@ -141,7 +141,7 @@ export function verifyMixedRuntime(format: "toml" | "dsh") {
       assert.deepEqual(dshSession.snapshotEvents(), original)
 
       const first = yield* native.create
-      const firstId = TurnId.make(randomUUID())
+      const firstId = TurnId.make(yield* Uuid.v4)
       yield* first.append({ kind: "turn-started", turnId: firstId })
       yield* first.append({ kind: "user", text: "Start over" })
       yield* first.append({ kind: "turn-ended", turnId: firstId, status: "interrupted" })

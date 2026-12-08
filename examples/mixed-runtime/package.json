@@ -21,6 +21,7 @@
     "@etsc/core": "workspace:*",
     "@etsc/mixed-runtime-plugins": "workspace:*",
     "effect": "^4.1.4",
-    "zod": "4.6.6"
+    "zod": "4.6.6",
+    "@etsc/shared": "workspace:*"
   }
 }

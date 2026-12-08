@@ -5,9 +5,9 @@ import { SessionId } from "@deepseek-ai/dsh-session"
 import { defineTool, ToolsService } from "@deepseek-ai/dsh-tools"
 import { boot } from "@etsc/app-boot"
 import { Cordis } from "@etsc/core"
+import * as Uuid from "@etsc/shared/Uuid"
 import { Config, Effect, Schema } from "effect"
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { chatInTerminal, reportChatbotError } from "../chatbot/Terminal.ts"
 
@@ -40,8 +40,9 @@ const chat = Effect.scoped(Effect.gen(function*() {
       return result
     }
   }))
+  const sessionId = SessionId(yield* Uuid.v4)
   const agent = yield* Effect.tryPromise(() =>
-    loop.create(SessionId(randomUUID()), {
+    loop.create(sessionId, {
       provider: "deepseek-official",
       model
     })

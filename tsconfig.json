@@ -7,7 +7,9 @@
     ]
   },
   "include": [
+    "packages/shared/src",
     "packages/agent-runtime/src",
+    "packages/context-compaction/src",
     "packages/app-boot/src",
     "packages/core/src",
     "packages/effect-ts-cordis/src",

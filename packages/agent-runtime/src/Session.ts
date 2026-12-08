@@ -7,8 +7,9 @@ import {
   SessionPersistence,
   type SessionPersistenceError
 } from "@etsc/session-persistence"
+import * as Uuid from "@etsc/shared/Uuid"
 import { Clock, Effect, Exit, Result, Schema, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
-import { randomUUID } from "node:crypto"
+import { CompactionCommit, compactionRecord, type CompactionSnapshot } from "./ContextCompaction.ts"
 import { readMessageRecord } from "./SessionHistory.ts"
 
 export { HistorySegmentId } from "@etsc/session-persistence"
@@ -93,6 +94,11 @@ export interface Session {
   readonly id: string
   readonly append: (event: SessionEvent) => Effect.Effect<void, SessionError>
   readonly history: Effect.Effect<ReadonlyArray<SessionEvent>, SessionError>
+  readonly contextHistory: Session["history"]
+  readonly commitCompaction?: (
+    snapshot: CompactionSnapshot,
+    entry: CompactionCommit
+  ) => Effect.Effect<void, SessionError>
   /** Current history followed by snapshots after records are committed or the active segment changes. */
   readonly observeHistory?: Stream.Stream<ReadonlyArray<SessionEvent>, SessionError>
   readonly appendEvent: (
@@ -119,11 +125,12 @@ export const SessionManager = Plugin.service<{
 export const nativeEventRecord = "plugin:etsc/session-event"
 
 export function sessionView(
-  session: Omit<Session, "history">
+  session: Omit<Session, "history" | "contextHistory">
 ): Session {
   return {
     ...session,
-    history: session.currentRecords.pipe(Effect.flatMap(projectHistory))
+    history: session.currentRecords.pipe(Effect.flatMap(projectHistory)),
+    contextHistory: session.currentRecords.pipe(Effect.flatMap(projectContextHistory))
   }
 }
 
@@ -141,6 +148,55 @@ function projectHistory(log: ReadonlyArray<SessionRecord>) {
     catch: sessionError
   })
 }
+
+export const projectContextHistory = Effect.fnUntraced(function*(log: ReadonlyArray<SessionRecord>) {
+  if (!log.some((record) => record.type === compactionRecord)) return yield* projectHistory(log)
+  let latest: CompactionCommit | undefined
+  const settled = new Set<number>()
+  let activeTurn: TurnId | undefined
+  const pending = new Set<string>()
+  for (const record of log) {
+    if (record.type !== nativeEventRecord) continue
+    const event = yield* Schema.decodeUnknownEffect(Event)(record.data).pipe(Effect.mapError(sessionError))
+    if (event.kind === "turn-started") {
+      if (activeTurn !== undefined) return yield* new SessionError({ message: "Overlapping Session turns" })
+      activeTurn = event.turnId
+      pending.clear()
+    } else if (event.kind === "assistant") {
+      for (const call of event.calls ?? []) pending.add(call.id)
+    } else if (event.kind === "tool-result" && event.id !== undefined) {
+      pending.delete(event.id)
+    } else if (event.kind === "turn-ended") {
+      if (activeTurn === event.turnId && pending.size === 0) settled.add(record.seq)
+      activeTurn = undefined
+    }
+  }
+  for (const record of log) {
+    if (record.type !== compactionRecord) continue
+    const entry = yield* Schema.decodeUnknownEffect(CompactionCommit)(record.data).pipe(Effect.mapError(sessionError))
+    const boundary = log.find((candidate) => candidate.seq === entry.coversThrough)
+    if (
+      boundary === undefined || boundary.seq >= record.seq ||
+      (latest !== undefined && entry.coversThrough <= latest.coversThrough)
+    ) {
+      return yield* new SessionError({ message: "Invalid compaction coverage" })
+    }
+    const event = yield* Schema.decodeUnknownEffect(Event)(boundary.data).pipe(Effect.mapError(sessionError))
+    if (boundary.type !== nativeEventRecord || event.kind !== "turn-ended" || !settled.has(boundary.seq)) {
+      return yield* new SessionError({ message: "Compaction must end at a settled turn" })
+    }
+    latest = entry
+  }
+  const history = yield* projectHistory(
+    log.filter((record) => latest === undefined || record.seq > latest.coversThrough)
+  )
+  return latest === undefined
+    ? history
+    : [
+      { kind: "user", text: `<history-summary>\n${latest.summary}\n</history-summary>` } satisfies SessionEvent,
+      ...history
+    ]
+})
 
 function resolveRecords(state: SessionState): ReadonlyArray<SessionRecord> {
   const prefixes: Array<ReadonlyArray<SessionRecord>> = []
@@ -281,6 +337,9 @@ const makeSession = Effect.fnUntraced(function*(log: SessionLog) {
   })
   const appendEvent: Session["appendEvent"] = (type, data, intent) =>
     mutations.withPermit(Effect.uninterruptible(Effect.gen(function*() {
+      if (type === compactionRecord) {
+        return yield* new SessionError({ message: "Use commitCompaction to append a summary" })
+      }
       const before = yield* snapshot
       const time = yield* Clock.currentTimeMillis
       const record = { ...structuredClone(intent), type, data: structuredClone(data), seq: before.nextSeq, time }
@@ -290,7 +349,7 @@ const makeSession = Effect.fnUntraced(function*(log: SessionLog) {
     const result = yield* turns.withPermitsIfAvailable(1)(
       mutations.withPermit(Effect.uninterruptible(Effect.gen(function*() {
         const before = yield* snapshot
-        const entry = yield* Effect.fromResult(revertEntry(before, turnId, HistorySegmentId.make(randomUUID())))
+        const entry = yield* Effect.fromResult(revertEntry(before, turnId, HistorySegmentId.make(yield* Uuid.v4)))
         yield* commit(before, entry)
       })))
     )
@@ -305,7 +364,36 @@ const makeSession = Effect.fnUntraced(function*(log: SessionLog) {
     appendEvent,
     append: (event) => appendEvent(nativeEventRecord, event),
     turns,
-    revertBefore
+    revertBefore,
+    commitCompaction: (source, input) =>
+      mutations.withPermit(Effect.uninterruptible(Effect.gen(function*() {
+        const entry = yield* Schema.decodeUnknownEffect(CompactionCommit)(input).pipe(Effect.mapError(sessionError))
+        const before = yield* snapshot
+        if (source.sessionId !== id) {
+          return yield* new SessionError({ message: "Compaction belongs to another Session" })
+        }
+        const visible = currentRecords(before)
+        const existing = visible.find((record) =>
+          record.type === compactionRecord &&
+          Schema.is(CompactionCommit)(record.data) && record.data.operationId === entry.operationId
+        )
+        if (existing !== undefined) {
+          const stored = yield* Schema.decodeUnknownEffect(CompactionCommit)(existing.data).pipe(
+            Effect.mapError(sessionError)
+          )
+          if (JSON.stringify(stored) === JSON.stringify(entry)) return
+          return yield* new SessionError({ message: "Compaction operation conflict" })
+        }
+        if (
+          source.segmentId !== before.currentSegmentId || source.nextSeq !== before.nextSeq
+        ) {
+          return yield* new SessionError({ message: "Stale compaction snapshot" })
+        }
+        const time = yield* Clock.currentTimeMillis
+        const record = { type: compactionRecord, seq: before.nextSeq, time, data: entry }
+        yield* projectContextHistory([...visible, record])
+        yield* commit(before, { kind: "record", record })
+      })))
   })
 })
 
@@ -331,14 +419,14 @@ export const nativeSessionManagerPlugin = () =>
       )
     })
     return SessionManager.of({
-      create: Effect.suspend(() =>
-        load(persistence.create({
+      create: Effect.gen(function*() {
+        return yield* load(persistence.create({
           kind: "session",
           version: 1,
-          id: SessionId.make(randomUUID()),
-          initialSegmentId: HistorySegmentId.make(randomUUID())
+          id: SessionId.make(yield* Uuid.v4),
+          initialSegmentId: HistorySegmentId.make(yield* Uuid.v4)
         }))
-      ),
+      }),
       resume: (id) =>
         opening.withPermit(Effect.gen(function*() {
           const existing = sessions.get(id)

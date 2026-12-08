@@ -1,0 +1,15 @@
+{
+  "name": "@etsc/context-compaction",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "dependencies": {
+    "@etsc/core": "workspace:*",
+    "@etsc/agent-runtime": "workspace:*",
+    "@etsc/shared": "workspace:*"
+  },
+  "peerDependencies": {
+    "effect": "^4.1.4"
+  }
+}

@@ -1,7 +1,9 @@
 import { Plugin } from "@etsc/core"
+import * as Uuid from "@etsc/shared/Uuid"
 import { Cause, Context, Effect, Exit, Result, Schema, Stream } from "effect"
 import { AiError, Prompt } from "effect/ai"
-import { randomUUID } from "node:crypto"
+import { toPrompt } from "./AgentPrompt.ts"
+import { AutomaticCompaction } from "./ContextCompaction.ts"
 import { Llm, type LlmError, type LlmRequest, type LlmResponse } from "./Llm.ts"
 import { ModelLimitReason, type Session, type SessionEvent, TurnId } from "./Session.ts"
 import { SystemPrompt } from "./SystemPrompt.ts"
@@ -51,64 +53,6 @@ const TurnOutput = Context.Reference<((delta: OutputDelta) => void) | undefined>
 /** Stream this turn's output to a handler while still returning the final reply. */
 export const withOutput = (onOutput: (delta: OutputDelta) => void) => Effect.provideService(TurnOutput, onOutput)
 
-function toPrompt(history: ReadonlyArray<SessionEvent>): Prompt.Prompt {
-  const messages: Array<Prompt.Message> = []
-  let assistant: AssistantEvent | undefined
-  const results = new Map<string, ToolResultEvent>()
-
-  function flushAssistant() {
-    if (assistant === undefined) return
-    const calls = assistant.calls ?? []
-    const content: Array<Prompt.AssistantMessagePart> = []
-    if (assistant.text.length > 0) content.push(Prompt.textPart({ text: assistant.text }))
-    for (const { id, name, input } of calls) {
-      content.push(Prompt.toolCallPart({ id, name, params: input, providerExecuted: false }))
-    }
-    if (content.length > 0) messages.push(Prompt.assistantMessage({ content }))
-    if (calls.length > 0) {
-      messages.push(Prompt.toolMessage({
-        content: calls.map(({ id, name }) => {
-          const event = results.get(id)
-          const result = event?.name === name ? event.result : undefined
-          return Prompt.toolResultPart({
-            id,
-            name,
-            providerExecuted: false,
-            isFailure: result?.kind !== "success",
-            result: result?.kind === "success" ? result.value : result?.message ?? incompleteToolCall
-          })
-        })
-      }))
-    }
-    assistant = undefined
-    results.clear()
-  }
-
-  for (const event of history) {
-    switch (event.kind) {
-      case "user":
-        flushAssistant()
-        messages.push(Prompt.userMessage({ content: [Prompt.textPart({ text: event.text })] }))
-        break
-      case "assistant":
-        flushAssistant()
-        assistant = event
-        break
-      case "assistant-incomplete":
-        break
-      case "tool-result":
-        if (event.id !== undefined) results.set(event.id, event)
-        break
-      case "turn-failed":
-      case "turn-ended":
-        flushAssistant()
-        break
-    }
-  }
-  flushAssistant()
-  return Prompt.fromMessages(messages)
-}
-
 type RunTurnError =
   | AgentLoopError
   | Effect.Error<ReturnType<typeof Llm.Service.generate>>
@@ -131,15 +75,39 @@ export const agentLoopPlugin = () =>
       pendingTools: Map<string, string>
     ) {
       const onOutput = yield* TurnOutput
+      const compaction = yield* AutomaticCompaction
       for (let step = 1; step <= maxSteps; step++) {
         const instructions = yield* systemPrompt.assemble({ sessionId: session.id, provider, model })
-        const prompt = toPrompt(yield* session.history)
+        let prompt = toPrompt(yield* session.contextHistory)
         const stepTools = yield* tools.snapshot
-        const request = {
+        let request = {
           provider,
           model,
           prompt: instructions === "" ? prompt : Prompt.prependSystem(prompt, instructions),
           tools: stepTools.definitions
+        }
+
+        let attemptedCompaction = false
+        const refresh = Effect.gen(function*() {
+          prompt = toPrompt(yield* session.contextHistory)
+          request = { ...request, prompt: instructions === "" ? prompt : Prompt.prependSystem(prompt, instructions) }
+        })
+        if (compaction !== undefined && (yield* compaction.shouldCompact(request))) {
+          attemptedCompaction = true
+          const compacted = yield* Effect.result(compaction.compact(session, request))
+          if (Result.isFailure(compacted)) {
+            yield* Effect.logWarning("Proactive compaction failed", {
+              sessionId: session.id,
+              message: compacted.failure.message
+            })
+          }
+          yield* refresh
+          if (!(yield* compaction.fits(request))) {
+            return yield* new AgentLoopError({
+              message: Result.isFailure(compacted) ? compacted.failure.message : "Context remains over budget",
+              reason: "context-overflow"
+            })
+          }
         }
 
         const blocks = new Map<string, { type: OutputDelta["type"]; text: string }>()
@@ -201,10 +169,39 @@ export const agentLoopPlugin = () =>
             Effect.uninterruptible
           )
         const outcome = yield* Effect.gen(function*() {
-          const response = yield* onOutput === undefined
-            ? llm.generate(request).pipe(Effect.mapError(normalizeModelError))
-            : streamed.pipe(Effect.mapError(normalizeModelError))
-          const calls = response.toolCalls.filter((call) => call.providerExecuted !== true)
+          const generate = Effect.suspend<
+            LlmResponse | Effect.Success<typeof streamed>,
+            LlmError | AiError.AiError | AgentLoopError,
+            never
+          >(() =>
+            onOutput === undefined
+              ? llm.generate(request).pipe(Effect.mapError(normalizeModelError))
+              : streamed.pipe(Effect.mapError(normalizeModelError))
+          )
+          const response = yield* generate.pipe(Effect.catch(Effect.fnUntraced(function*(error) {
+            if (
+              compaction === undefined || attemptedCompaction || blocks.size > 0 ||
+              !(error instanceof AgentLoopError) || error.reason !== "context-overflow"
+            ) return yield* error
+            attemptedCompaction = true
+            const compacted = yield* compaction.compact(session, request).pipe(Effect.mapError((failure) =>
+              new AgentLoopError({
+                message: `${error.message}; compaction failed: ${failure.message}`,
+                reason: "context-overflow"
+              })
+            ))
+            if (compacted.kind !== "committed") {
+              return yield* error
+            }
+            yield* refresh
+            if (!(yield* compaction.fits(request))) {
+              return yield* error
+            }
+            return yield* generate
+          })))
+          const calls = response.toolCalls.filter((call) =>
+            call.providerExecuted !== true
+          )
           const finish = response.finishReason
           if (finish === "length" && "content" in response) {
             for (const part of response.content) {
@@ -324,7 +321,7 @@ export const agentLoopPlugin = () =>
           }
           return yield* Effect.uninterruptibleMask((restore) =>
             Effect.gen(function*() {
-              const turnId = options.turnId ?? TurnId.make(randomUUID())
+              const turnId = options.turnId ?? TurnId.make(yield* Uuid.v4)
               const pendingTools = new Map<string, string>()
               yield* session.append({ kind: "turn-started", turnId })
               return yield* session.append({ kind: "user", text }).pipe(

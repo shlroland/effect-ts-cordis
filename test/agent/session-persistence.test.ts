@@ -272,3 +272,44 @@ await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     })).pipe(Effect.provide(layer))
   )
 })
+
+test("compaction survives reopening without its plugin and rollback restores original history", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { profile } = yield* makeProfile("none")
+      const saved = yield* Effect.scoped(Effect.gen(function*() {
+        const { launched } = yield* boot(profile)
+        const session = yield* (yield* launched.registry.get(SessionManager)).create
+        const turnId = TurnId.make(randomUUID())
+        yield* session.append({ kind: "turn-started", turnId })
+        yield* session.append({ kind: "user", text: "Historical question" })
+        yield* session.append({ kind: "assistant", text: "Historical answer" })
+        yield* session.append({ kind: "turn-ended", turnId, status: "completed" })
+        const state = yield* session.historyState
+        const commit = session.commitCompaction
+        if (commit === undefined) throw new Error("Missing native compaction commit")
+        yield* commit({ sessionId: session.id, segmentId: state.currentSegmentId, nextSeq: state.nextSeq }, {
+          version: 1,
+          operationId: randomUUID(),
+          coversThrough: 3,
+          summary: "Historical result"
+        })
+        return { id: session.id, turnId, history: yield* session.contextHistory }
+      }))
+      yield* Effect.scoped(Effect.gen(function*() {
+        const { launched } = yield* boot(profile)
+        const session = yield* (yield* launched.registry.get(SessionManager)).resume(saved.id)
+        expect(yield* session.contextHistory).toEqual(saved.history)
+        expect(yield* session.history).toHaveLength(2)
+        yield* session.revertBefore(saved.turnId)
+        expect(yield* session.contextHistory).toEqual([])
+        expect(yield* session.records).toHaveLength(5)
+      }))
+      yield* Effect.scoped(Effect.gen(function*() {
+        const { launched } = yield* boot(profile)
+        const session = yield* (yield* launched.registry.get(SessionManager)).resume(saved.id)
+        expect(yield* session.contextHistory).toEqual([])
+      }))
+    })).pipe(Effect.provide(layer))
+  )
+})

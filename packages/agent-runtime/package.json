@@ -6,7 +6,8 @@
   "main": "./src/index.ts",
   "dependencies": {
     "@etsc/core": "workspace:*",
-    "@etsc/session-persistence": "workspace:*"
+    "@etsc/session-persistence": "workspace:*",
+    "@etsc/shared": "workspace:*"
   },
   "peerDependencies": {
     "effect": "^4.1.4"

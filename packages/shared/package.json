@@ -1,0 +1,13 @@
+{
+  "name": "@etsc/shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./Uuid": "./src/Uuid.ts"
+  },
+  "peerDependencies": {
+    "effect": "^4.1.4"
+  }
+}

@@ -1,6 +1,6 @@
 import { Cordis } from "@etsc/core"
+import * as Uuid from "@etsc/shared/Uuid"
 import { Effect, Schema } from "effect"
-import { randomUUID } from "node:crypto"
 import { makeTools, type ToolDefinition, ToolError, Tools } from "../Tools.ts"
 
 interface CordisToolDefinition {
@@ -132,24 +132,25 @@ export function cordisTools(options: DshToolsOptions) {
               return visible
             }
           }
-          return Effect.tryPromise({
-            try: async (signal) => {
-              const { results } = await selectExecutor().execute({
-                signal,
-                calls: [{ type: "tool-call", id: randomUUID(), name, arguments: JSON.stringify(input) }],
-                ...(toolSet === undefined ? {} : { toolSet })
-              })
-              const first = results[0]?.result
-              if (first === undefined || first.isError) {
-                throw new ToolError({ message: first?.error?.message ?? `Tool failed: ${name}` })
-              }
-              return first.value
-            },
-            catch: (cause) => cause instanceof ToolError ? cause : new ToolError({ message: String(cause) })
-          }).pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(Schema.Json)),
-            Effect.mapError((cause) => cause instanceof ToolError ? cause : new ToolError({ message: cause.message }))
-          )
+          return Effect.flatMap(Uuid.v4, (id) =>
+            Effect.tryPromise({
+              try: async (signal) => {
+                const { results } = await selectExecutor().execute({
+                  signal,
+                  calls: [{ type: "tool-call", id, name, arguments: JSON.stringify(input) }],
+                  ...(toolSet === undefined ? {} : { toolSet })
+                })
+                const first = results[0]?.result
+                if (first === undefined || first.isError) {
+                  throw new ToolError({ message: first?.error?.message ?? `Tool failed: ${name}` })
+                }
+                return first.value
+              },
+              catch: (cause) => cause instanceof ToolError ? cause : new ToolError({ message: String(cause) })
+            })).pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(Schema.Json)),
+              Effect.mapError((cause) => cause instanceof ToolError ? cause : new ToolError({ message: cause.message }))
+            )
         }
       })
       const registrations = new Set<() => void>()

@@ -1,0 +1,425 @@
+import {
+  AgentLoop,
+  agentLoopPlugin,
+  HistorySegmentId,
+  Llm,
+  llmPlugin,
+  type LlmRequest,
+  type Session,
+  SessionManager,
+  sessionManagerPlugin,
+  systemPromptPlugin,
+  Tools,
+  toolsPlugin,
+  TurnId,
+  withOutput
+} from "@etsc/agent-runtime"
+import { type CompactionOptions, ContextCompaction, contextCompactionPlugin } from "@etsc/context-compaction"
+import { App, Plugin } from "@etsc/core"
+import { memorySessionPersistencePlugin } from "@etsc/session-persistence"
+import * as Uuid from "@etsc/shared/Uuid"
+import { expect, test } from "bun:test"
+import { Deferred, Effect, Fiber, Schema, Stream } from "effect"
+import { AiError, LanguageModel, type Prompt } from "effect/ai"
+import { randomUUID } from "node:crypto"
+
+const budget = { contextWindow: 100_000, outputReserve: 1000 }
+const options = {
+  provider: "summary",
+  model: "test",
+  summaryWindow: 4000,
+  summaryOutputReserve: 300,
+  maxSummaryTokens: 200,
+  keepRecentTurns: 1
+} satisfies CompactionOptions
+const selection = { provider: "main", model: "test" }
+const setup = Effect.fnUntraced(function*(overrides: Partial<CompactionOptions> = {}) {
+  const launched = yield* App.launch(Plugin.mergeAll(
+    memorySessionPersistencePlugin(),
+    sessionManagerPlugin(),
+    llmPlugin(),
+    toolsPlugin(),
+    systemPromptPlugin(),
+    agentLoopPlugin(),
+    contextCompactionPlugin({ ...options, ...overrides })
+  ))
+  return {
+    session: yield* (yield* launched.registry.get(SessionManager)).create,
+    compact: yield* launched.registry.get(ContextCompaction),
+    llm: yield* launched.registry.get(Llm),
+    tools: yield* launched.registry.get(Tools),
+    loop: yield* launched.registry.get(AgentLoop)
+  }
+})
+const addTurn = Effect.fnUntraced(function*(session: Session, text: string) {
+  const turnId = TurnId.make(randomUUID())
+  yield* session.append({ kind: "turn-started", turnId })
+  yield* session.append({ kind: "user", text })
+  yield* session.append({ kind: "assistant", text: `Answer ${text}` })
+  yield* session.append({ kind: "turn-ended", turnId, status: "completed" })
+  return turnId
+})
+const request: LlmRequest = { ...selection, prompt: "", tools: [] }
+const summaryModel = (summary: string, onInput: (prompt: Prompt.Prompt) => void = () => {}) =>
+  LanguageModel.make({
+    generateText: ({ prompt }) =>
+      Effect.sync(() => {
+        onInput(prompt)
+        return [{ type: "text", text: summary }, {
+          type: "finish",
+          reason: "stop",
+          usage: { inputTokens: {}, outputTokens: {} }
+        }]
+      }),
+    streamText: () => Stream.empty
+  })
+
+test("manual compaction merges old summaries, retains raw history, drives model requests and respects rollback", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm, loop } = yield* setup()
+    const seen: Array<string> = []
+    const model = yield* summaryModel("Retained goal and decisions", (p) => seen.push(JSON.stringify(p)))
+    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    yield* addTurn(session, "A".repeat(500))
+    yield* addTurn(session, "B".repeat(500))
+    const raw = yield* session.history
+    expect((yield* compact.compact(session, request, budget)).kind).toBe("committed")
+    expect(yield* session.history).toEqual(raw)
+    expect(yield* session.contextHistory).toHaveLength(3)
+    yield* addTurn(session, "C".repeat(500))
+    expect((yield* compact.compact(session, request, budget)).kind).toBe("committed")
+    expect(seen.at(-1)).toContain("Retained goal and decisions")
+    expect(yield* session.contextHistory).toHaveLength(3)
+    const next = yield* LanguageModel.make({
+      generateText: ({ prompt }) =>
+        Effect.sync(() => {
+          const text = JSON.stringify(prompt)
+          expect(text).toContain("history-summary")
+          expect(text).not.toContain("A".repeat(100))
+          expect(text).not.toContain("B".repeat(100))
+          return [{ type: "text", text: "Done" }]
+        }),
+      streamText: () => Stream.empty
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(next))
+    const last = TurnId.make(randomUUID())
+    yield* loop.runTurn({ ...selection, session, text: "Continue", turnId: last })
+    yield* session.revertBefore(last)
+    expect(yield* session.contextHistory).toHaveLength(3)
+    const c = (yield* session.currentRecords).findLast((r) =>
+      r.type === "plugin:etsc/session-event" && typeof r.data === "object" && r.data !== null && "kind" in r.data &&
+      r.data.kind === "turn-started"
+    )
+    expect(c).toBeDefined()
+  })))
+})
+
+test("oversized history uses bounded fragments and commits only one summary", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm } = yield* setup()
+    let calls = 0
+    const model = yield* summaryModel("Goal preserved", (prompt) => {
+      calls++
+      expect(JSON.stringify(prompt).length).toBeLessThanOrEqual(3500)
+    })
+    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    yield* addTurn(session, "Large historical result. ".repeat(600))
+    yield* addTurn(session, "Keep")
+    expect((yield* compact.compact(session, request, budget)).kind).toBe("committed")
+    expect(calls).toBeGreaterThan(2)
+    expect((yield* session.records).filter((r) => r.type === "plugin:etsc/context-compaction")).toHaveLength(1)
+    expect(JSON.stringify(yield* session.contextHistory)).toContain("Keep")
+  })))
+})
+
+test("busy and stale compaction do not publish partial summaries", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm } = yield* setup()
+    yield* addTurn(session, "A".repeat(500))
+    yield* addTurn(session, "Keep")
+    expect(yield* session.turns.withPermit(compact.compact(session, request, budget)).pipe(Effect.flip)).toMatchObject({
+      message: "SessionBusy"
+    })
+    const entered = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const model = yield* LanguageModel.make({
+      generateText: () =>
+        Effect.gen(function*() {
+          yield* Deferred.succeed(entered, undefined)
+          yield* Deferred.await(release)
+          return [{ type: "text", text: "Summary" }, {
+            type: "finish",
+            reason: "stop",
+            usage: { inputTokens: {}, outputTokens: {} }
+          }]
+        }),
+      streamText: () => Stream.empty
+    })
+    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    const fiber = yield* compact.compact(session, request, budget).pipe(Effect.result, Effect.forkChild)
+    yield* Deferred.await(entered)
+    yield* session.append({ kind: "user", text: "Concurrent append" })
+    yield* Deferred.succeed(release, undefined)
+    expect(yield* Fiber.join(fiber)).toMatchObject({
+      _tag: "Failure",
+      failure: { message: "Stale compaction snapshot" }
+    })
+    expect((yield* session.records).filter((r) => r.type === "plugin:etsc/context-compaction")).toHaveLength(0)
+  })))
+})
+
+test("overflow recovery retries the same step once without duplicating the input", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm, loop } = yield* setup()
+    const model = yield* summaryModel("Previous work")
+    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    yield* addTurn(session, "A".repeat(500))
+    yield* addTurn(session, "B")
+    let calls = 0
+    const main = yield* LanguageModel.make({
+      generateText: ({ prompt }) =>
+        Effect.gen(function*() {
+          calls++
+          if (calls === 1) {
+            return yield* new AiError.AiError({
+              module: "test",
+              method: "generateText",
+              reason: new AiError.InvalidRequestError({ metadata: { test: { errorCode: "context_length_exceeded" } } })
+            })
+          }
+          expect(JSON.stringify(prompt)).toContain("Previous work")
+          return [{ type: "text", text: "Recovered" }]
+        }),
+      streamText: () => Stream.empty
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    expect(yield* compact.withAutomatic(loop.runTurn({ ...selection, session, text: "Continue" }), budget)).toBe(
+      "Recovered"
+    )
+    expect(calls).toBe(2)
+    expect((yield* session.history).filter((e) => e.kind === "user" && e.text === "Continue")).toHaveLength(1)
+  })))
+})
+
+test("cancellation releases the turn permit and leaves the original context", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm } = yield* setup()
+    yield* addTurn(session, "A".repeat(500))
+    yield* addTurn(session, "Keep")
+    const before = yield* session.contextHistory
+    const entered = yield* Deferred.make<void>()
+    const model = yield* LanguageModel.make({
+      generateText: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+      streamText: () => Stream.empty
+    })
+    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    const fiber = yield* compact.compact(session, request, budget).pipe(Effect.forkChild)
+    yield* Deferred.await(entered)
+    yield* Fiber.interrupt(fiber)
+    expect(yield* session.contextHistory).toEqual(before)
+    expect(yield* session.turns.withPermitsIfAvailable(1)(Effect.succeed("free"))).toMatchObject({ value: "free" })
+  })))
+})
+
+for (const scenario of ["empty", "length", "call-limit", "no-shrink"] as const) {
+  test(`failed ${scenario} summarization leaves the source untouched`, async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { session, compact, llm } = yield* setup(scenario === "call-limit" ? { maxCalls: 1 } : {})
+      yield* addTurn(session, "A".repeat(scenario === "call-limit" ? 10_000 : 500))
+      yield* addTurn(session, "Keep")
+      const before = yield* session.records
+      const model = yield* LanguageModel.make({
+        generateText: ({ prompt }) =>
+          Effect.succeed([
+            {
+              type: "text",
+              text: scenario === "empty" ? "" : scenario === "no-shrink" ? JSON.stringify(prompt) : "Summary"
+            },
+            {
+              type: "finish",
+              reason: scenario === "length" ? "length" : "stop",
+              usage: { inputTokens: {}, outputTokens: {} }
+            }
+          ]),
+        streamText: () => Stream.empty
+      })
+      yield* llm.registerProvider("summary", () => Effect.succeed(model))
+      expect(yield* compact.compact(session, request, budget).pipe(Effect.flip)).toMatchObject({ _tag: "SessionError" })
+      expect(yield* session.records).toEqual(before)
+    })))
+  })
+}
+
+test("core commit is idempotent and rejects unsafe boundaries and stale snapshots", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session } = yield* setup()
+    const a = yield* addTurn(session, "A".repeat(500))
+    const state = yield* session.historyState
+    const source = { sessionId: session.id, segmentId: state.currentSegmentId, nextSeq: state.nextSeq }
+    const commit = session.commitCompaction
+    if (commit === undefined) throw new Error("Native commit missing")
+    const entry = { version: 1 as const, operationId: randomUUID(), coversThrough: 3, summary: "A" }
+    yield* commit(source, entry)
+    yield* commit(source, entry)
+    expect((yield* session.records).filter((r) => r.type === "plugin:etsc/context-compaction")).toHaveLength(1)
+    expect(yield* commit(source, { ...entry, summary: "Conflict" }).pipe(Effect.flip)).toMatchObject({
+      message: "Compaction operation conflict"
+    })
+    expect(yield* commit(source, { ...entry, operationId: randomUUID() }).pipe(Effect.flip)).toMatchObject({
+      message: "Stale compaction snapshot"
+    })
+    yield* session.revertBefore(a)
+    expect(yield* session.contextHistory).toEqual([])
+    expect(yield* session.records).toHaveLength(5)
+  })))
+})
+
+for (const scenario of ["overflow-again", "output-limit", "streamed-overflow"] as const) {
+  test(`automatic recovery stops for ${scenario}`, async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { session, compact, llm, loop } = yield* setup()
+      yield* addTurn(session, "A".repeat(500))
+      yield* addTurn(session, "Keep")
+      let summaries = 0
+      const model = yield* summaryModel("Old work", () => summaries++)
+      yield* llm.registerProvider("summary", () => Effect.succeed(model))
+      let requests = 0
+      const overflow = new AiError.AiError({
+        module: "test",
+        method: "generateText",
+        reason: new AiError.InvalidRequestError({ metadata: { test: { errorCode: "context_length_exceeded" } } })
+      })
+      const main = yield* LanguageModel.make({
+        generateText: () =>
+          Effect.gen(function*() {
+            requests++
+            if (scenario === "output-limit") {
+              return [{ type: "text", text: "Partial" }, {
+                type: "finish",
+                reason: "length",
+                usage: { inputTokens: {}, outputTokens: {} }
+              }]
+            }
+            return yield* overflow
+          }),
+        streamText: () =>
+          Stream.make({ type: "text-delta", id: "x", delta: "Visible" }).pipe(Stream.concat(Stream.fail(overflow)))
+      })
+      yield* llm.registerProvider("main", () => Effect.succeed(main))
+      const run = loop.runTurn({ ...selection, session, text: "Continue" })
+      const output: Array<string> = []
+      yield* compact.withAutomatic(
+        scenario === "streamed-overflow" ? run.pipe(withOutput((delta) => output.push(delta.text))) : run,
+        budget
+      ).pipe(Effect.flip)
+      expect(summaries).toBe(scenario === "overflow-again" ? 1 : 0)
+      expect(requests).toBe(scenario === "overflow-again" ? 2 : scenario === "output-limit" ? 1 : 0)
+      if (scenario === "streamed-overflow") expect(output).toEqual(["Visible"])
+    })))
+  })
+}
+
+test("overflow after tool execution retries only the model step", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm, loop, tools } = yield* setup()
+    yield* addTurn(session, "A".repeat(500))
+    yield* addTurn(session, "Keep")
+    const model = yield* summaryModel("Old work")
+    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    let executions = 0
+    yield* tools.register({
+      name: "count",
+      description: "Count",
+      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+      run: () => Effect.sync(() => ++executions)
+    })
+    let requests = 0
+    const main = yield* LanguageModel.make({
+      generateText: ({ prompt }) =>
+        Effect.gen(function*() {
+          requests++
+          if (requests === 1) return [{ type: "tool-call", id: "count-1", name: "count", params: {} }]
+          if (requests === 2) {
+            return yield* new AiError.AiError({
+              module: "test",
+              method: "generateText",
+              reason: new AiError.InvalidRequestError({ metadata: { test: { errorCode: "context_length_exceeded" } } })
+            })
+          }
+          expect(prompt.content.at(-1)).toMatchObject({ role: "tool", content: [{ id: "count-1", result: 1 }] })
+          return [{ type: "text", text: "Done" }]
+        }),
+      streamText: () => Stream.empty
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    expect(yield* compact.withAutomatic(loop.runTurn({ ...selection, session, text: "Count once" }), budget)).toBe(
+      "Done"
+    )
+    expect(executions).toBe(1)
+    expect(requests).toBe(3)
+    expect((yield* session.history).filter((e) => e.kind === "user" && e.text === "Count once")).toHaveLength(1)
+  })))
+})
+
+test("proactive compaction consumes the step's recovery allowance", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm, loop } = yield* setup()
+    yield* addTurn(session, "A".repeat(1500))
+    yield* addTurn(session, "Keep")
+    const model = yield* summaryModel("Old work")
+    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    let requests = 0
+    const main = yield* LanguageModel.make({
+      generateText: () =>
+        Effect.gen(function*() {
+          requests++
+          return yield* new AiError.AiError({
+            module: "test",
+            method: "generateText",
+            reason: new AiError.InvalidRequestError({ metadata: { test: { errorCode: "context_length_exceeded" } } })
+          })
+        }),
+      streamText: () => Stream.empty
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* compact.withAutomatic(loop.runTurn({ ...selection, session, text: "Continue" }), {
+      contextWindow: 2000,
+      outputReserve: 200
+    }).pipe(Effect.flip)
+    expect(requests).toBe(1)
+    expect((yield* session.records).filter((r) => r.type === "plugin:etsc/context-compaction")).toHaveLength(1)
+  })))
+})
+
+test("session, turn and compaction IDs use the injected UUID service", async () => {
+  const sessionId = "00000000-0000-4000-8000-000000000001"
+  const segmentId = HistorySegmentId.make("00000000-0000-4000-8000-000000000002")
+  const turnId = "00000000-0000-4000-8000-000000000003"
+  const operationId = "00000000-0000-4000-8000-000000000004"
+  const ids = [sessionId, segmentId, turnId, operationId]
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { session, compact, llm, loop } = yield* setup()
+      expect(session.id).toBe(sessionId)
+      expect((yield* session.historyState).currentSegmentId).toBe(segmentId)
+      const summary = yield* summaryModel("Old work")
+      yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+      yield* llm.registerProvider("main", () => Effect.succeed(summary))
+      yield* addTurn(session, "A".repeat(500))
+      yield* loop.runTurn({ ...selection, session, text: "Keep" })
+      expect((yield* session.records).findLast((record) => record.type === "plugin:etsc/session-event")?.data)
+        .toMatchObject({ turnId })
+      expect(yield* compact.compact(session, request, budget)).toMatchObject({
+        kind: "committed",
+        commit: { operationId }
+      })
+      expect(ids).toHaveLength(0)
+    })).pipe(Effect.provideService(Uuid.Uuid, {
+      v4: Effect.sync(() => {
+        const id = ids.shift()
+        if (id === undefined) throw new Error("Unexpected UUID request")
+        return id
+      })
+    }))
+  )
+})
