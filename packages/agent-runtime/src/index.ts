@@ -59,7 +59,7 @@ export {
   SystemPromptError,
   systemPromptPlugin
 } from "./SystemPrompt.ts"
-export { type Tool, type ToolDefinition, ToolError, Tools } from "./Tools.ts"
+export { type Tool, type ToolCall, type ToolDefinition, ToolError, type ToolEvents, Tools } from "./Tools.ts"
 
 export function sessionManagerPlugin(): ReturnType<typeof nativeSessionManagerPlugin>
 export function sessionManagerPlugin(options: DshSessionsOptions): ReturnType<typeof cordisSessions>

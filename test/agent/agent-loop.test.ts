@@ -4,11 +4,13 @@ import {
   Llm,
   type OutputDelta,
   SessionManager,
+  type ToolEvents,
   Tools,
   TurnId,
   withOutput
 } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
+import { Events } from "@etsc/core"
 import { expect, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Queue, Schema, Scope, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
@@ -113,7 +115,7 @@ test("AgentLoop returns tool results with their call IDs and replays them on the
   })))
 })
 
-test("AgentLoop rejects a tool replaced while its pre-execution check waits and offers its replacement on the next step", async () => {
+test("AgentLoop rejects a tool replaced during approval and offers its replacement on the next step", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { launched } = yield* boot({ profileDir })
     const loop = yield* launched.registry.get(AgentLoop)
@@ -124,15 +126,18 @@ test("AgentLoop rejects a tool replaced while its pre-execution check waits and 
     const replaced = yield* Deferred.make<void>()
     const owner = yield* Scope.fork(yield* Effect.scope)
     const executed: Array<string> = []
+    yield* Events.typed<ToolEvents>(launched.events).on(
+      "etsc/tools/pre-execute",
+      ({ turn }) =>
+        turn?.callId === "old"
+          ? Deferred.succeed(checking, undefined).pipe(Effect.andThen(Deferred.await(replaced)))
+          : Effect.void
+    )
     const register = (version: string) =>
       tools.register({
         name: "echo",
         description: `${version} echo`,
         inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ text: Schema.String })),
-        beforeRun: () =>
-          version === "Original"
-            ? Deferred.succeed(checking, undefined).pipe(Effect.andThen(Deferred.await(replaced)))
-            : Effect.void,
         run: ({ text }) =>
           Effect.sync(() => {
             const result = `${version}: ${text}`

@@ -1,7 +1,20 @@
-import { Cordis } from "@etsc/core"
+import { Cordis, Events } from "@etsc/core"
 import * as Uuid from "@etsc/shared/Uuid"
-import { Effect, Schema } from "effect"
-import { dispatchTool, makeTools, type ToolDefinition, ToolError, Tools } from "../Tools.ts"
+import { Cause, Effect, Exit, Schema } from "effect"
+import {
+  makeTools,
+  type PreparedTool,
+  startTool,
+  type ToolDefinition,
+  ToolError,
+  type ToolEvents,
+  Tools
+} from "../Tools.ts"
+
+interface ToolContext {
+  readonly signal: AbortSignal
+  readonly callId?: string
+}
 
 interface CordisToolDefinition {
   readonly name: string
@@ -12,7 +25,7 @@ interface CordisToolDefinition {
     readonly render: (args: unknown, value: Schema.Json) => ReadonlyArray<unknown>
     readonly presentationMeta?: (args: unknown, value: Schema.Json) => Schema.Json
   }
-  readonly execute: (input: unknown, context: { readonly signal: AbortSignal }) => Promise<unknown>
+  readonly execute: (input: unknown, context: ToolContext) => Promise<unknown>
   readonly deferLoading?: boolean
   readonly timeoutMs?: number
 }
@@ -21,7 +34,7 @@ interface ToolRegistration extends ToolDefinition {
   readonly definition: CordisToolDefinition
   readonly when?: (context: unknown) => boolean | Promise<boolean>
   readonly parallelSafe?: boolean
-  readonly nativeRun?: (input: unknown, check: Effect.Effect<void, ToolError>) => Effect.Effect<Schema.Json, ToolError>
+  readonly nativePrepare?: (input: unknown) => Effect.Effect<PreparedTool, ToolError>
 }
 
 interface ToolSchema {
@@ -86,6 +99,8 @@ export interface DshToolsOptions {
   readonly assertSupportedJsonSchema: (schema: unknown) => void
 }
 
+const asToolError = (cause: unknown) => cause instanceof ToolError ? cause : new ToolError({ message: String(cause) })
+
 export function cordisTools(options: DshToolsOptions) {
   return {
     name: "etsc-tools",
@@ -107,70 +122,104 @@ export function cordisTools(options: DshToolsOptions) {
       }
       const onChange = () => ctx.emit("tools/change")
       const registry = makeTools<ToolRegistration>({
+        events: Events.typed<ToolEvents>(ctx.events),
         onChange,
         scopeChainOf: options.scopeChainOf,
-        adapt: ({ name, description, inputSchema, parallelSafe, run }) => ({
+        adapt: ({ name, description, inputSchema, parallelSafe, prepare }) => ({
           name,
           description,
           inputSchema,
           parallelSafe,
-          nativeRun: (input, check) => run(input, { check, started: Effect.void }),
+          nativePrepare: prepare,
           definition: {
             name,
             description,
             parameters: inputSchema,
             output: { schema: {}, render: (_args, value) => [{ type: "text", text: JSON.stringify(value) }] },
-            execute: (input, { signal }) => Effect.runPromise(run(input), { signal })
+            execute: (input, { signal }) =>
+              Effect.runPromise(prepare(input).pipe(Effect.flatMap(({ run }) => run)), { signal })
           }
         }),
-        execute: (tool, input, execution, currentStepTools) => {
-          const { name, when } = tool
-          if (when !== undefined) return Effect.fail(new ToolError({ message: `Unknown tool: ${name}` }))
-          const toolSet: ToolSet | undefined = currentStepTools === undefined ? undefined : {
-            view(scope) {
-              const visible = new Map<string, CordisToolDefinition>()
-              if (scope !== undefined) return visible
-              for (const [name, entry] of currentStepTools()) {
-                if (entry.when !== undefined) continue
-                const { definition, nativeRun } = entry
-                visible.set(
-                  name,
-                  entry === tool && nativeRun !== undefined
-                    ? {
-                      ...definition,
-                      execute: (input, { signal }) => Effect.runPromise(nativeRun(input, execution.check), { signal })
-                    }
-                    : definition
-                )
-              }
-              return visible
-            }
-          }
-          return Effect.flatMap(Uuid.v4, (id) =>
-            dispatchTool(
-              execution,
-              Effect.tryPromise({
-                try: async (signal) => {
-                  const { results } = await selectExecutor().execute({
-                    signal,
-                    calls: [{ type: "tool-call", id, name, arguments: JSON.stringify(input) }],
-                    ...(toolSet === undefined ? {} : { toolSet })
-                  })
-                  const first = results[0]?.result
-                  if (first === undefined || first.isError) {
-                    throw new ToolError({ message: first?.error?.message ?? `Tool failed: ${name}` })
-                  }
-                  return first.value
-                },
-                catch: (cause) => cause instanceof ToolError ? cause : new ToolError({ message: String(cause) })
-              }).pipe(
-                Effect.flatMap(Schema.decodeUnknownEffect(Schema.Json)),
-                Effect.mapError((cause) =>
-                  cause instanceof ToolError ? cause : new ToolError({ message: cause.message })
-                )
+        execute: (tool, input, execution, currentStepTools) =>
+          Effect.gen(function*() {
+            const { definition, name, nativePrepare, when } = tool
+            if (when !== undefined) return yield* new ToolError({ message: `Unknown tool: ${name}` })
+            const id = yield* Uuid.v4
+            const runtime = yield* Effect.context<never>()
+            const runExit = Effect.runPromiseExitWith(runtime)
+            const run = Effect.runPromiseWith(runtime)
+            const prepareCall = (args: unknown, context: ToolContext, signal: AbortSignal) => {
+              const prepare: Effect.Effect<PreparedTool<unknown>, ToolError> = nativePrepare?.(args) ??
+                Effect.succeed({
+                  input: args,
+                  run: Effect.tryPromise({ try: () => definition.execute(args, context), catch: asToolError })
+                })
+              return runExit(
+                prepare.pipe(Effect.flatMap(({ input, run }) => startTool(execution, input).pipe(Effect.as(run)))),
+                { signal }
               )
-            ))
-        }
+            }
+            let preparation: ReturnType<typeof prepareCall> | undefined
+            const executeBatch = (signal: AbortSignal) => {
+              const offered: CordisToolDefinition = {
+                ...definition,
+                async execute(args, context) {
+                  if (context.callId !== undefined && context.callId !== id) return definition.execute(args, context)
+                  const callSignal = AbortSignal.any([signal, context.signal])
+                  callSignal.throwIfAborted()
+                  if (preparation !== undefined) {
+                    throw new ToolError({ message: `Tool call already dispatched: ${name}` })
+                  }
+                  preparation = prepareCall(args, context, callSignal)
+                  const exit = await preparation
+                  if (Exit.isFailure(exit)) throw Cause.squash(exit.cause)
+                  callSignal.throwIfAborted()
+                  return run(exit.value, { signal: callSignal })
+                }
+              }
+              const toolSet: ToolSet = {
+                view(scope) {
+                  const visible = new Map<string, CordisToolDefinition>()
+                  if (scope !== undefined) return visible
+                  for (const [name, entry] of currentStepTools()) {
+                    if (entry.when !== undefined) continue
+                    visible.set(name, entry === tool ? offered : entry.definition)
+                  }
+                  return visible
+                }
+              }
+              return selectExecutor().execute({
+                signal,
+                calls: [{ type: "tool-call", id, name, arguments: JSON.stringify(input) }],
+                toolSet
+              })
+            }
+            return yield* Effect.gen(function*() {
+              const batch = yield* Effect.result(Effect.tryPromise({ try: executeBatch, catch: asToolError }))
+              const exit = yield* Effect.promise(async () => preparation)
+              // The DSH executor materializes failures as tool results. Keep Effect
+              // failures from approval and Session writes in their original channel.
+              if (exit !== undefined && Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
+                return yield* Effect.failCause(exit.cause)
+              }
+              const { results } = yield* Effect.fromResult(batch)
+              const first = results[0]?.result
+              if (first === undefined || first.isError) {
+                return yield* new ToolError({ message: first?.error?.message ?? `Tool failed: ${name}` })
+              }
+              return yield* Schema.decodeUnknownEffect(Schema.Json)(first.value).pipe(
+                Effect.mapError((cause) => new ToolError({ message: cause.message }))
+              )
+            }).pipe(
+              // Settle approval and any in-flight tool-started append before the
+              // loop records an interruption outcome.
+              Effect.onInterrupt(() =>
+                Effect.promise(async () => {
+                  await preparation
+                })
+              )
+            )
+          })
       })
       const registrations = new Set<() => void>()
       ctx.effect(

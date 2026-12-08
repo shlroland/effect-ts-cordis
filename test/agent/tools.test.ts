@@ -1,10 +1,10 @@
-import { ToolError, Tools } from "@etsc/agent-runtime"
+import { ToolError, type ToolEvents, Tools } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
-import { Instance } from "@etsc/core"
+import { Events, Instance } from "@etsc/core"
 import { expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
 import { join } from "node:path"
-import { makeTools } from "../../packages/agent-runtime/src/Tools.ts"
+import { makeTools, startTool } from "../../packages/agent-runtime/src/Tools.ts"
 
 test("a tool is discoverable and callable for the lifetime of its provider plugin", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
@@ -74,9 +74,14 @@ test("tool handlers receive only validated inputs, including transformed async r
 test("scoped tool resolution shares native registrations and drops replaced entries", async () => {
   const parent = {}
   const child = {}
+  const events = Effect.runSync(Events.make<ToolEvents>())
   const registry = makeTools({
+    events,
     adapt: (tool) => tool,
-    execute: (tool, input, execution) => tool.run(input, execution),
+    execute: (tool, input, execution) =>
+      tool.prepare(input).pipe(
+        Effect.flatMap(({ input, run }) => startTool(execution, input).pipe(Effect.andThen(run)))
+      ),
     scopeChainOf: (scope) => scope === undefined ? [] : scope === child ? [child, parent] : [scope]
   })
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
@@ -97,7 +102,7 @@ test("scoped tool resolution shares native registrations and drops replaced entr
       description: "Scoped",
       inputSchema: {},
       parallelSafe: false,
-      run: () => Effect.succeed("scoped")
+      prepare: () => Effect.succeed({ input: "scoped", run: Effect.succeed("scoped") })
     }
     const removeScoped = registry.insert(scopedTool, child)
     registry.insert({ ...scopedTool, name: "conditional" }, child)

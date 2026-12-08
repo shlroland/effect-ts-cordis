@@ -113,4 +113,6 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 
 `SubscriptionRef` 提供进程内的当前值和后续变化。WebUI 等跨端客户端通过宿主的传输层接收可序列化的快照。以后可以由 sidecar 将观察流接入 SSE 或 WebSocket，连接和重连时先发送当前快照。DSH 的 `session.observeState` 也提供这种使用语义，它在 Session 日志或 Agent 状态变化后重新取样，再经 Gateway 推送。
 
-后续按消费者需求补运行时事件。比如队列快照只显示某条消息已经离开队列，`claimed` 或 `withdrawn` 事件可以说明原因。轮次结算可以读取 Session 已有的 `turn-ended.status`。需要跨端传递这些动作时，由宿主将事件映射成可序列化的消息。需要在断线后补读的事实适合使用带序号的日志。逐段助手输出用独立的输出流，执行前审批或失败重试由 Loop 在相应位置调用钩子。
+后续按消费者需求补运行时事件。比如队列快照只显示某条消息已经离开队列，`claimed` 或 `withdrawn` 事件可以说明原因。轮次结算可以读取 Session 已有的 `turn-ended.status`。需要跨端传递这些动作时，由宿主将事件映射成可序列化的消息。需要在断线后补读的事实适合使用带序号的日志。逐段助手输出用独立的输出流。
+
+Tools 在写入 `tool-started` 前等待 `etsc/tools/pre-execute` 监听器，并在放行后复核工具注册。审批失败时 Loop 写入失败结果，等待期间取消则记录调用未开始。模型请求的失败重试通过 AgentLoop 自己的 `etsc/agent/request-error` 钩子协调。[工具钩子](../packages/agent-runtime/src/Tools.ts) · [请求钩子](../packages/agent-runtime/src/AgentLoopEvents.ts)

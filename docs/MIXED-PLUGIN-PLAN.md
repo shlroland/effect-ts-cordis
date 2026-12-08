@@ -12,7 +12,7 @@
 
 1. 第一版 `AgentLoop.runTurn` 接收一个 `Session` 和用户消息，每步从会话日志重建对话，组装系统提示并向模型提供工具描述。工具调用串行执行，结果按调用 ID 写回会话，供下一步和后续轮次使用。`maxSteps` 默认 16。[原生 AgentLoop](../packages/agent-runtime/src/AgentLoop.ts) · [轮次测试](../test/agent/agent-loop.test.ts)
 2. 子 agent 需要不同的工具权限时，给原生侧增加按 agent 解析的工具集。模型请求和执行查询使用同一份已解析工具集。对标 DSH 验证工具继承、限制、生效条件和卸载后的可见性。[共享工具集解析](../packages/agent-runtime/src/Tools.ts#L143)
-3. 有逐次审批需求时，在共同的执行入口加 guard。工具集决定本步可以使用哪些工具，guard 决定是否放行某一次带具体参数的调用。[现有 guard](../packages/agent-runtime/src/compat/CordisTools.ts)
+3. ETSC 发起的工具调用通过 `etsc/tools/pre-execute` 等待审批。审批插件用 `Events.as<ToolEvents>()` 在自己的 Scope 注册监听器，成功继续，返回 `ToolError` 拒绝当次调用。模型调用会传入 Session ID、Turn ID、step 和 call ID。混跑时，ETSC 在 DSH 的前置策略和 guard 放行、执行器进入工具定义时调用共享钩子。原版 DSH AgentLoop 经 `ctx.tools` 执行时使用 DSH 自己的策略入口。[共享钩子](../packages/agent-runtime/src/Tools.ts) · [DSH 适配](../packages/agent-runtime/src/compat/CordisTools.ts) · [审批测试](../test/agent/tool-approval.test.ts)
 
 AgentLoop 或执行器负责批量调用的并行度、失败后的继续策略和结果回填顺序。Session 管会话生命周期和记录。不另写 Pi、OpenCode 或 Codex 循环。四家差异和要合成的目标形状见 [AgentLoop 取舍](AGENT-LOOP.md)。
 

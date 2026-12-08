@@ -1,6 +1,7 @@
-import { Plugin } from "@etsc/core"
+import { Events, Plugin } from "@etsc/core"
 import { Deferred, Effect, Fiber, Schema, type Scope, Semaphore } from "effect"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "effect/StandardSchema"
+import type { Session, TurnId } from "./Session.ts"
 
 export interface ToolDefinition {
   readonly name: string
@@ -27,13 +28,43 @@ export class ToolError extends Schema.TaggedError<ToolError>()("ToolError", {
   message: Schema.String
 }) {}
 
+interface ToolTurn {
+  readonly sessionId: Session["id"]
+  readonly turnId: TurnId
+  readonly step: number
+  readonly callId: string
+}
+
+export interface ToolCall {
+  readonly name: string
+  /** Validated input for native tools. For DSH tools, input at the definition's entry point. */
+  readonly input: unknown
+  readonly turn?: ToolTurn
+}
+
+export interface ToolEvents {
+  /** Awaited in registration order. Fail with ToolError to reject the call. */
+  readonly "etsc/tools/pre-execute": Events.EventSpec<ToolCall, ToolError>
+}
+
 export interface ToolExecution<E> {
   readonly check: Effect.Effect<void, ToolError>
+  readonly approve: (input: unknown) => Effect.Effect<void, ToolError>
   readonly started: Effect.Effect<void, E>
 }
 
-export function dispatchTool<E>(execution: ToolExecution<E>, run: Effect.Effect<Schema.Json, ToolError>) {
-  return execution.check.pipe(Effect.andThen(execution.started), Effect.andThen(execution.check), Effect.andThen(run))
+export function startTool<E>({ check, approve, started }: ToolExecution<E>, input: unknown) {
+  return check.pipe(
+    Effect.andThen(() => approve(input)),
+    Effect.andThen(check),
+    Effect.andThen(started),
+    Effect.andThen(check)
+  )
+}
+
+export interface PreparedTool<A = Schema.Json> {
+  readonly input: unknown
+  readonly run: Effect.Effect<A, ToolError>
 }
 
 function prepareTool<A>(tool: Tool<A>) {
@@ -47,16 +78,15 @@ function prepareTool<A>(tool: Tool<A>) {
   const inputSchema = Schema.decodeUnknownSync(Schema.JsonObject)(
     tool.jsonSchema ?? standard.jsonSchema?.input({ target: "draft-2020-12" }) ?? {}
   )
-  const run = Effect.fnUntraced(function*<E>(input: unknown, execution?: ToolExecution<E>) {
+  const prepare = Effect.fnUntraced(function*(input: unknown): Effect.fn.Return<PreparedTool, ToolError> {
     const result = yield* Effect.tryPromise({ try: async () => standard.validate(input), catch: invalid })
     if (result.issues) {
       return yield* invalid(result.issues.map((issue) => issue.message).join(", "))
     }
     if (beforeRun !== undefined) yield* beforeRun(result.value)
-    const handler = Effect.suspend(() => tool.run(result.value))
-    return yield* execution === undefined ? handler : dispatchTool(execution, handler)
+    return { input: result.value, run: Effect.suspend(() => tool.run(result.value)) }
   })
-  return { name, description, inputSchema, parallelSafe: tool.parallelSafe === true, run }
+  return { name, description, inputSchema, parallelSafe: tool.parallelSafe === true, prepare }
 }
 
 type Registration = Effect.Effect<void, ToolError, Scope.Scope>
@@ -66,7 +96,8 @@ interface ToolSnapshot {
   readonly execute: <E = never>(
     name: string,
     input: Schema.Json,
-    started?: Effect.Effect<void, E>
+    started?: Effect.Effect<void, E>,
+    turn?: ToolTurn
   ) => Effect.Effect<Schema.Json, ToolError | E>
   readonly makeBatch: <E>() => Effect.Effect<ToolBatch<E>, never, Scope.Scope>
 }
@@ -162,18 +193,20 @@ interface ToolRestriction {
 }
 
 interface ToolRegistryOptions<Entry extends ToolDefinition> {
+  readonly events: Events.Events<ToolEvents>
   readonly adapt: (tool: ReturnType<typeof prepareTool>) => Entry
   readonly execute: <E>(
     entry: Entry,
     input: Schema.Json,
     execution: ToolExecution<E>,
-    currentStepTools?: () => ReadonlyMap<string, Entry>
+    currentStepTools: () => ReadonlyMap<string, Entry>
   ) => Effect.Effect<Schema.Json, ToolError | E>
   readonly onChange?: () => void
   readonly scopeChainOf?: (scope: object | undefined) => ReadonlyArray<object>
 }
 
 export function makeTools<Entry extends ToolDefinition & { readonly parallelSafe?: boolean }>({
+  events,
   adapt,
   execute,
   onChange,
@@ -296,19 +329,33 @@ export function makeTools<Entry extends ToolDefinition & { readonly parallelSafe
     execute: Effect.fnUntraced(function*(name, input) {
       const tool = global.get(name)
       if (tool === undefined) return yield* new ToolError({ message: `Unknown tool: ${name}` })
-      return yield* execute(tool, input, { check: checkCurrent(name, tool), started: Effect.void })
+      return yield* execute(tool, input, {
+        check: checkCurrent(name, tool),
+        approve: (input) => events.serial("etsc/tools/pre-execute", { name, input }),
+        started: Effect.void
+      }, () => global)
     }),
     snapshot: Effect.sync(() => {
       const offered = new Map(global)
       const currentStepTools = () => retainCurrentTools(offered, global)
       return {
         definitions: describeTools(offered.values()),
-        execute: Effect.fnUntraced(function*<E>(name: string, input: Schema.Json, started?: Effect.Effect<void, E>) {
+        execute: Effect.fnUntraced(function*<E>(
+          name: string,
+          input: Schema.Json,
+          started?: Effect.Effect<void, E>,
+          turn?: ToolTurn
+        ) {
           const tool = offered.get(name)
           if (tool === undefined) return yield* new ToolError({ message: `Tool was not offered to the model: ${name}` })
           const check = checkCurrent(name, tool)
           yield* check
-          return yield* execute(tool, input, { check, started: started ?? Effect.void }, currentStepTools)
+          return yield* execute(tool, input, {
+            check,
+            approve: (input) =>
+              events.serial("etsc/tools/pre-execute", { name, input, ...(turn === undefined ? {} : { turn }) }),
+            started: started ?? Effect.void
+          }, currentStepTools)
         }),
         makeBatch: <E>() => makeToolBatch<E>((name) => offered.get(name)?.parallelSafe === true)
       }
@@ -318,7 +365,14 @@ export function makeTools<Entry extends ToolDefinition & { readonly parallelSafe
 }
 
 const nativeTools = Plugin.effect(Tools, function*() {
-  return makeTools({ adapt: (tool) => tool, execute: (tool, input, execution) => tool.run(input, execution) }).service
+  return makeTools({
+    events: yield* Events.as<ToolEvents>(),
+    adapt: (tool) => tool,
+    execute: (tool, input, execution) =>
+      tool.prepare(input).pipe(
+        Effect.flatMap(({ input, run }) => startTool(execution, input).pipe(Effect.andThen(run)))
+      )
+  }).service
 })
 
 export const toolsPlugin = () => nativeTools

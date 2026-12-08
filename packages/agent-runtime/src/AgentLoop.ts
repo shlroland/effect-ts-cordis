@@ -78,6 +78,7 @@ export const agentLoopPlugin = () =>
 
     const runStep = Effect.fnUntraced(function*(
       { session, provider, model }: RunTurnOptions,
+      turnId: TurnId,
       step: number,
       maxSteps: number
     ) {
@@ -145,7 +146,12 @@ export const agentLoopPlugin = () =>
               if (Result.isFailure(input)) {
                 result = { kind: "failure", message: "Tool arguments must be JSON" }
               } else {
-                const executed = yield* restore(Effect.result(stepTools.execute(name, input.success, started)))
+                const executed = yield* restore(Effect.result(stepTools.execute(name, input.success, started, {
+                  sessionId: session.id,
+                  turnId,
+                  step,
+                  callId: id
+                })))
                 if (Result.isSuccess(executed)) {
                   result = { kind: "success", value: executed.success }
                 } else if (executed.failure instanceof ToolError) {
@@ -271,10 +277,10 @@ export const agentLoopPlugin = () =>
       })))
     })
 
-    const runSteps = Effect.fnUntraced(function*(options: RunTurnOptions, maxSteps: number) {
+    const runSteps = Effect.fnUntraced(function*(options: RunTurnOptions, turnId: TurnId, maxSteps: number) {
       const { session, takeSteering } = options
       for (let step = 1; step <= maxSteps; step++) {
-        const { finishing, text } = yield* Effect.scoped(runStep(options, step, maxSteps))
+        const { finishing, text } = yield* Effect.scoped(runStep(options, turnId, step, maxSteps))
         const steering = takeSteering !== undefined && step < maxSteps
           ? yield* takeSteering(finishing).pipe(
             Effect.tap((messages) =>
@@ -303,7 +309,7 @@ export const agentLoopPlugin = () =>
               const turnId = options.turnId ?? TurnId.make(yield* Uuid.v4)
               yield* session.append({ kind: "turn-started", turnId })
               return yield* session.append({ kind: "user", text }).pipe(
-                Effect.andThen(restore(runSteps(options, maxSteps))),
+                Effect.andThen(restore(runSteps(options, turnId, maxSteps))),
                 Effect.onExit(Effect.fnUntraced(function*(exit) {
                   const status = Exit.isSuccess(exit)
                     ? "completed"
