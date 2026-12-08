@@ -1,5 +1,9 @@
-import { runSdkProfile } from "./Launch.ts"
+import { runDshProfile } from "../DshProfile.ts"
 
 if (import.meta.main) {
-  await runSdkProfile(import.meta.dir, "sdk", process.argv.slice(2))
+  await runDshProfile({
+    dir: import.meta.dir,
+    name: "sdk",
+    requiredServices: ["sdkSessionActivation"]
+  }, process.argv.slice(2))
 }

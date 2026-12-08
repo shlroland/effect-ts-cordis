@@ -5,6 +5,7 @@
     "": {
       "name": "@etsc/monorepo",
       "devDependencies": {
+        "@agentclientprotocol/sdk": "1.4.0",
         "@effect/language-service": "0.87.5",
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/app-boot": "workspace:*",
@@ -175,6 +176,8 @@
     },
   },
   "packages": {
+    "@agentclientprotocol/sdk": ["@agentclientprotocol/sdk@1.4.0", "", { "peerDependencies": { "zod": "^3.25.0 || ^4.0.0" } }, "sha512-/eufudw+aFY1LKLolT6yFE6UMmYRl7fMJ/DEONSIyR6wI3slHWITBsANRGqXEY8FRzqUxwh7QEaGiZHcJPVThg=="],
+
     "@deepseek-ai/cordis": ["@deepseek-ai/cordis@4.2.0-alpha.2", "", { "dependencies": { "@deepseek-ai/cosmokit": "~1.10.0-alpha.2", "@standard-schema/spec": "^1.1.0" }, "peerDependencies": { "@deepseek-ai/cordis-plugin-include": "~1.2.0-alpha.2", "@deepseek-ai/cordis-plugin-loader": "~1.2.0-alpha.2" }, "optionalPeers": ["@deepseek-ai/cordis-plugin-include", "@deepseek-ai/cordis-plugin-loader"], "bin": { "cordis": "bin.js" } }, "sha512-lG/gjpWPa2zqtT29u2jdgnq4GkoMyDIlciG7uabo2oEgzSnLUCPPHBs97oGyUiB2jLfonLQEO2AqNJtAh0YOFg=="],
 
     "@deepseek-ai/cosmokit": ["@deepseek-ai/cosmokit@1.10.0-alpha.2", "", {}, "sha512-ijTy/TRrxTlbweBjBx/N9KkZrSOPYFdYsjvb5OkfgJtb8I8m8AZjcBiu9Mipqz392r2hhGFIjm+hgUfIbWCZCQ=="],

@@ -1,0 +1,3 @@
+# The optional PTC runtime imports Node's stripTypeScriptTypes, which Bun does not expose.
+- id: ptc-runtime
+  disabled: true

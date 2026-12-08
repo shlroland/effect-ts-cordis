@@ -2,9 +2,14 @@ import { bootDsh, DshStartupError } from "@etsc/app-boot"
 import { Effect, Logger } from "effect"
 import { join, resolve } from "node:path"
 
+interface ProfileLaunch {
+  readonly dir: string
+  readonly name: string
+  readonly requiredServices: ReadonlyArray<string>
+}
+
 const run = Effect.fnUntraced(function*(
-  exampleDir: string,
-  name: string,
+  profile: ProfileLaunch,
   installAnchor: string,
   args: ReadonlyArray<string>
 ) {
@@ -20,28 +25,28 @@ const run = Effect.fnUntraced(function*(
   }
   if (args[consumed] === "--") consumed += 1
   const { awaitExit } = yield* bootDsh({
-    profileDir: join(exampleDir, "profile"),
-    name,
+    profileDir: join(profile.dir, "profile"),
+    name: profile.name,
     installAnchor,
     args: args.slice(consumed),
     overlayPaths,
-    requiredServices: ["sdkSessionActivation"]
+    requiredServices: profile.requiredServices
   })
   return yield* awaitExit
 }, Effect.catchTag("DshStartupExit", ({ code }) => Effect.succeed(code)))
 
-export async function runSdkProfile(exampleDir: string, name: string, argv: ReadonlyArray<string>) {
+export async function runDshProfile(profile: ProfileLaunch, argv: ReadonlyArray<string>) {
   const [anchor, ...args] = argv
   if (anchor === undefined) {
     process.stderr.write(
-      `Usage: bun examples/dsh-${name}/Run.ts <installation/package.json> [--patch <file>] [--help]\n`
+      `Usage: bun examples/dsh-${profile.name}/Run.ts <installation/package.json> [--patch <file>] [--help]\n`
     )
     process.exitCode = 1
     return
   }
   try {
     process.exitCode = await Effect.runPromise(
-      Effect.scoped(run(exampleDir, name, resolve(anchor), args)).pipe(Effect.provideService(Logger.LogToStderr, true))
+      Effect.scoped(run(profile, resolve(anchor), args)).pipe(Effect.provideService(Logger.LogToStderr, true))
     )
   } catch (error) {
     process.stderr.write(`${String(error)}\n`)
