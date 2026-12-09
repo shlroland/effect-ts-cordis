@@ -23,6 +23,32 @@ const childId = (root: Instance.Instance, name: string) =>
   })
 
 describe("reloadProfile", () => {
+  test("keeps scoped host plugins when a profile entry is removed", async () => {
+    const service = { ready: true }
+    let disposed = false
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const loaded = yield* loadProfile({
+        layers: [layers("first")],
+        catalog: profileCatalog(),
+        prepareHost: (ctx) =>
+          Effect.promise(() =>
+            ctx.plugin((host) => {
+              host.provide("hostService", service)
+              host.effect(() => () => {
+                disposed = true
+              })
+            }).await()
+          ).pipe(Effect.asVoid)
+      })
+      expect(loaded.launched.cordis.get("hostService")).toBe(service)
+      const next = yield* reloadProfile(loaded, { layers: [layers("second", false)], catalog: profileCatalog() })
+      expect(next.launched.cordis.get("hostService")).toBe(service)
+      expect(disposed).toBe(false)
+      expect(yield* Effect.flip(next.launched.registry.get(Timer))).toBeInstanceOf(Registry.ServiceNotFound)
+    })))
+    expect(disposed).toBe(true)
+  })
+
   test("keeps an unchanged entry and remounts one whose config changed", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const loaded = yield* loadProfile({

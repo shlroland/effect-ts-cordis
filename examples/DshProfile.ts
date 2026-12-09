@@ -6,6 +6,7 @@ interface ProfileLaunch {
   readonly dir: string
   readonly name: string
   readonly requiredServices: ReadonlyArray<string>
+  readonly useDshLoader?: boolean
 }
 
 const run = Effect.fnUntraced(function*(
@@ -30,23 +31,31 @@ const run = Effect.fnUntraced(function*(
     installAnchor,
     args: args.slice(consumed),
     overlayPaths,
-    requiredServices: profile.requiredServices
+    requiredServices: profile.requiredServices,
+    ...(profile.useDshLoader === true ? { useDshLoader: true } : {})
   })
   return yield* awaitExit
 }, Effect.catchTag("DshStartupExit", ({ code }) => Effect.succeed(code)))
 
 export async function runDshProfile(profile: ProfileLaunch, argv: ReadonlyArray<string>) {
   const [anchor, ...args] = argv
-  if (anchor === undefined) {
+  if (anchor === undefined || anchor === "") {
     process.stderr.write(
       `Usage: bun examples/dsh-${profile.name}/Run.ts <installation/package.json> [--patch <file>] [--help]\n`
     )
     process.exitCode = 1
     return
   }
+  const installAnchor = resolve(anchor)
   try {
+    if (!(await Bun.file(installAnchor).exists())) {
+      throw new DshStartupError({
+        message:
+          `Installation manifest does not exist: ${installAnchor}\nInstall the official bundles first and pass their installation package.json.`
+      })
+    }
     process.exitCode = await Effect.runPromise(
-      Effect.scoped(run(profile, resolve(anchor), args)).pipe(Effect.provideService(Logger.LogToStderr, true))
+      Effect.scoped(run(profile, installAnchor, args)).pipe(Effect.provideService(Logger.LogToStderr, true))
     )
   } catch (error) {
     process.stderr.write(`${String(error)}\n`)

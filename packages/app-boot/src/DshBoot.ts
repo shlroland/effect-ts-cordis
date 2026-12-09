@@ -1,5 +1,7 @@
+import { Cordis } from "@etsc/core"
 import { layer, loadProfile, readProfileLayers, resolveDshHome, resolvePackageDirs } from "@etsc/loader"
 import { Deferred, Effect, Option, Schema } from "effect"
+import { createRequire } from "node:module"
 import { basename, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { inStartupScope, type ProfileBootOptions, UnknownProfilePlugins } from "./Startup.ts"
@@ -12,6 +14,8 @@ export interface DshBootOptions extends ProfileBootOptions {
   readonly overlayPaths?: ReadonlyArray<string>
   /** Application-specific services that must be available before publishing readiness. */
   readonly requiredServices?: ReadonlyArray<string>
+  /** Mount the official Loader for consumers that create runtime entry trees. */
+  readonly useDshLoader?: boolean
 }
 
 export class DshStartupError extends Schema.TaggedError<DshStartupError>()("DshStartupError", {
@@ -23,6 +27,40 @@ export class DshStartupExit extends Schema.TaggedError<DshStartupExit>()("DshSta
   code: Schema.Number
 }) {}
 
+const mountDshLoader = (
+  cordis: Cordis.Context,
+  installAnchor: string,
+  entries: () => ReadonlyArray<Cordis.CordisEntry>,
+  waitForReady: () => Promise<void>
+) =>
+  Effect.tryPromise({
+    try: async () => {
+      const module = createRequire(installAnchor).resolve("@deepseek-ai/cordis-plugin-loader")
+      const { Group, Loader } = await import(pathToFileURL(module).href)
+      class ProfileLoader extends Loader {
+        constructor(context: Cordis.Context) {
+          super(context, { baseUrl: context.baseUrl })
+          this.builtins.group = Group
+        }
+        [Cordis.Service.check]() {
+          // The upstream check reads Cordis fiber provisions. ETSC resolves the same intercept from its registry.
+          const resolveIntercept = Reflect.get(Cordis.Service.prototype, Cordis.Service.resolveIntercept)
+          return !resolveIntercept.call(this).await || this.getTasks().length === 0
+        }
+        *entries() {
+          yield* entries()
+          yield* super.entries()
+        }
+        async await() {
+          await waitForReady()
+          await super.await()
+        }
+      }
+      await cordis.plugin(ProfileLoader).await()
+    },
+    catch: (error) => new DshStartupError({ message: `Could not mount the DSH Loader: ${String(error)}` })
+  })
+
 /** Launch a DSH profile in the caller's scope and expose its requested exit code as an Effect. */
 export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
   const dir = resolve(options.profileDir)
@@ -31,8 +69,9 @@ export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
   const overlayPaths = options.overlayPaths?.map((file) => resolve(file)) ?? []
   const profile = yield* readProfileLayers({ dir, installAnchor, home, overlayPaths })
   if (profile.skipped.length > 0) {
+    const skipped = profile.skipped.map(({ packageName, reason }) => `${packageName}: ${reason}`).join("\n")
     return yield* new DshStartupError({
-      message: profile.skipped.map(({ packageName, reason }) => `${packageName}: ${reason}`).join("\n")
+      message: `Could not load all DSH bundles using ${installAnchor}\n${skipped}`
     })
   }
   const profileContext = {
@@ -54,6 +93,7 @@ export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
   const runtime = yield* Effect.context<never>()
   const runPromise = Effect.runPromiseWith(runtime)
   const runCallback = Effect.runCallbackWith(runtime)
+  const waitForReady = () => runPromise(Deferred.await(ready))
 
   const hostServices = {
     cmdlineArgs: { get: () => args },
@@ -86,10 +126,12 @@ export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
       baseUrl: pathToFileURL(installAnchor).href,
       dshHome: profileContext.home,
       name: profileContext.name,
-      hostServices: (entries) => ({
-        ...hostServices,
-        loader: { await: () => runPromise(Deferred.await(ready)), entries }
-      })
+      ...(options.useDshLoader === true ?
+        {
+          hostServices,
+          prepareHost: (cordis, entries) => mountDshLoader(cordis, installAnchor, entries, waitForReady)
+        } :
+        { hostServices: (entries) => ({ ...hostServices, loader: { await: waitForReady, entries } }) })
     })
     if (profileLoad.unknown.length > 0) {
       return yield* new UnknownProfilePlugins({ path: join(dir, "cordis.yml"), entries: profileLoad.unknown })

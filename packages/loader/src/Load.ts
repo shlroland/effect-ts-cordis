@@ -375,10 +375,12 @@ const planSlots = Effect.fnUntraced(function*(
   return { composed, mounted, unknown, failed, unloaded }
 })
 
-export const loadProfile = Effect.fnUntraced(function*(
+export const loadProfile = Effect.fnUntraced(function*<E = never>(
   options: ProfileOptions & {
     /** Services owned by the profile root and available before any entry mounts. */
     readonly hostServices?: HostServices
+    /** Mount scoped host services before any profile entry starts. */
+    readonly prepareHost?: PrepareHost<E>
   }
 ) {
   const moduleCache = yield* makeModuleCache
@@ -426,7 +428,7 @@ const profileFrom = (
 const mountSlot = (launched: ProfileHost, slot: MountSlot) =>
   Effect.gen(function*() {
     yield* mountInto(launched, slot)
-    const mounted = (yield* launched.root.children).find((child) => child.name === slot.id)
+    const mounted = (yield* profileContainers(launched)).find((child) => child.name === slot.id)
     if (mounted === undefined) {
       return Option.none<string>()
     }
@@ -443,9 +445,9 @@ const mountSlot = (launched: ProfileHost, slot: MountSlot) =>
 const describeError = (error: unknown): string =>
   error instanceof App.LaunchTimeout ? `${error.name} did not become active within ${error.within}` : messageOf(error)
 
-const disposeSlot = (launched: App.Launched, id: string) =>
+const disposeSlot = (launched: ProfileHost, id: string) =>
   Effect.gen(function*() {
-    const child = (yield* launched.root.children).find((item) => item.name === id)
+    const child = (yield* profileContainers(launched)).find((item) => item.name === id)
     if (child !== undefined) {
       yield* Instance.dispose(child).pipe(Effect.provideService(Registry.Registry, launched.registry))
     }
@@ -482,7 +484,7 @@ export const reloadProfile = Effect.fnUntraced(function*(
   }).pipe(
     Effect.provideService(ModuleCache, current.moduleCache)
   )
-  const children = yield* launched.root.children
+  const children = yield* profileContainers(launched)
   const stale = children.filter((child) => {
     const slot = planned.mounted.find((item) => item.id === child.name)
     return slot === undefined || slot.fingerprint !== current.fingerprints.get(child.name) || changedPackage(slot.dir)
@@ -490,7 +492,7 @@ export const reloadProfile = Effect.fnUntraced(function*(
   for (const child of stale) {
     yield* Instance.dispose(child).pipe(Effect.provideService(Registry.Registry, launched.registry))
   }
-  const live = new Set((yield* launched.root.children).map((child) => child.name))
+  const live = new Set((yield* profileContainers(launched)).map((child) => child.name))
   // What is running once this reload is done: the replacements that activated, and the previous plugin where one did not.
   const running: Array<MountSlot> = []
   const rolledBack: Array<ActivationFailure> = []
@@ -825,20 +827,38 @@ interface ProfileHost extends App.Launched {
 interface LiveProfileEntry extends Cordis.CordisEntry {
   readonly disabled: false
   readonly fiber: Pick<Cordis.CordisFiber, "state">
-  readonly parent: { readonly tree: { readonly ctx: { readonly baseUrl: string | undefined } } }
+  readonly parent: {
+    readonly tree: {
+      readonly ctx: { readonly baseUrl: string | undefined; readonly fiber: Cordis.CordisFiber }
+      readonly store: Readonly<Record<string, never>>
+      readonly commit: () => void
+    }
+  }
 }
+
+type LiveEntries = () => ReadonlyArray<LiveProfileEntry>
 
 type HostServices =
   | Readonly<Record<string, unknown>>
-  | ((entries: () => ReadonlyArray<LiveProfileEntry>) => Readonly<Record<string, unknown>>)
+  | ((entries: LiveEntries) => Readonly<Record<string, unknown>>)
 
-const entryRow = (slot: MountSlot, fiber: LiveProfileEntry["fiber"]): LiveProfileEntry => ({
+type PrepareHost<E> = (context: Cordis.Context, entries: LiveEntries) => Effect.Effect<void, E>
+
+const entryRow = (host: ProfileHost, slot: MountSlot, fiber: LiveProfileEntry["fiber"]): LiveProfileEntry => ({
   id: slot.id,
   options: { id: slot.id, name: slot.name },
   disabled: false,
   fiber,
   parent: {
-    tree: { ctx: { baseUrl: slot.dir === undefined ? undefined : pathToFileURL(join(slot.dir, "package.json")).href } }
+    tree: {
+      ctx: {
+        baseUrl: slot.dir === undefined ? host.cordis.baseUrl : pathToFileURL(join(slot.dir, "package.json")).href,
+        fiber: host.cordis.fiber
+      },
+      // ETSC owns the profile's rows. The DSH Loader persists changes only for its own trees.
+      store: {},
+      commit: () => {}
+    }
   }
 })
 
@@ -847,6 +867,9 @@ const listLiveEntries = (host: ProfileHost): ReadonlyArray<LiveProfileEntry> =>
     const row = host.entryRows.get(container)?.()
     return row === undefined ? [] : [row]
   })
+
+const profileContainers = (host: ProfileHost) =>
+  Effect.map(host.root.children, (children) => children.filter((child) => host.entryRows.has(child)))
 
 /**
  * Mount one slot under `host.root`. A graph mounts through `Instance.use`. A DSH component mounts through the Cordis
@@ -864,9 +887,12 @@ const mountInto = (host: ProfileHost, slot: MountSlot) => {
       Effect.provideService(Registry.Registry, host.registry),
       Effect.tap((container) =>
         Effect.sync(() => {
-          if (slot.dir === undefined) return
+          if (slot.dir === undefined) {
+            host.entryRows.set(container, () => undefined)
+            return
+          }
           // Keep packaged native graphs in the SDK package inventory when they have an active node.
-          const row = entryRow(slot, { state: Cordis.FiberState.ACTIVE })
+          const row = entryRow(host, slot, { state: Cordis.FiberState.ACTIVE })
           host.entryRows.set(container, () => {
             const children = Effect.runSync(container.children)
             return children.some((child) => Effect.runSync(child.status) === "Active") ? row : undefined
@@ -880,6 +906,7 @@ const mountInto = (host: ProfileHost, slot: MountSlot) => {
   return Effect.gen(function*() {
     const container = yield* Instance.make({ name: slot.id, parent: host.root })
     yield* Effect.sync(() => {
+      host.entryRows.set(container, () => undefined)
       const ctx = Cordis.Context.assemble({
         fiber: container,
         registry: host.registry,
@@ -897,7 +924,7 @@ const mountInto = (host: ProfileHost, slot: MountSlot) => {
       ctx.plugin(mount.component, mount.config, slot.name, {
         inject,
         entry: (fiber) => {
-          const row = entryRow(slot, fiber)
+          const row = entryRow(host, slot, fiber)
           host.entryRows.set(container, () => fiber.state === Cordis.FiberState.DISPOSED ? undefined : row)
           return row
         },
@@ -915,11 +942,15 @@ const mountInto = (host: ProfileHost, slot: MountSlot) => {
   })
 }
 
-const mountAll = (
+const mountAll = <E>(
   mounted: ReadonlyArray<MountSlot>,
   name: string,
   expressionFailures: Array<ExpressionError>,
-  { hostServices, profileContext }: { readonly hostServices?: HostServices; readonly profileContext?: ProfileContext },
+  { hostServices, prepareHost, profileContext }: {
+    readonly hostServices?: HostServices
+    readonly prepareHost?: PrepareHost<E>
+    readonly profileContext?: ProfileContext
+  },
   baseUrl: string | undefined
 ) =>
   Effect.gen(function*() {
@@ -934,7 +965,8 @@ const mountAll = (
     const cordis = yield* Cordis.Context.from(launch).pipe(Scope.provide(root.scope))
     cordis.baseUrl = baseUrl
     const host: ProfileHost = { ...launch, cordis, entryRows: new WeakMap() }
-    const services = typeof hostServices === "function" ? hostServices(() => listLiveEntries(host)) : hostServices
+    const entries = () => listLiveEntries(host)
+    const services = typeof hostServices === "function" ? hostServices(entries) : hostServices
     for (
       const [key, value] of Object.entries({
         ...(profileContext === undefined ? {} : { profileContext }),
@@ -943,10 +975,11 @@ const mountAll = (
     ) {
       cordis.provide(key, value)
     }
+    if (prepareHost !== undefined) yield* prepareHost(cordis, entries)
     for (const item of mounted) {
       yield* mountInto(host, item)
     }
-    const children = yield* root.children
+    const children = yield* profileContainers(host)
     for (const child of children) {
       const plugins = yield* child.children
       for (const plugin of plugins) {

@@ -1,0 +1,25 @@
+# The optional PTC runtime imports Node's stripTypeScriptTypes, which Bun does not expose.
+- id: ptc-runtime
+  disabled: true
+
+# Module reload is owned by ETSC in this host. DSH HMR requires Node internals.
+- id: hmr
+  disabled: true
+
+- id: agent-preset-registry
+  config:
+    default: minimal
+
+# Model settings and its onboarding dialog require a writable DSH include.
+- id: ui-settings-models
+  disabled: true
+
+# Use the official browser picker in this profile on every platform.
+- id: directory-picker
+  disabled: true
+
+- insert:
+    - id: directory-picker-browse
+      name: '@deepseek-ai/dsh-host-directory-picker-browse'
+    - id: ui-directory-picker-browse
+      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'
