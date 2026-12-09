@@ -10,12 +10,12 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 
 ## C1 — events / component / invoke / service
 
-| File                | Pass | Skip | Notes                                                    |
-| ------------------- | ---- | ---- | -------------------------------------------------------- |
-| `events.spec.ts`    | 9    | 2    | Includes receiver filtering and async waterfall          |
-| `component.spec.ts` | 8    | 4    | Includes plain-class `Service.init` and component lookup |
-| `invoke.spec.ts`    | 2    | 0    | Callable + use-site intercept + callable shadow          |
-| `service.spec.ts`   | 4    | 0    | provide + traceable Counter + `ctx.accessor`             |
+| File                | Pass | Skip | Notes                                                               |
+| ------------------- | ---- | ---- | ------------------------------------------------------------------- |
+| `events.spec.ts`    | 10   | 1    | Includes callback dispatch, receiver filtering, and async waterfall |
+| `component.spec.ts` | 9    | 3    | Includes component lookup, deletion, and plain-class `Service.init` |
+| `invoke.spec.ts`    | 2    | 0    | Callable + use-site intercept + callable shadow                     |
+| `service.spec.ts`   | 4    | 0    | provide + traceable Counter + `ctx.accessor`                        |
 
 ## C2a — inject facade (+ C2a.1 init gate / inject-config)
 
@@ -39,7 +39,9 @@ Upstream: `cordiverse/cordis@bea04de` `packages/core/tests`.
 | `shadow.spec.ts`          | 9    | 0    | use/def shadow pairing; same-name provisions resolve at the definition site              |
 | `update.spec.ts`          | 13   | 0    | Coalesces to the latest config, including superseded failure and async generators        |
 
-**Totals (C0–C2b)** · **158 pass · 7 skip · 0 fail** (`bun test test/compat/cordis`).
+**Totals (C0–C2b)** · **160 pass · 5 skip · 0 fail** (`bun test test/compat/cordis`).
+
+The five skips cover `util.inspect` output (two), event hook internals (two), and root Instance fields (one). Root disposal behavior is exercised in [`context.test.ts`](../../bridge/context.test.ts) and [`load.test.ts`](../../loader/load.test.ts).
 
 ### Suggested unlock order
 

@@ -1,6 +1,6 @@
 /**
  * Upstream: cordiverse/cordis@bea04de packages/core/tests/component.spec.ts
- * Compat C1 — apply fn/{apply}/plugin; skip inspect/registry/Service.init.
+ * Compat C1 — component activation, registry, and disposal.
  */
 import { describe, expect, mock, test } from "bun:test"
 import { Service } from "../../../packages/core/src/bridge/Service.ts"
@@ -130,7 +130,34 @@ describe("Component", () => {
 
   test.skip("context inspect — needs custom util.inspect", () => undefined)
 
-  test.skip("ctx.registry Map API — Cordis registry shape", () => undefined)
+  test("registry resolves a wrapped component and deletes all of its mounts", async () => {
+    const root = await createRoot()
+    try {
+      const disposed = Promise.withResolvers<void>()
+      const stop = mock(() => {
+        if (stop.mock.calls.length === 2) disposed.resolve()
+      })
+      const component = {
+        apply(ctx: CompatContext) {
+          ctx.effect(() => stop)
+        }
+      }
+      const first = await root.use(component)
+      const second = await root.use(component.apply)
+      const key = root.registry.resolve(component)
+      expect(key).toBe(component.apply)
+      const runtime = root.registry.get(key)!
+      expect(runtime.fibers).toEqual(new Set([first, second]))
+      expect([...root.registry.values()]).toContain(runtime)
+
+      expect(root.registry.delete(key)).toBe(runtime)
+      expect(root.registry.has(component)).toBe(false)
+      await disposed.promise
+      expect(stop).toHaveBeenCalledTimes(2)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test.skip("compare snapshot / getHookSnapshot — Cordis events._hooks", () => undefined)
 

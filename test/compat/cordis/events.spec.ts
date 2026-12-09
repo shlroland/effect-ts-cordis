@@ -1,6 +1,6 @@
 /**
  * Upstream: cordiverse/cordis@bea04de packages/core/tests/events.spec.ts (subset)
- * Compat C1 — on/emit/bail/serial/waterfall; skip once/dispatch/filter/logger.
+ * Compat C1 — event modes, callback dispatch, and receiver filtering.
  */
 import { describe, expect, mock, test } from "bun:test"
 import { type Context, filter } from "../../../packages/core/src/bridge/Context.ts"
@@ -82,7 +82,37 @@ describe("Events", () => {
     }
   })
 
-  test.skip("deprecated dispatch — Cordis events.dispatch", () => undefined)
+  test("events.dispatch returns ordered callbacks bound to the receiver", async () => {
+    const root = await createRoot()
+    try {
+      const name = Symbol("dispatch")
+      const scope = Symbol("scope")
+      const scoped = root.extend({ [scope]: true })
+      const receiver = { [filter]: (ctx: Context) => Reflect.get(ctx, scope) === true }
+      const calls: Array<string> = []
+      const first = function(this: unknown, value: string) {
+        expect(this).toBe(receiver)
+        calls.push(value)
+        throw new Error("listener failed")
+      }
+      const excluded = mock(() => undefined)
+      root.on(name, excluded)
+      root.on(name, () => calls.push("global"), { global: true })
+      scoped.on(name, first, { prepend: true })
+
+      const args: Parameters<typeof root.events.dispatch>[1] = [receiver, name, "scoped"]
+      const callbacks = root.events.dispatch("emit", args)
+      expect([...args]).toEqual(["scoped"])
+      expect(callbacks).toHaveLength(2)
+      expect(calls).toEqual([])
+      expect(() => callbacks[0]!(...args)).toThrow("listener failed")
+      callbacks[1]!(...args)
+      expect(calls).toEqual(["scoped", "global"])
+      expect(excluded).not.toHaveBeenCalled()
+    } finally {
+      await destroyRoot(root)
+    }
+  })
 
   test("ctx.once()", async () => {
     const root = await createRoot()
