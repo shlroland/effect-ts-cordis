@@ -21,7 +21,7 @@ export class AgentLoopError extends Schema.TaggedError<AgentLoopError>()("AgentL
   reason: Schema.optionalKey(ModelLimitReason)
 }) {}
 
-export interface RunTurnOptions extends Pick<LlmRequest, "provider" | "model"> {
+export interface RunTurnOptions extends Pick<LlmRequest, "provider" | "model" | "reasoningEffort"> {
   readonly session: Session
   readonly text: string
   readonly maxSteps?: number
@@ -63,7 +63,7 @@ export const agentLoopPlugin = () =>
     const events = yield* Events.as<AgentLoopEvents>()
 
     const runStep = Effect.fnUntraced(function*(
-      { session, provider, model }: RunTurnOptions,
+      { session, provider, model, reasoningEffort }: RunTurnOptions,
       turnId: TurnId,
       step: number,
       maxSteps: number
@@ -76,6 +76,7 @@ export const agentLoopPlugin = () =>
         return {
           provider,
           model,
+          ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
           prompt: instructions === "" ? prompt : Prompt.prependSystem(prompt, instructions),
           tools: stepTools.definitions
         }

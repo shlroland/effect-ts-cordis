@@ -45,11 +45,16 @@ function streamFinishError(reason: Response.FinishReason): LlmError | undefined 
 export interface LlmRequest {
   readonly provider: string
   readonly model: string
+  /** Provider-defined effort for this request. Omit to use the provider's default. */
+  readonly reasoningEffort?: string
   readonly prompt: Prompt.RawInput
   readonly tools?: ReadonlyArray<ToolDefinition>
 }
 
-export type LlmProvider = (model: string) => Effect.Effect<LanguageModel.LanguageModel, LlmError | AiError.AiError>
+export type LlmProvider = (
+  model: string,
+  options?: Pick<LlmRequest, "reasoningEffort">
+) => Effect.Effect<LanguageModel.LanguageModel, LlmError | AiError.AiError>
 
 function requestOptions(request: LlmRequest) {
   const toolkit = Toolkit.make(
@@ -85,7 +90,9 @@ export const llmPlugin = () =>
     const resolveModel = Effect.fnUntraced(function*(request: LlmRequest) {
       const provider = providers.get(request.provider)
       if (provider === undefined) return yield* new LlmError({ message: `Unknown provider: ${request.provider}` })
-      return yield* provider(request.model)
+      return yield* (request.reasoningEffort === undefined
+        ? provider(request.model)
+        : provider(request.model, { reasoningEffort: request.reasoningEffort }))
     })
     return {
       registerProvider: (name, provider) =>
