@@ -13,10 +13,10 @@ export default defineConfig({
     fumadocsMdx(),
     tailwindcss(),
     tanstackStart({
-      pages: [{ path: "/docs" }],
+      pages: [{ path: "/" }, { path: "/zh" }, { path: "/docs" }, { path: "/zh/docs" }],
       prerender: {
         enabled: true,
-        filter: (page) => page.path !== "/"
+        filter: (page) => !page.path.startsWith("/api/")
       }
     }),
     react(),

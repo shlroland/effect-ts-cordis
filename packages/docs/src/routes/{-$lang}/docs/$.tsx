@@ -1,4 +1,5 @@
 import { useMDXComponents } from "@/components/mdx"
+import { localeOf } from "@/lib/i18n"
 import { baseOptions } from "@/lib/layout.shared"
 import { docs, source } from "@/lib/source"
 import { createFileRoute, notFound } from "@tanstack/react-router"
@@ -8,18 +9,21 @@ import { DocsLayout } from "fumadocs-ui/layouts/docs"
 import { DocsBody, DocsDescription, DocsPage, DocsTitle } from "fumadocs-ui/layouts/docs/page"
 import { Suspense, use } from "react"
 
-export const Route = createFileRoute("/docs/$")({
+export const Route = createFileRoute("/{-$lang}/docs/$")({
   component: Page,
+  beforeLoad: ({ params }) => {
+    if (params.lang && params.lang !== "en" && params.lang !== "zh") throw notFound()
+  },
   loader: async ({ params }) => {
-    const slugs = params._splat?.split("/") ?? []
-    const data = await serverLoader({ data: slugs })
+    const slugs = params._splat?.split("/").filter(Boolean) ?? []
+    const data = await serverLoader({ data: { slugs, lang: localeOf(params.lang) } })
     await docs.getPage(data.path)?.preload()
     return data
   },
   head: ({ loaderData }) => ({
     meta: loaderData
       ? [
-        { title: `${loaderData.title} | effect-ts-cordis` },
+        { title: `${loaderData.title} | ETSC` },
         { name: "description", content: loaderData.description ?? "" }
       ]
       : []
@@ -29,16 +33,16 @@ export const Route = createFileRoute("/docs/$")({
 const serverLoader = createServerFn({
   method: "GET"
 })
-  .validator((slugs: Array<string>) => slugs)
-  .handler(async ({ data: slugs }) => {
-    const page = source.getPage(slugs)
+  .validator((data: { slugs: Array<string>; lang: "en" | "zh" }) => data)
+  .handler(async ({ data: { slugs, lang } }) => {
+    const page = source.getPage(slugs, lang)
     if (!page) throw notFound()
 
     return {
       path: page.path,
       title: page.data.title,
       description: page.data.description,
-      pageTree: await source.serializePageTree(source.getPageTree())
+      pageTree: await source.serializePageTree(source.getPageTree(lang))
     }
   })
 
@@ -61,10 +65,11 @@ function Content({ path }: { path: string }) {
 }
 
 function Page() {
+  const lang = localeOf(Route.useParams().lang)
   const data = useFumadocsLoader(Route.useLoaderData())
 
   return (
-    <DocsLayout {...baseOptions()} tree={data.pageTree}>
+    <DocsLayout {...baseOptions(lang)} tree={data.pageTree}>
       <Suspense>
         <Content path={data.path} />
       </Suspense>
