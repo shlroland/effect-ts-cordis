@@ -1,24 +1,24 @@
 ---
-title: 实例生命周期
-description: 理解 Instance 状态、依赖监督和 Scope 资源清理。
+title: Instance lifecycle
+description: Dependency supervision, state transitions, and scoped resource cleanup.
 ---
 
-# 实例生命周期
+# Instance lifecycle
 
-[插件图](/docs/quickstart) 把服务放进 [Registry](/docs/registry)。`Instance` 盯着这张表：依赖的格子还空着就继续等，格子撤销就先卸载自己。它持有插件状态、依赖快照和当前激活过程的 `Scope`。
+An Instance represents a plugin lifecycle. It is distinct from an Effect Fiber. It owns plugin state, a dependency snapshot, and the Scope of the current activation.
 
-## 状态
+## States
 
-| 状态 | 含义 |
+| State | Meaning |
 | --- | --- |
-| `Pending` | 插件声明的服务依赖尚未全部满足。 |
-| `Loading` | 运行插件初始化逻辑。 |
-| `Active` | 初始化成功，插件可以提供服务并处理事件。 |
-| `Unloading` | 插件正在关闭当前激活过程并运行 finalizer。 |
-| `Failed` | 初始化逻辑失败。更新或重试可以再次触发加载。 |
-| `Disposed` | 实例已永久释放，不能再加载。 |
+| Pending | Required services are not yet available. |
+| Loading | Plugin initialization is running. |
+| Active | Initialization succeeded; the plugin can provide services and handle events. |
+| Unloading | The activation is closing and its finalizers are running. |
+| Failed | Initialization failed; an update or retry can trigger another load. |
+| Disposed | The instance has been permanently released. |
 
-常见转换如下：
+A common sequence is:
 
 ```text
 Pending → Loading → Active → Unloading → Pending
@@ -26,15 +26,17 @@ Pending → Loading → Active → Unloading → Pending
                     └──────────────→ Disposed
 ```
 
-## 依赖撤销与恢复
+## Dependency withdrawal and recovery
 
-当提供者撤销服务时，Registry 通知依赖监督器。依赖实例先进入 `Unloading`，等待自身资源和子实例清理完毕，然后回到 `Pending`。提供者之后完成卸载。
+When a provider withdraws a service, Registry notifies dependency supervision. Consumers enter Unloading and finish resource and child-instance cleanup before returning to Pending. The provider then completes its own teardown.
 
-当所需服务重新注册时，处于 `Pending` 的实例可以再次进入 `Loading`。初始化失败则进入 `Failed`，不会伪装成等待依赖的状态。
+When the service returns, waiting instances can load again. Initialization failures enter Failed rather than appearing as missing dependencies.
 
-## Scope 与资源
+## Scope and resources
 
-插件应在 Effect 中使用 `Effect.acquireRelease` 或 `Effect.addFinalizer` 管理资源。每轮激活有自己的 Scope。实例卸载会关闭这轮 Scope，因此资源不会留到下一轮加载。
+Use `Effect.acquireRelease` or `Effect.addFinalizer` to manage resources. Each activation has its own Scope. Unloading closes that Scope so registered resources do not survive into the next activation.
+
+This schematic example assumes the application supplies `openConnection`, `closeConnection`, and `makeService`:
 
 ```ts
 const PluginLive = Plugin.gen(function*() {
@@ -47,10 +49,10 @@ const PluginLive = Plugin.gen(function*() {
 })
 ```
 
-## 两个生命周期约束
+## Lifecycle constraints
 
-**Committed view。** 进入 `Loading` 时会记录依赖快照。插件在 `Active` 和 `Unloading` 期间读取同一快照，避免 Registry 更新改变正在运行的依赖。
+**Committed view.** Loading captures a dependency snapshot. Active and Unloading read that snapshot so Registry updates cannot replace a dependency in the middle of an activation.
 
-**Inertia。** 实例转换进行中不会重入。新的目标状态会排队，等当前转换完成后再处理。
+**Inertia.** Transitions do not reenter. A newer target waits until the current transition finishes.
 
-父实例释放时，子实例也会级联释放。设计细节和不变量见[架构文档](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/ARCHITECTURE.md#l1-语义引擎核心)。
+Disposing a parent also disposes its children. See the [architecture baseline](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/ARCHITECTURE.md) for the invariants.

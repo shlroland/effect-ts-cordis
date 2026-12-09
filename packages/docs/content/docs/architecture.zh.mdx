@@ -1,0 +1,43 @@
+---
+title: 架构与设计边界
+description: 了解 Effect 内核、语义引擎、原生 API 和 Cordis 兼容层的分工。
+---
+
+# 架构与设计边界
+
+项目将资源管理、插件语义和兼容语法放在不同层。Effect 管理并发和资源，运行时管理插件的状态和服务绑定，API 层决定作者如何声明插件。
+
+## 分层
+
+| 层 | 名称 | 职责 |
+| --- | --- | --- |
+| L0 | Effect 内核 | 使用 `Scope`、`Effect`、`Ref`、`Stream` 和 Effect Fiber 管理资源与并发。 |
+| L1 | 语义引擎 | 管理 `Instance` 状态机、`Registry`、依赖监督、隔离、配置拦截和事件分发。 |
+| L2 | 原生 API | 提供 `Plugin` 图、`Instance.use`、`Registry` 和 `App.launch`。不使用 Proxy。 |
+| L3 | Cordis 兼容层 | 提供 `Context`、`Service` 和 Cordis 插件形状，并连接 L1 语义引擎。 |
+
+## 原生插件图
+
+每个插件节点可以声明它提供的服务和等待的服务。`Plugin.provide` 与 `Plugin.merge` 组合节点，`Instance.use` 将整张图挂入运行时。
+
+```text
+DatabaseLive ──提供 Database──┐
+                              ├── BotLive
+LoggerLive ───提供 Logger─────┘
+```
+
+服务实现也是插件节点，因此提供者和消费者都由同一套监督机制管理。依赖图变更时，运行时按插件节点重新计算加载状态。
+
+## 为什么 Instance 与 Scope 分开
+
+Effect `Scope` 负责执行 finalizer。它不描述插件应该等待哪个服务，也不决定什么时候重新加载。
+
+`Instance` 表达插件生命周期。它持有一轮激活所用的 `Scope`。实例卸载时，运行时关闭该 Scope，清理事件订阅、计时器、连接等资源。插件恢复时，运行时会创建新的激活过程。
+
+## 对 Cordis 的兼容策略
+
+原生路径优先保留 Effect 的类型与控制流。兼容层处理 Cordis 的 API 形状和 Promise 边界，但不把状态机、服务表或隔离规则塞进 Proxy。
+
+项目优先保证 Effect 原生语义。与 Cordis 存在差异的行为记录在[语义差异表](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/SEMANTIC-DIVERGENCES.md)。兼容范围以仓库的兼容测试为准。
+
+更多设计依据见仓库的[架构基线](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/ARCHITECTURE.md)和 [ADR 0001](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/adr/0001-effect-first-over-cordis-parity.md)。

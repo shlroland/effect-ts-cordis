@@ -1,24 +1,22 @@
 ---
-title: 插件图
-description: 插件在启动时把服务写入 Registry，并声明要等待的键。
+title: Quick start
+description: Declare services, compose plugins, and launch an application.
 ---
 
-# 插件图
+# Quick start
 
-[Registry](/docs/registry) 只保存格子里的值。插件图决定谁来写入、谁在等待。`Plugin.effect` 成功返回后，运行时把返回值 `provide` 进该服务所在的 realm，并在这轮 Scope 结束时按 generation 撤回。
-
-仓库要求 Bun 1.4 或更高版本。先安装依赖，再运行完整示例：
+Use Bun 1.4 or later. Install dependencies and run the complete repository example:
 
 ```sh
 bun install
 bun examples/plugin-gen-demo.ts
 ```
 
-示例启动内存 SQLite 数据库和 Bot 插件，调用 `Bot.ping()` 后输出 `pong`。退出 Effect Scope 时，SQLite 连接会关闭。
+The example starts an in-memory SQLite database and a Bot plugin. `Bot.ping()` returns `pong`. Leaving the Effect Scope closes the SQLite connection.
 
-## 声明服务
+## Declare a service
 
-`Plugin.service` 创建一个有类型的服务标识。插件提供者和消费者应从同一个模块导入该标识。
+`Plugin.service` creates a typed service identifier. Providers and consumers should import the same identifier from a shared module.
 
 ```ts
 import { Effect } from 'effect'
@@ -29,9 +27,9 @@ export const Database = Plugin.service<{
 }>('database')
 ```
 
-## 提供服务并声明依赖
+## Provide services and declare dependencies
 
-实现插件通过 `Plugin.effect` 提供服务。第二个参数列出运行时依赖。插件正文通过 `yield* Database` 读取依赖。
+`Plugin.effect` creates a service-providing plugin. The dependency array specifies which services the runtime must wait for. The body reads the service with `yield* Database`.
 
 ```ts
 const DatabaseLive = Plugin.effect(Database, function*() {
@@ -50,9 +48,9 @@ const BotLive = Plugin.effect(Bot, [Database], function*() {
 })
 ```
 
-## 组合并启动
+## Compose and launch
 
-用 `Plugin.provide` 把提供者接到消费者，再用 `App.launch` 启动整张图。`Effect.scoped` 结束时会释放应用。
+Connect a provider with `Plugin.provide`, then launch the graph with `App.launch`. Leaving `Effect.scoped` releases the application. Import `App` from `@etsc/core` alongside `Plugin` for this step.
 
 ```ts
 const AppLive = BotLive.pipe(Plugin.provide(DatabaseLive))
@@ -67,6 +65,6 @@ const result = await Effect.runPromise(program)
 console.log(result)
 ```
 
-这里的 `Effect.runPromise` 位于应用边界。运行时库本身不会替调用方启动 Effect Runtime。
+`Effect.runPromise` belongs at the application boundary. The library does not start an Effect Runtime on the caller's behalf.
 
-完整可运行代码见 [`examples/plugin-gen-demo.ts`](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/plugin-gen-demo.ts) 和 [`examples/NativePlugins.ts`](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/NativePlugins.ts)。
+See the complete [launch example](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/plugin-gen-demo.ts) and [service implementations](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/NativePlugins.ts).

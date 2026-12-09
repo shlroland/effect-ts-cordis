@@ -1,0 +1,71 @@
+---
+title: Registry
+description: 服务绑定只存在于 Registry。先学会提供、读取和撤销一个格子。
+---
+
+# Registry
+
+后面的插件、实例和 Cordis 兼容层都读写同一张表。这一章只讲这张表：一个格子里放什么，怎么放进去，怎么读出来，怎么撤掉。
+
+`Registry.make` 造出一张空表。`Registry.layer` 把它放进 Effect 上下文，类型和标签都叫 `Registry.Registry`。`App.launch` 会自己提供这层，所以应用代码通常从启动结果里拿到 `registry`，不必每次手写 `make`。
+
+## 格子
+
+格子的键是 realm 和 `tag.key`。不传 realm 时用 `Registry.DefaultRealm`。同一个键只能有一个当前值。
+
+`Plugin.service` 造出这个键，并带上服务值的类型。键的字符串就是传入的名字。下面的 `Database` 和任何 `key` 同为 `"database"` 的标签，占的是同一个格子。
+
+```ts
+import { Effect } from 'effect'
+import { Plugin, Registry } from '@etsc/core'
+
+const Database = Plugin.service<{
+  readonly query: (sql: string) => string
+}>('database')
+
+const program = Effect.gen(function*() {
+  const registry = yield* Registry.make
+  const db = { query: (sql: string) => `ok:${sql}` }
+  yield* registry.provide(Database, db)
+  const found = yield* registry.get(Database)
+  return found.query('select 1')
+})
+```
+
+`provide` 成功时返回这一次绑定的 generation，从 1 往上递增。`get` 读到的是当前格子里的值。格子是空的时，`get` 失败，错误是 `Registry.ServiceNotFound`，`key` 为 `"database"`。
+
+## 一个格子只有一个当前值
+
+没有 owner 时，格子里已经有值，再 `provide` 一次会失败，错误是 `Registry.ServiceAlreadyRegistered`。原来的值还在。
+
+要换成新值，先 `unregister`，再 `provide`。对空格子调用 `unregister` 不会报错，之后 `get` 仍然是 `ServiceNotFound`。
+
+两次 `provide` 如果带的是同一个 owner，后一次直接替换值，并返回新的 generation。owner 用来标记这格是谁提供的。实例那一章会说明谁来当这个 owner。
+
+## realm
+
+不同 realm 里的同名服务互不影响。省略 realm 只读写默认 realm，所以下面的默认 `get` 仍然失败：
+
+```ts
+const realmA = Symbol('realm-a')
+const realmB = Symbol('realm-b')
+
+yield* registry.provide(Database, dbA, realmA)
+yield* registry.provide(Database, dbB, realmB)
+
+yield* registry.get(Database, realmA) // dbA
+yield* registry.get(Database, realmB) // dbB
+yield* registry.get(Database) // ServiceNotFound
+```
+
+`unregister(Database, realmA)` 只删 realm A。realm B 的值还在。同一个 realm 里第二次 `provide` 同样会被 `ServiceAlreadyRegistered` 拒绝。
+
+## 撤销时先通知
+
+`provide` 和 `unregister` 都会让 `registry.changes` 的修订号加一。流的第一个值是 `0`，第一次 `provide` 变成 `1`，随后的 `unregister` 变成 `2`。
+
+`unregister` 会把格子标成正在撤回，发出这次修订，等登记在这格上的依赖方都报告卸载完成，然后才删掉格子。没有依赖方时，删完之后 `get` 就是 `ServiceNotFound`。
+
+依赖方如何登记、如何等待，是下一章插件图和再下一章实例生命周期的内容。默认的 `get` 只要格子里还有值就能读到。`strict: true` 会在 owner 处于 `Loading`、`Pending` 或 `Failed` 时把这次读取当成 `ServiceNotFound`；`Unloading` 期间仍然读得到，好让依赖方把当前值用完。
+
+下一步写插件如何在启动时自己 `provide`，并在图里声明要等待哪些键：[插件图](/zh/docs/quickstart)。

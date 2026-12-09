@@ -1,24 +1,24 @@
 ---
-title: 架构与设计边界
-description: 了解 Effect 内核、语义引擎、原生 API 和 Cordis 兼容层的分工。
+title: Architecture and boundaries
+description: How the Effect kernel, semantic engine, native API, and Cordis bridge fit together.
 ---
 
-# 架构与设计边界
+# Architecture and boundaries
 
-项目将资源管理、插件语义和兼容语法放在不同层。Effect 管理并发和资源，运行时管理插件的状态和服务绑定，API 层决定作者如何声明插件。
+Resource management, plugin semantics, and compatibility syntax belong to different layers. Effect manages concurrency and resources. The engine manages plugin state and service bindings. The API layers determine how authors declare and use plugins.
 
-## 分层
+## Layers
 
-| 层 | 名称 | 职责 |
+| Layer | Name | Responsibility |
 | --- | --- | --- |
-| L0 | Effect 内核 | 使用 `Scope`、`Effect`、`Ref`、`Stream` 和 Effect Fiber 管理资源与并发。 |
-| L1 | 语义引擎 | 管理 `Instance` 状态机、`Registry`、依赖监督、隔离、配置拦截和事件分发。 |
-| L2 | 原生 API | 提供 `Plugin` 图、`Instance.use`、`Registry` 和 `App.launch`。不使用 Proxy。 |
-| L3 | Cordis 兼容层 | 提供 `Context`、`Service` 和 Cordis 插件形状，并连接 L1 语义引擎。 |
+| L0 | Effect kernel | Scope, Effect, Ref, Stream, and Effect Fibers manage resources and concurrency. |
+| L1 | Semantic engine | Instance state machines, Registry, dependency supervision, isolation, configuration interception, and event dispatch. |
+| L2 | Native API | Plugin graphs, Instance.use, Registry, and App.launch without a Proxy. |
+| L3 | Cordis bridge | Cordis Context, Service, and plugin shapes connected to the semantic engine. |
 
-## 原生插件图
+## Native plugin graphs
 
-每个插件节点可以声明它提供的服务和等待的服务。`Plugin.provide` 与 `Plugin.merge` 组合节点，`Instance.use` 将整张图挂入运行时。
+Each node declares the services it provides and the services it waits for. `Plugin.provide` and `Plugin.merge` compose nodes. `Instance.use` mounts the graph.
 
 ```text
 DatabaseLive ──提供 Database──┐
@@ -26,18 +26,18 @@ DatabaseLive ──提供 Database──┐
 LoggerLive ───提供 Logger─────┘
 ```
 
-服务实现也是插件节点，因此提供者和消费者都由同一套监督机制管理。依赖图变更时，运行时按插件节点重新计算加载状态。
+Service providers are plugin nodes too. Providers and consumers therefore participate in the same supervision mechanism. The runtime reevaluates activation as dependencies change.
 
-## 为什么 Instance 与 Scope 分开
+## Instance and Scope
 
-Effect `Scope` 负责执行 finalizer。它不描述插件应该等待哪个服务，也不决定什么时候重新加载。
+Effect Scope executes registered finalizers. It does not describe which service a plugin waits for or decide when a plugin should reload.
 
-`Instance` 表达插件生命周期。它持有一轮激活所用的 `Scope`。实例卸载时，运行时关闭该 Scope，清理事件订阅、计时器、连接等资源。插件恢复时，运行时会创建新的激活过程。
+Instance represents that lifecycle. Each activation owns a Scope. Unloading closes the Scope and releases subscriptions, timers, connections, and other registered resources. Recovery starts a new activation.
 
-## 对 Cordis 的兼容策略
+## Cordis compatibility
 
-原生路径优先保留 Effect 的类型与控制流。兼容层处理 Cordis 的 API 形状和 Promise 边界，但不把状态机、服务表或隔离规则塞进 Proxy。
+The native API preserves Effect's types and control flow. The bridge adapts Cordis API shapes and Promise boundaries. The Proxy does not own a separate state machine or service table.
 
-项目优先保证 Effect 原生语义。与 Cordis 存在差异的行为记录在[语义差异表](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/SEMANTIC-DIVERGENCES.md)。兼容范围以仓库的兼容测试为准。
+Where semantics conflict, the native engine prioritizes Effect. See the [semantic divergence table](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/SEMANTIC-DIVERGENCES.md). Compatibility claims are bounded by the repository's tests.
 
-更多设计依据见仓库的[架构基线](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/ARCHITECTURE.md)和 [ADR 0001](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/adr/0001-effect-first-over-cordis-parity.md)。
+Further context: [architecture baseline](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/ARCHITECTURE.md) and [ADR 0001](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/adr/0001-effect-first-over-cordis-parity.md).

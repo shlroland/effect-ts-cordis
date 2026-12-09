@@ -1,0 +1,56 @@
+---
+title: 实例生命周期
+description: 理解 Instance 状态、依赖监督和 Scope 资源清理。
+---
+
+# 实例生命周期
+
+[插件图](/zh/docs/quickstart) 把服务放进 [Registry](/zh/docs/registry)。`Instance` 盯着这张表：依赖的格子还空着就继续等，格子撤销就先卸载自己。它持有插件状态、依赖快照和当前激活过程的 `Scope`。
+
+## 状态
+
+| 状态 | 含义 |
+| --- | --- |
+| `Pending` | 插件声明的服务依赖尚未全部满足。 |
+| `Loading` | 运行插件初始化逻辑。 |
+| `Active` | 初始化成功，插件可以提供服务并处理事件。 |
+| `Unloading` | 插件正在关闭当前激活过程并运行 finalizer。 |
+| `Failed` | 初始化逻辑失败。更新或重试可以再次触发加载。 |
+| `Disposed` | 实例已永久释放，不能再加载。 |
+
+常见转换如下：
+
+```text
+Pending → Loading → Active → Unloading → Pending
+                    │
+                    └──────────────→ Disposed
+```
+
+## 依赖撤销与恢复
+
+当提供者撤销服务时，Registry 通知依赖监督器。依赖实例先进入 `Unloading`，等待自身资源和子实例清理完毕，然后回到 `Pending`。提供者之后完成卸载。
+
+当所需服务重新注册时，处于 `Pending` 的实例可以再次进入 `Loading`。初始化失败则进入 `Failed`，不会伪装成等待依赖的状态。
+
+## Scope 与资源
+
+插件应在 Effect 中使用 `Effect.acquireRelease` 或 `Effect.addFinalizer` 管理资源。每轮激活有自己的 Scope。实例卸载会关闭这轮 Scope，因此资源不会留到下一轮加载。
+
+```ts
+const PluginLive = Plugin.gen(function*() {
+  const connection = yield* Effect.acquireRelease(
+    openConnection,
+    (value) => closeConnection(value),
+  )
+
+  return makeService(connection)
+})
+```
+
+## 两个生命周期约束
+
+**Committed view。** 进入 `Loading` 时会记录依赖快照。插件在 `Active` 和 `Unloading` 期间读取同一快照，避免 Registry 更新改变正在运行的依赖。
+
+**Inertia。** 实例转换进行中不会重入。新的目标状态会排队，等当前转换完成后再处理。
+
+父实例释放时，子实例也会级联释放。设计细节和不变量见[架构文档](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/ARCHITECTURE.md#l1-语义引擎核心)。

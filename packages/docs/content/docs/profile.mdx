@@ -1,27 +1,27 @@
 ---
-title: Profile 宿主
-description: 用包清单和补丁文件装载一组原生插件，再交给 App.launch。
+title: Profile host
+description: Assemble native plugin graphs from manifests and patch files.
 ---
 
-# Profile 宿主
+# Profile host
 
-`@etsc/host` 读取一份 profile，把补丁叠成插件条目，再交给目录里的工厂函数生成原生插件图。它不另建生命周期。条目对应的插件仍由 `App.launch` 启动，依赖等待、卸载和资源清理沿用 `@etsc/core`。
+At this documentation baseline, `@etsc/host` reads a profile, composes patches into plugin entries, and passes them to catalog factories that create native plugin graphs. It uses `App.launch`; dependency waiting, unloading, and cleanup remain owned by `@etsc/core`.
 
-这个包目前是仓库内的私有 workspace 包，还没有单独发布到 npm。在仓库根目录运行示例：
+This page describes the private workspace package at the documented baseline, not a separately published npm package. Run its example from the repository root:
 
 ```sh
 bun examples/profile-demo.ts
 ```
 
-示例会装载 `timer`、`storage` 和 `storage-json`。用户补丁把存储根目录改成 `second` 之后，`storage-json` 的写入结果是 `second:json:note`。
+The example mounts timer, storage, and storage-json. After a user patch sets the storage root to `second`, the write result is `second:json:note`.
 
-## 补丁从哪一层来
+## Patch layers
 
-`readProfileLayers` 读取 profile 目录的 `package.json`。`dsh.profile.bundles` 按数组顺序指出 bundle 包名。每个 bundle 的 `package.json` 用 `dsh.bundle.patch` 指向一个或多个 `cordis.patch.yml`。这些文件按声明顺序成为前面的层。
+`readProfileLayers` reads the profile's package.json. `dsh.profile.bundles` lists bundle names in order. Each bundle's `dsh.bundle.patch` points to one or more patch files, which become layers in declaration order.
 
-profile 目录自己的 `cordis.patch.yml` 如果存在，会作为最后一层。后一层覆盖先一层里同一个 `id`。
+The profile's own cordis.patch.yml, when present, is the final layer. Later layers override entries with the same id.
 
-示例里的 bundle 先插入三个条目，其中 `storage` 的 `root` 是 `first`：
+The example bundle inserts three entries:
 
 ```yaml
 - insert:
@@ -37,7 +37,7 @@ profile 目录自己的 `cordis.patch.yml` 如果存在，会作为最后一层�
         root: first
 ```
 
-用户补丁只按 `id` 覆盖 `storage`。`config` 会整段替换，不会按字段合并，所以要保留的设置都要重新写上：
+The user patch replaces storage configuration by id. Configuration is replaced as a whole, not merged field by field:
 
 ```yaml
 - id: storage
@@ -45,11 +45,11 @@ profile 目录自己的 `cordis.patch.yml` 如果存在，会作为最后一层�
     root: second
 ```
 
-解析不到的 bundle 记入 `skipped`，不会中断其他 bundle。补丁指向缺失的 `id` 时产生 `MissingEntry` 警告，已有条目继续保留。
+Unresolved bundles are recorded in `skipped` without stopping other bundles. A patch targeting an absent id emits a MissingEntry warning and preserves existing entries.
 
-## 目录决定谁来实现
+## The catalog selects implementations
 
-补丁里的 `name` 是目录键，不是文件路径。调用方用 `Map<string, PluginFactory>` 把名字交给工厂。工厂收到已经解析好的条目，返回 `Plugin.PluginGraph`。
+An entry's name is a catalog key, not a file path. The caller supplies a map of PluginFactory functions. Each receives a resolved entry and returns a PluginGraph.
 
 ```ts
 export const profileCatalog = (): ReadonlyMap<string, PluginFactory> =>
@@ -60,9 +60,9 @@ export const profileCatalog = (): ReadonlyMap<string, PluginFactory> =>
   ])
 ```
 
-`loadProfile` 会跳过 `disabled` 条目。目录里没有的名字记入 `unknown`，不进入插件图。其余工厂的图用 `Plugin.mergeAll` 合并，再由 `App.launch` 启动。返回值里的 `launched.registry` 就是这张图的服务注册表。
+`loadProfile` skips disabled entries. Names missing from the catalog are recorded in `unknown` and excluded from the graph. Other graphs are merged with Plugin.mergeAll and launched. The result exposes the shared service Registry as `launched.registry`.
 
-读取文件需要 Effect 的 `FileSystem` 和 `Path`。仓库示例用 `@etsc/host` 的 `layer` 提供 Bun 平台实现，并用 `Effect.scoped` 包住启动过程：
+File access requires Effect FileSystem and Path services. The example supplies the Bun platform layer and wraps launch in Effect.scoped:
 
 ```ts
 import { layer, loadProfile, readProfileLayers } from '@etsc/host'
@@ -85,8 +85,8 @@ const program = Effect.gen(function*() {
 await Effect.runPromise(Effect.scoped(program).pipe(Effect.provide(layer)))
 ```
 
-`resolveBundle` 让示例直接指向仓库里的 bundle 目录。正式安装里可以改传 `installAnchor`，由宿主到 `node_modules` 解析包目录。
+The example's resolveBundle points at repository fixtures. Installed applications can use installAnchor to resolve package directories through node_modules.
 
-配置和 `disabled` 可以写 `!!js` 表达式。表达式在工厂被调用之前求值，`ctx.get("profileContext")` 读的是 `loadProfile` 收到的 `profileContext`。其他字段不接受 `!!js`。
+Config and disabled fields accept `!!js` expressions, evaluated before factories run. `ctx.get("profileContext")` reads the profileContext supplied to loadProfile. Other entry fields do not accept these expressions.
 
-可运行的工厂和 profile 文件见 [`examples/profile-demo.ts`](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/profile-demo.ts)、[`examples/profile-plugins.ts`](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/profile-plugins.ts) 和 [`examples/profile`](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/profile)。
+See the [launch example](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/profile-demo.ts), [factories](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/profile-plugins.ts), and [profile files](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/profile).

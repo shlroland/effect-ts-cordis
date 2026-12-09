@@ -1,18 +1,18 @@
 {
-  "title": "文档",
+  "title": "Documentation",
   "pages": [
     "index",
-    "---动机---",
+    "---Motivation---",
     "why",
-    "---运行时---",
+    "---Runtime---",
     "registry",
     "quickstart",
     "lifecycle",
     "services-events-config",
-    "---接入---",
+    "---Integration---",
     "cordis-bridge",
     "profile",
-    "---对照---",
+    "---Architecture---",
     "architecture"
   ]
 }
