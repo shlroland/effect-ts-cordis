@@ -16,6 +16,7 @@ export interface DshBootOptions extends ProfileBootOptions {
   readonly requiredServices?: ReadonlyArray<string>
   /** Mount the official Loader for consumers that create runtime entry trees. */
   readonly useDshLoader?: boolean
+  readonly catalog?: Parameters<typeof loadProfile>[0]["catalog"]
 }
 
 export class DshStartupError extends Schema.TaggedError<DshStartupError>()("DshStartupError", {
@@ -121,6 +122,7 @@ export const bootDsh = Effect.fnUntraced(function*(options: DshBootOptions) {
   const mount = Effect.gen(function*() {
     const profileLoad = yield* loadProfile({
       ...profile,
+      ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
       packageDirs,
       profileContext,
       baseUrl: pathToFileURL(installAnchor).href,
