@@ -5,12 +5,16 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
-const [anchor] = process.argv.slice(2)
-assert(anchor, "Usage: bun test/compat/dsh/web.ts <installation/package.json>")
+const [anchor, mode] = process.argv.slice(2)
+assert(
+  anchor && (mode === undefined || mode === "--native"),
+  "Usage: bun test/compat/dsh/web.ts <installation/package.json> [--native]"
+)
+const native = mode === "--native"
 const installAnchor = resolve(anchor)
 const playwright = createRequire(installAnchor).resolve("playwright-core")
 const { chromium } = await import(pathToFileURL(playwright).href)
-const launcher = resolve(import.meta.dir, "../../../examples/dsh-web/Run.ts")
+const launcher = resolve(import.meta.dir, "../../../examples/dsh-web", native ? "RunNative.ts" : "Run.ts")
 const prompt = "ETSC Web chat probe"
 const reply = "The official Web App answered through ETSC."
 const failedReply = "The Web shell tool failed."
@@ -20,6 +24,37 @@ const command = process.platform === "win32"
   ? "Write-Output ('etsc-web-' + 'pty-ready')"
   : "printf '%s%s\\n' etsc-web- pty-ready"
 let toolResult: string | undefined
+const nativePrefix = "The native ETSC AgentLoop"
+const nativeTail = " answered through the official Web App."
+const continued = "The native AgentLoop remembered the earlier turn."
+const offReply = "The native AgentLoop answered with reasoning off."
+const finishNativeReply = Promise.withResolvers<void>()
+const nativeEfforts: Array<string | undefined> = []
+
+function nativeModelResponse(model: string, turn: number) {
+  const id = `resp_web_${turn}`
+  const response = { id, model, created_at: 1 }
+  const encoder = new TextEncoder()
+  return new Response(
+    new ReadableStream({
+      async start(controller) {
+        const send = (type: string, payload: object) =>
+          controller.enqueue(encoder.encode(`event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`))
+        const delta = (text: string) =>
+          send("response.output_text.delta", { item_id: id, output_index: 0, content_index: 0, delta: text })
+        send("response.created", { response })
+        delta(turn === 1 ? nativePrefix : turn === 2 ? continued : offReply)
+        if (turn === 1) {
+          await finishNativeReply.promise
+          delta(nativeTail)
+        }
+        send("response.completed", { response })
+        controller.close()
+      }
+    }),
+    { headers: { "content-type": "text/event-stream" } }
+  )
+}
 
 function modelResponse(model: string, text: string | undefined) {
   const frames = [
@@ -74,9 +109,17 @@ const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
   async fetch(request) {
-    assert.equal(new URL(request.url).pathname, "/v1/messages")
+    const path = new URL(request.url).pathname
     const body = await request.text()
-    const { model } = JSON.parse(body)
+    const { model, reasoning } = JSON.parse(body)
+    if (native && path === "/responses") {
+      const turn = nativeEfforts.push(reasoning?.effort)
+      assert(body.includes(prompt))
+      if (turn > 1) assert(body.includes(nativePrefix) && body.includes("Continue the native Web probe"))
+      return nativeModelResponse(model, turn)
+    }
+    assert.equal(path, "/v1/messages")
+    if (native) return modelResponse(model, "Web chat")
     if (body.includes("\"type\":\"tool_result\"") && body.includes("\"tool_use_id\":\"toolu_web\"")) {
       toolResult = body
       return modelResponse(model, body.includes(marker) ? reply : failedReply)
@@ -111,24 +154,52 @@ try {
       const response = await page.goto(url).catch(() => undefined)
       assert(response?.ok(), "Could not open the signed Web App login URL")
       assert.equal(await page.title(), "DeepSeek Harness")
-      await page.locator("[data-composer-input][contenteditable=\"true\"]").fill(prompt)
-      await page.getByRole("button", { name: "Send message", exact: true }).click()
-      await page.locator("p").filter({
-        hasText: /The official Web App answered through ETSC\.|The Web shell tool failed\./
-      })
-        .waitFor()
-      assert(
-        toolResult?.includes(marker),
-        toolResult?.includes("PTY shell exited during startup")
-          ? "PTY shell exited during startup"
-          : "The shell marker did not reach the model in the Web tool result"
-      )
-      const renderedReply = page.locator("p").filter({ hasText: reply })
-      await page.reload()
-      await renderedReply.waitFor()
-      process.stdout.write(
-        "Official DSH Web App verified: authenticated chat, PTY tool result, model reply, and history after reload.\n"
-      )
+      const send = async (text: string) => {
+        await page.locator("[data-composer-input][contenteditable=\"true\"]").fill(text)
+        await page.getByRole("button", { name: "Send message", exact: true }).click()
+      }
+      await send(prompt)
+      if (native) {
+        const selectEffort = async (label: string) => {
+          await page.getByRole("button", { name: /^Select model, current/ }).click()
+          await page.getByRole("menuitem", { name: /^Effort/ }).click()
+          await page.getByRole("menuitemradio", { name: label, exact: true }).click()
+          await page.getByRole("button", { name: new RegExp(`reasoning effort ${label}$`) }).waitFor()
+        }
+        await page.getByText(nativePrefix, { exact: true }).waitFor()
+        finishNativeReply.resolve()
+        const rendered = page.locator("p").filter({ hasText: nativePrefix + nativeTail })
+        await rendered.waitFor()
+        await page.reload()
+        await rendered.waitFor()
+        await selectEffort("Max")
+        await send("Continue the native Web probe")
+        await page.locator("p").filter({ hasText: continued }).waitFor()
+        await selectEffort("Off")
+        await send("Finish the native Web probe with reasoning off")
+        await page.locator("p").filter({ hasText: offReply }).waitFor()
+        assert.deepEqual(nativeEfforts, ["high", "max", "none"])
+        process.stdout.write(
+          "Official Web App drove ETSC AgentLoop and sent Responses reasoning efforts high, max, and none.\n"
+        )
+      } else {
+        await page.locator("p").filter({
+          hasText: /The official Web App answered through ETSC\.|The Web shell tool failed\./
+        })
+          .waitFor()
+        assert(
+          toolResult?.includes(marker),
+          toolResult?.includes("PTY shell exited during startup")
+            ? "PTY shell exited during startup"
+            : "The shell marker did not reach the model in the Web tool result"
+        )
+        const renderedReply = page.locator("p").filter({ hasText: reply })
+        await page.reload()
+        await renderedReply.waitFor()
+        process.stdout.write(
+          "Official DSH Web App verified: authenticated chat, PTY tool result, model reply, and history after reload.\n"
+        )
+      }
     } finally {
       await browser.close()
     }
@@ -137,6 +208,7 @@ try {
     await child.exited
   }
 } finally {
+  finishNativeReply.resolve()
   await server.stop(true)
   await rm(scratch, { recursive: true, force: true })
 }

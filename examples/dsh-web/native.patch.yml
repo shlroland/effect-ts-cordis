@@ -1,0 +1,6 @@
+- id: agent-loop
+  disabled: true
+
+- insert:
+    - id: etsc-web-agent
+      name: etsc-web-agent

@@ -34,3 +34,23 @@ bun test/compat/dsh/web.ts "$HOME/.local/share/etsc/dsh-web/package.json"
 ```
 
 The test opens the signed URL, submits a message in the official UI, and checks that the persistent shell's result reaches the model and the reply appears. It reloads the page to check the conversation history.
+
+## Run a native ETSC text turn
+
+Use the same installation and set `DEEPSEEK_API_KEY`.
+
+```sh
+bun examples/dsh-web/RunNative.ts "$HOME/.local/share/etsc/dsh-web/package.json" --no-open --port 0
+```
+
+The native profile registers an ETSC-backed AgentFactory with the DSH Agent Registry. The official Web App and DSH session storage consume DSH messages and stream frames. ETSC runs each text turn through its AgentLoop and calls a Responses endpoint. Set `DEEPSEEK_BASE_URL` if you use a custom endpoint.
+
+Use the model menu to change the reasoning effort for the next turn. DeepSeek receives Low, High, and Max as `low`, `high`, and `max`. Off sends `none`.
+
+This example supports one text prompt at a time. It uses an empty native tool registry.
+
+```sh
+bun test/compat/dsh/web.ts "$HOME/.local/share/etsc/dsh-web/package.json" --native
+```
+
+The native smoke test holds the model stream open until the browser displays the first chunk. It reloads the page, verifies that the continuation includes the previous reply, and switches the reasoning effort to Max and Off while checking the values sent to the model.
