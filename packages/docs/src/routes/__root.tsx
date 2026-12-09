@@ -17,7 +17,11 @@ export const Route = createRootRoute({
         content: "An agent framework built for production with Effect, plugin composition, and Cordis integration."
       }
     ],
-    links: [{ rel: "stylesheet", href: appCss }]
+    links: [
+      { rel: "stylesheet", href: appCss },
+      { rel: "icon", type: "image/png", href: "/brand/etsc-logo-light.png", media: "(prefers-color-scheme: light)" },
+      { rel: "icon", type: "image/png", href: "/brand/etsc-logo-dark.png", media: "(prefers-color-scheme: dark)" }
+    ]
   }),
   component: RootComponent
 })

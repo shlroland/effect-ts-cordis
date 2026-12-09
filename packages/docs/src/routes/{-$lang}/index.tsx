@@ -43,30 +43,33 @@ function HomePage() {
     <HomeLayout {...baseOptions(lang)}>
       <main
         lang={lang === "zh" ? "zh-CN" : "en"}
-        className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-center px-6 py-24 md:py-36"
+        className="etsc-hero relative isolate flex w-full flex-1 flex-col justify-center overflow-hidden"
       >
-        <p className="mb-5 text-sm font-medium tracking-widest text-fd-muted-foreground">EFFECT · CORDIS · DSH</p>
-        <h1 className="text-4xl font-semibold tracking-tight sm:text-6xl">
-          <Brand />
-        </h1>
-        <p className="mt-6 max-w-2xl text-lg leading-8 text-fd-muted-foreground">
-          {text.description}
-        </p>
-        <nav aria-label={text.navigation} className="mt-12 grid gap-4 sm:grid-cols-3">
-          <Entry title="Docs" description={text.docs} slug="" />
-          <Entry title="API" description={text.api} slug="registry" />
-          <Entry title="Blog" description={text.blog} slug="why" />
-        </nav>
-        <p className="mt-12 text-xs text-fd-muted-foreground">
-          {text.baseline}{" "}
-          <a
-            className="font-mono underline underline-offset-4 hover:text-fd-foreground"
-            href="https://github.com/shlroland/effect-ts-cordis/tree/4c0fe62653029d6da4e3fb08d28017cab95742dd"
-            title="4c0fe62653029d6da4e3fb08d28017cab95742dd"
-          >
-            4c0fe62
-          </a>
-        </p>
+        <div className="etsc-hero-art" aria-hidden="true" />
+        <div className="mx-auto w-full max-w-5xl px-6 py-24 md:py-36">
+          <p className="mb-5 text-sm font-medium tracking-widest text-fd-muted-foreground">EFFECT · CORDIS · DSH</p>
+          <h1 className="text-4xl font-semibold tracking-tight sm:text-6xl">
+            <Brand />
+          </h1>
+          <p className="mt-6 max-w-2xl text-lg leading-8 text-fd-muted-foreground">
+            {text.description}
+          </p>
+          <nav aria-label={text.navigation} className="mt-12 grid gap-4 sm:grid-cols-3">
+            <Entry title="Docs" description={text.docs} slug="" />
+            <Entry title="API" description={text.api} slug="registry" />
+            <Entry title="Blog" description={text.blog} slug="why" />
+          </nav>
+          <p className="mt-12 text-xs text-fd-muted-foreground">
+            {text.baseline}{" "}
+            <a
+              className="font-mono underline underline-offset-4 hover:text-fd-foreground"
+              href="https://github.com/shlroland/effect-ts-cordis/tree/4c0fe62653029d6da4e3fb08d28017cab95742dd"
+              title="4c0fe62653029d6da4e3fb08d28017cab95742dd"
+            >
+              4c0fe62
+            </a>
+          </p>
+        </div>
       </main>
     </HomeLayout>
   )

@@ -10,3 +10,34 @@ html > body[data-scroll-locked] {
   margin-right: 0px !important;
   --removed-body-scroll-bar-size: 0px !important;
 }
+
+.etsc-hero-art {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: url("/brand/etsc-hero.png") right center / cover no-repeat;
+  opacity: 0.14;
+  mask-image: linear-gradient(to bottom, transparent, black 15%, black 75%, transparent);
+}
+
+.etsc-hero-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to right, var(--color-fd-background) 15%, transparent 100%);
+}
+
+.dark .etsc-hero-art {
+  opacity: 0.65;
+}
+
+@media (max-width: 640px) {
+  .etsc-hero-art {
+    opacity: 0.08;
+  }
+
+  .dark .etsc-hero-art {
+    opacity: 0.3;
+  }
+}

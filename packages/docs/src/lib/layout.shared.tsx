@@ -4,11 +4,17 @@ import { Brand } from "../components/brand.tsx"
 import { i18n } from "./i18n.ts"
 
 export function baseOptions(locale: string = i18n.defaultLanguage): BaseLayoutProps {
+  const prefix = locale === i18n.defaultLanguage ? "" : `/${locale}`
   return {
     nav: {
       title: <Brand />,
       url: locale === "en" ? "/" : `/${locale}`
     },
+    links: [
+      { text: "Docs", url: `${prefix}/docs` },
+      { text: "API", url: `${prefix}/docs/registry` },
+      { text: "Blog", url: `${prefix}/docs/why` }
+    ],
     githubUrl: "https://github.com/shlroland/effect-ts-cordis"
   }
 }
