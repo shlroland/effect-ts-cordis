@@ -22,6 +22,17 @@ New plugins can declare events with `declare module "@etsc/core/event-map"`. Exi
 
 Run `bun examples/minimal-app/Run.ts` to start the empty TOML profile and close it at the end of the command. An application can call `boot` from `@etsc/app-boot` inside its Effect Scope to keep the profile running for the lifetime of that Scope.
 
+## Documentation
+
+The Fumadocs site runs on TanStack Start and explains the runtime architecture and APIs in Chinese.
+
+```sh
+bun run docs:dev
+bun run docs:build
+```
+
+The site source lives in [`packages/docs`](packages/docs).
+
 ## Release
 
 The [publish workflow](.github/workflows/publish.yml) verifies the npm tarballs and publishes `@etsc/core` and `effect-ts-cordis` in dependency order to the npm `alpha` tag through trusted publishing.

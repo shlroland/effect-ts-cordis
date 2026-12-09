@@ -1,0 +1,28 @@
+---
+title: Cordis 兼容层
+description: 在同一个运行时接入 Cordis 插件和 Effect 原生插件。
+---
+
+# Cordis 兼容层
+
+Cordis 兼容层用于运行已有的 Cordis 插件。它映射 Cordis 风格的 `Context`、`Service` 和插件调用到本项目的语义引擎。
+
+新代码默认使用 Effect 原生 API。只有需要复用 Cordis 插件或维持既有调用方式时，才需要兼容层。
+
+## 两条路径共用服务注册表
+
+原生插件由 `Plugin` 图和 `Instance` 管理。Cordis 插件由兼容 API 挂载。两者的服务值、提供者身份和绑定生命周期仍由同一个 `Registry` 管理。
+
+```text
+Cordis 插件 ── Context 兼容层 ──┐
+                                ├── Registry ── 原生插件
+Effect 插件 ─── Instance 图 ────┘
+```
+
+因此 Cordis 插件可以提供服务给原生插件，原生插件也可以向 Cordis 插件提供服务。替换或撤销服务时，双方共享同一套绑定变化。
+
+仓库的 [`mixed-plugin-demo.ts`](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/mixed-plugin-demo.ts) 展示了混合宿主。兼容行为由 `test/bridge` 和 `test/compat/cordis` 下的测试验证。
+
+## 包名
+
+新项目请安装 `@etsc/core`。旧项目可以继续使用 `effect-ts-cordis`，该包会转发到相同版本的核心实现。两个包不包含独立的生命周期引擎。

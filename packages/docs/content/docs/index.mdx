@@ -1,0 +1,39 @@
+---
+title: 项目介绍
+description: 了解 effect-ts-cordis 的目标、分层和适用场景。
+---
+
+# effect-ts-cordis
+
+`effect-ts-cordis` 是一个基于 Effect v4 的插件运行时。它用服务依赖图管理插件的加载和卸载，并提供 Cordis 兼容层，让现有 Cordis 插件可以接入同一个运行时。
+
+## 模块
+
+文档分成四块。先读动机，再沿运行时往下看。
+
+**动机。** [为什么用 Effect 实现 Cordis](/docs/why) 对照论文里的时间可组合和空间可组合，说明 Effect 接上了哪一半，以及仍然留着的不足。
+
+**运行时。** 从同一张表往下读。
+
+1. [Registry](/docs/registry)：一个格子如何提供、读取和撤销。
+2. [插件图](/docs/quickstart)：插件启动时写入格子，并声明要等待的键。
+3. [实例生命周期](/docs/lifecycle)：格子变化时，实例如何等待、卸载和恢复。
+4. [事件与配置](/docs/services-events-config)：监听器挂在实例的 Scope 上，配置片段按服务合并。
+
+**接入。** [Cordis 兼容层](/docs/cordis-bridge) 让现有插件读写这张表。[Profile 宿主](/docs/profile) 用补丁文件装载一组原生插件。
+
+**对照。** [架构与设计边界](/docs/architecture) 把上面的路径放回分层。
+
+## 包
+
+| 包名 | 用途 |
+| --- | --- |
+| `@etsc/core` | 当前推荐的运行时包，包含 Effect 原生 API 和 Cordis bridge。 |
+| `@etsc/host` | 仓库内的 profile 宿主。它读取补丁并装载原生插件图，目前不单独发布。 |
+| `effect-ts-cordis` | 旧包名的转发入口，保留已有导入路径。 |
+
+新项目应安装 `@etsc/core` 和 Effect v4：
+
+```sh
+bun add @etsc/core 'effect@^4.1.4'
+```

@@ -1,0 +1,18 @@
+{
+  "title": "文档",
+  "pages": [
+    "index",
+    "---动机---",
+    "why",
+    "---运行时---",
+    "registry",
+    "quickstart",
+    "lifecycle",
+    "services-events-config",
+    "---接入---",
+    "cordis-bridge",
+    "profile",
+    "---对照---",
+    "architecture"
+  ]
+}

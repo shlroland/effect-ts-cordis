@@ -1,0 +1,37 @@
+---
+title: 事件与配置
+description: 监听器挂在实例 Scope 上，配置片段按服务名合并。
+---
+
+# 事件与配置
+
+服务值已经在 [Registry](/docs/registry) 里。这一章讲另外两件挂在同一次激活上的事：事件监听器，以及按服务合并的配置片段。
+
+`EngineContext.isolate` 为指定服务名选择 realm，读写真的还是那张表。两个上下文使用同一标签时共享该服务；标签不同则各自占用一格。隔离映射属于上下文。
+
+## 配置拦截
+
+`EngineContext.intercept` 为服务添加普通对象配置片段。运行时按顺序浅合并片段，后面的同名字段覆盖前面的字段。插件通过 `ServiceConfig.ServiceConfig` 读取合并后的配置。
+
+这些片段不是 Effect `Config` 或 `ConfigProvider`。项目把它们用于插件挂载时的服务配置。
+
+## 事件
+
+`Events` 提供 `on`、`emit`、`parallel`、`serial`、`bail` 和 `waterfall`。监听器在插件 Scope 中注册，Scope 关闭时自动移除。
+
+应用可通过模块声明合并为事件名添加 `payload` 和 `error` 类型：
+
+```ts
+declare module '@etsc/core/event-map' {
+  interface EventMap {
+    ready: {
+      payload: { readonly port: number }
+      error: never
+    }
+  }
+}
+```
+
+库不预置业务或生命周期事件名。应用应定义自己的事件契约。`serial` 会按顺序运行所有监听器；需要遇到结果后停止时，使用 `bail`。
+
+更完整的约定见[架构文档](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/ARCHITECTURE.md#4-events-调度模式s5-已落地)。
