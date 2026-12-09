@@ -7,7 +7,7 @@ An Effect v4 plugin runtime with a Cordis compatibility bridge. The repository u
 For new projects, install the core package with its Effect peer dependency.
 
 ```sh
-bun add @etsc/core 'effect@^4.1.4'
+bun add @etsc/core@alpha 'effect@^4.1.4'
 ```
 
 Existing projects can keep importing from `effect-ts-cordis`. That package forwards the original entry points to the same version of `@etsc/core`.
@@ -24,10 +24,10 @@ Run `bun examples/minimal-app/Run.ts` to start the empty TOML profile and close 
 
 ## Release
 
-The [publish workflow](.github/workflows/publish.yml) verifies the npm tarballs, publishes `@etsc/core`, then publishes `effect-ts-cordis` through npm trusted publishing.
+The [publish workflow](.github/workflows/publish.yml) verifies the npm tarballs and publishes `@etsc/core` and `effect-ts-cordis` in dependency order to the npm `alpha` tag through trusted publishing.
 
 1. Set the same version in both public workspace manifests and run `bun install` to update the lockfile.
-2. For the first core release, run `bun run pack:release` and publish with `npm publish ./dist/release/etsc-core.tgz --access public` using an account with write access to `@etsc`.
+2. To submit the core tarball for manual approval, run `bun run pack:release` and `npm stage publish ./dist/release/etsc-core.tgz --access public --tag alpha` with an npm account that has write access to `@etsc`.
 3. In both npm packages' settings, authorize the GitHub Actions trusted publisher for owner `shlroland`, repository `effect-ts-cordis`, and workflow `publish.yml`. Allow `npm publish`.
 4. Commit the release changes, then create and push the matching `vX.Y.Z` tag. The workflow skips versions already published.
 
