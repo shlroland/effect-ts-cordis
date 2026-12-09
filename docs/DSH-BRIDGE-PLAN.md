@@ -108,6 +108,19 @@ bun ./test/compat/dsh/smoke.ts /path/to/deepseek-harness
 
 从干净检出运行仓库命令，两套宿主都能通过 HMR 和 profile 用例，并且输出能定位失败场景。届时再用同一入口验证桥接代码的精简。完整生产 profile 的包解析与组合，以及 Cordis 跳过项仍按各自的实际覆盖记录。
 
+### 本地复跑与 CI
+
+准备固定提交 `4b399c39a6d1479cd84ca591b4d7c88e24d38a96` 的 DSH 源码。以下命令使用项目约定的本地检出目录，从 ETSC 根目录运行。
+
+```sh
+export DSH_SRC="$HOME/.x-repo/github.com/deepseek-ai/deepseek-harness"
+mise install node@24.22.3
+(cd "$DSH_SRC" && mise exec node@24.22.3 npm:pnpm@11.28.5 -- pnpm install --frozen-lockfile)
+DSH_PARITY_REQUIRED=1 bun test test/compat/dsh
+```
+
+Intel Mac 上如果 pnpm 提示缺少 `@pnpm/exe` 原生包，可给安装命令加 `--pm-on-fail=ignore`，使其继续使用指定版本的 JavaScript 入口。`dsh-parity` CI job 会准备固定的源码和依赖，并启用 `DSH_PARITY_REQUIRED=1`。默认运行 `bun run check` 时，缺少 DSH 环境的对照测试会保留跳过提示。
+
 ## 2026-12-02 核对
 
 按上面各步的验收命令，在当前 `main` 上重跑。DSH 检出是 `/tmp/dsh-src`，提交 `4b399c39a6d1479cd84ca591b4d7c88e24d38a96`。

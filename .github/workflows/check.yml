@@ -24,3 +24,46 @@ jobs:
 
       - name: Verify npm packages
         run: bun run pack:release
+
+  dsh-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DSH_SRC: ${{ github.workspace }}/dsh-parity
+      DSH_PARITY_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+
+      - name: Install ETSC dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Check out pinned DSH source
+        uses: actions/checkout@v4
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: 4b399c39a6d1479cd84ca591b4d7c88e24d38a96
+          path: dsh-parity
+          persist-credentials: false
+
+      - uses: jdx/mise-action@v2
+        with:
+          install: false
+
+      - name: Install DSH Node version
+        run: mise install node@24.22.3
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/dsh-pnpm-store
+          key: dsh-pnpm-${{ runner.os }}-${{ runner.arch }}-11.28.5-${{ hashFiles('dsh-parity/pnpm-lock.yaml') }}
+
+      - name: Install pinned DSH dependencies
+        working-directory: dsh-parity
+        run: mise exec node@24.22.3 npm:pnpm@11.28.5 -- pnpm install --frozen-lockfile --store-dir "$RUNNER_TEMP/dsh-pnpm-store"
+
+      - name: Run DSH parity tests
+        run: bun test test/compat/dsh
