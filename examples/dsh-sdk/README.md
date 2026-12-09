@@ -6,7 +6,7 @@ From the repository root, install the bundles and run the SDK smoke test.
 
 ```sh
 sdk_install_dir="$(mktemp -d)"
-(cd "$sdk_install_dir" && bun add --linker hoisted --exact @deepseek-ai/dsh-base@0.2.3-alpha.2 @deepseek-ai/dsh-sdk-app@0.2.3-alpha.2)
+(cd "$sdk_install_dir" && bun add --linker hoisted --exact @deepseek-ai/dsh-base@0.2.3-alpha.4 @deepseek-ai/dsh-sdk-app@0.2.3-alpha.4)
 bun test/compat/dsh/sdk-minimal.ts "$sdk_install_dir/package.json" sdk
 ```
 
@@ -26,4 +26,4 @@ To run with an SDK client, set `DEEPSEEK_API_KEY` and launch the example from th
 bun examples/dsh-sdk/Run.ts "$sdk_install_dir/package.json"
 ```
 
-The launcher applies the bundle patches, the profile patch, `$DSH_HOME/cordis.patch.yml`, then any leading `--patch <file>` options in order. The local profile patch disables the optional Node `ptc-runtime` because Bun lacks `node:module.stripTypeScriptTypes`. With Bun's isolated linker, add `@deepseek-ai/dsh-agent-preset@0.2.3-alpha.2` directly to the installation so that the SDK bundle's `createRequire(baseUrl)` expression can locate its packaged skills.
+The launcher applies the bundle patches, the profile patch, `$DSH_HOME/cordis.patch.yml`, then any leading `--patch <file>` options in order. The local profile patch disables the optional Node `ptc-runtime` because Bun lacks `node:module.stripTypeScriptTypes`. With Bun's isolated linker, add `@deepseek-ai/dsh-agent-preset@0.2.3-alpha.4` directly to the installation so that the SDK bundle's `createRequire(baseUrl)` expression can locate its packaged skills.

@@ -4,7 +4,7 @@ ETSC starts the published `dsh-base` and `dsh-web-app` bundles. The official Web
 
 ## Run the Web App
 
-From the repository root, install the pinned bundles in `~/.local/share/etsc/dsh-web` with the same Bun PTY patch as SDK Minimal. Run this block again if you installed the Web bundles with `bun add`. The patch lets the official Bash tool start its persistent shell on macOS.
+From the repository root, install the pinned bundles in `~/.local/share/etsc/dsh-web` with the same Bun PTY patch as SDK Minimal. Run this block again to upgrade an existing installation to `0.2.3-alpha.4`. The patch lets the official Bash tool start its persistent shell on macOS.
 
 ```sh
 bun install --frozen-lockfile
@@ -45,7 +45,7 @@ bun examples/dsh-web/RunNative.ts "$HOME/.local/share/etsc/dsh-web/package.json"
 
 The native profile registers an ETSC-backed AgentFactory with the DSH Agent Registry. The official Web App and DSH session storage consume DSH messages and stream frames. ETSC runs each text turn through its AgentLoop and calls a Responses endpoint. Set `DEEPSEEK_BASE_URL` if you use a custom endpoint.
 
-Use the model menu to change the reasoning effort for the next turn. DeepSeek receives Low, High, and Max as `low`, `high`, and `max`. Off sends `none`.
+Use the model menu to change the reasoning effort for the next turn. DeepSeek receives Low, High, and Max as `low`, `high`, and `max`. DSH `0.2.3-alpha.4` only offers Off for a DeepSeek model whose default effort is Off.
 
 This example supports one text prompt at a time. It uses an empty native tool registry.
 
@@ -53,4 +53,4 @@ This example supports one text prompt at a time. It uses an empty native tool re
 bun test/compat/dsh/web.ts "$HOME/.local/share/etsc/dsh-web/package.json" --native
 ```
 
-The native smoke test holds the model stream open until the browser displays the first chunk. It reloads the page, verifies that the continuation includes the previous reply, and switches the reasoning effort to Max and Off while checking the values sent to the model.
+The native smoke test holds the model stream open until the browser displays the first chunk. It reloads the page, verifies that the continuation includes the previous reply, and switches the reasoning effort to Max and Low while checking the values sent to the model.

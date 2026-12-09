@@ -77,6 +77,7 @@ const DshSessionStore = Plugin.service<DshSessionStore>("sessions")
 const decodeDshRecordData = Schema.decodeUnknownSync(Schema.Json)
 
 export interface DshSessionsOptions {
+  readonly prepareSession?: (store: DshSessionStore) => DshSession
   readonly appendNativeRecord: (session: DshSession, type: typeof nativeEventRecord, event: SessionEvent) => void
   readonly createUserMessage: (text: string) => Schema.Json
   /** Prepare an unpublished DSH session seeded with records whose seq is strictly below beforeSeq. */
@@ -170,7 +171,7 @@ export function cordisSessions(options: DshSessionsOptions) {
         ({ detach }) => Effect.sync(detach)
       ).pipe(Effect.map(({ session }) => session), Scope.provide(scope))
     return {
-      create: openSession(() => store.prepare()),
+      create: openSession(() => options.prepareSession === undefined ? store.prepare() : options.prepareSession(store)),
       resume: (id) =>
         Effect.try({
           try: () => {

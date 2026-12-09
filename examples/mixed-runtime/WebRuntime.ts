@@ -2,7 +2,7 @@ import type * as DshAgentModule from "@deepseek-ai/dsh-agent"
 import type * as DshLlmModule from "@deepseek-ai/dsh-llm"
 import type * as DshScopeModule from "@deepseek-ai/dsh-scope"
 import type { SessionStore } from "@deepseek-ai/dsh-session"
-import type { SessionPersistence } from "@deepseek-ai/dsh-session-persistence"
+import type { SessionDataService } from "@deepseek-ai/dsh-session-data"
 import type { SessionProjectionRegistry } from "@deepseek-ai/dsh-session-projection"
 import {
   AgentLoop,
@@ -25,7 +25,7 @@ const DshAgents = Plugin.service<DshAgentModule.AgentRegistry>("agents")
 const DshLlm = Plugin.service<DshLlmModule.LlmRuntime>("llm")
 const DshProjections = Plugin.service<SessionProjectionRegistry>("sessionProjections")
 const DshSessions = Plugin.service<SessionStore>("sessions")
-const DshPersistence = Plugin.service<SessionPersistence>("sessionPersistence")
+const DshSessionData = Plugin.service<SessionDataService>("sessionData")
 const WebAgentReady = Plugin.service<boolean>("etscWebAgent")
 
 export const nativeWebRuntime = (installAnchor: string) => {
@@ -47,7 +47,7 @@ export const nativeWebRuntime = (installAnchor: string) => {
     const registry = yield* DshAgents
     const projections = yield* DshProjections
     const store = yield* DshSessions
-    const persistence = yield* DshPersistence
+    const dataService = yield* DshSessionData
     const loop = yield* AgentLoop
     const sessions = yield* SessionManager
     const llm = yield* Llm
@@ -64,7 +64,7 @@ export const nativeWebRuntime = (installAnchor: string) => {
       loop,
       sessions,
       store,
-      persistence,
+      dataService,
       selection,
       modelDirectory,
       model
@@ -79,7 +79,7 @@ export const nativeWebRuntime = (installAnchor: string) => {
     )
     return true
   }).pipe(
-    Plugin.requires([DshAgents, DshLlm, DshProjections, DshSessions, DshPersistence, AgentLoop, SessionManager, Llm])
+    Plugin.requires([DshAgents, DshLlm, DshProjections, DshSessions, DshSessionData, AgentLoop, SessionManager, Llm])
   )
 
   return Plugin.mergeAll(

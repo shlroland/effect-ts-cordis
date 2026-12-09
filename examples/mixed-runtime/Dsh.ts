@@ -8,7 +8,8 @@ import {
   type StreamChunk,
   ToolCallId
 } from "@deepseek-ai/dsh-llm"
-import { SessionId, SessionStore } from "@deepseek-ai/dsh-session"
+import { SessionId } from "@deepseek-ai/dsh-session"
+import { SessionStore } from "@deepseek-ai/dsh-session-store"
 import { defineTool, ToolsService } from "@deepseek-ai/dsh-tools"
 import { SessionManager } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"

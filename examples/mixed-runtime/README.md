@@ -26,7 +26,7 @@ bun run examples/mixed-runtime/Chat.ts
 bun run examples/mixed-runtime/Dsh.ts
 ```
 
-这个入口由 `@etsc/app-boot` 加载 [DSH 核心 profile](dsh-core/profile.toml)。`AgentLoop`、LLM 注册表、工具注册表、执行器和 Session 都来自 DSH npm 包。示例注册一个本地模型适配器，触发 `uppercase` 调用。看到 `Tool result: HELLO` 表示工具结果已经回传给模型、写入 Session，并且运行时已完成卸载。运行此示例无需 API key。
+这个入口由 `@etsc/app-boot` 加载 [DSH 核心 profile](dsh-core/profile.toml)。`AgentLoop`、LLM 注册表、工具注册表、调用流水线和 Session 都来自 DSH npm 包。示例注册本地模型适配器，触发 `uppercase` 调用，再从 ETSC 创建的 Session 分支继续对话。运行此示例无需 API key。
 
 ## 用 DSH 原版运行时连 DeepSeek
 

@@ -1,6 +1,6 @@
 # DSH 兼容层重构计划
 
-第一阶段的交付目标是让未修改的 DSH 插件在 Effect 宿主中使用 DSH 的服务，完成加载、业务调用、更新和卸载。以 DSH 提交 `4b399c39a6d1479cd84ca591b4d7c88e24d38a96` 为行为对照。原版 Loader 和 profile 的接入属于第二阶段。现有 Cordis spec 继续提供回归覆盖。遇到差异时，把 DSH 的具体行为和测试依据写入差异表。[DSH 架构与宿主能力](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/docs/architecture.md) · [语义差异表](SEMANTIC-DIVERGENCES.md)
+第一阶段的交付目标是让未修改的 DSH 插件在 Effect 宿主中使用 DSH 的服务，完成加载、业务调用、更新和卸载。以 DSH 提交 `da0d9842537f4ce472691d53ad9467eaa5a0b0a8` 为行为对照。原版 Loader 和 profile 的接入属于第二阶段。现有 Cordis spec 继续提供回归覆盖。遇到差异时，把 DSH 的具体行为和测试依据写入差异表。[DSH 架构与宿主能力](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/docs/architecture.md) · [语义差异表](SEMANTIC-DIVERGENCES.md)
 
 | 职责                               | 所有者                    | 门面职责                                 |
 | ---------------------------------- | ------------------------- | ---------------------------------------- |
@@ -20,7 +20,7 @@
 ## 1. 让 Registry 独占服务绑定
 
 1. **修正绑定身份。** 同一个 Registry 内每次 `provide` 分配唯一身份。注销先记下要释放的绑定，等待该绑定的依赖者清理，再按身份收尾。已释放的句柄重复调用无副作用。同一个 realm 中连续替换时，按绑定身份保留各轮需要清理的旧值和依赖者。
-2. **统一查询和写入。** 增加按 `(realm, tag.key)` 查询绑定的内部接口，返回 `Option<Binding>`，同时提供值、所有者和身份。注册与撤回需要通知时，先提交值和元数据。`ctx.set` 校验提供者，并原位修改现有绑定，原注销句柄继续有效。对照 DSH 验证 `provide(name)` 后赋值、跨提供者写入和通知时机。[DSH 的 `set` 实现](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/vendor/cordis/src/reflect.ts#L282-L301)
+2. **统一查询和写入。** 增加按 `(realm, tag.key)` 查询绑定的内部接口，返回 `Option<Binding>`，同时提供值、所有者和身份。注册与撤回需要通知时，先提交值和元数据。`ctx.set` 校验提供者，并原位修改现有绑定，原注销句柄继续有效。对照 DSH 验证 `provide(name)` 后赋值、跨提供者写入和通知时机。[DSH 的 `set` 实现](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/vendor/cordis/src/reflect.ts#L282-L301)
 3. **迁移读路径并删除副本。** 把 `ctx.get`、Proxy、`hasProvided` 和 `Service.resolveIntercept` 一起迁到 Registry。保留 own provision、inject、定义侧和使用侧的访问规则。使用 realm 的原始 symbol 身份。让 committed view 记录注入时选中的绑定，消费者在卸载期间仍可读取该绑定。迁移后删除 `services`、`providerBySlot` 和字符串化 `slotKey`。[Registry 所有权](adr/0003-registry-owns-service-bindings.md) · [当前门面写入](../packages/core/src/bridge/internal/core/provide.ts) · [当前读路径](../packages/core/src/bridge/internal/core/proxy.ts) · [内核 committed view](../packages/core/src/engine/Instance/internal/committed.ts)
 
 **验收。** 被拒绝的注册在 `ctx.foo`、`ctx.get` 和原生查询中都不可见。旧句柄无法撤回同名的新绑定。两个运行时与两个同描述的 symbol realm 互不干扰。`set` 后旧句柄仍可撤回服务。连续替换期间，旧消费者读到各自的旧绑定，新消费者读到当前绑定。先跑 `bun test test/engine/registry.test.ts test/engine/registry-realm.test.ts test/bridge/provide-identity.test.ts`，再覆盖 `reflect`、`isolate`、`shadow`、`intercept` 和 `service-dispose`。
@@ -29,7 +29,7 @@
 
 1. **让上下文绑定本轮激活的 Scope。** 插件从入口收到的 `ctx` 在 `await` 后仍把 `ctx.effect`、`ctx.provide` 和监听器注册到同一轮激活。`extend`、`isolate` 和 `intercept` 继承这个归属。用它替换只在同步调用内有效的 `runWithProvideScope`，并把该轮资源注册路径与根上下文显式绑定。
 2. **每次 `ctx.effect()` 使用一个顺序 Scope。** 回调仍立即执行。将每个 disposer 注册为 finalizer，手动释放、setup 失败回滚和拥有者卸载共用同一次关闭。用 `Effect.cached` 共享完成结果，适配同步完成、异步等待和错误传播。拥有者的 finalizer 必须能等到手动启动的异步清理完成。
-3. **删掉重复的清理执行。** 移除门面 disposer 数组、`runLIFO` 和手动释放的重复遍历。对照 DSH 验证 Promise 和生成器结果、同步抛错和异步拒绝。继续验证异步 disposer 的 setup 等待与生成器停止行为，使用现有跳过项跟踪已知差异。[当前清理实现](../packages/core/src/bridge/internal/core/effect.ts) · [DSH disposer 封装](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/vendor/cordis/src/fiber.ts#L430-L588)
+3. **删掉重复的清理执行。** 移除门面 disposer 数组、`runLIFO` 和手动释放的重复遍历。对照 DSH 验证 Promise 和生成器结果、同步抛错和异步拒绝。继续验证异步 disposer 的 setup 等待与生成器停止行为，使用现有跳过项跟踪已知差异。[当前清理实现](../packages/core/src/bridge/internal/core/effect.ts) · [DSH disposer 封装](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/vendor/cordis/src/fiber.ts#L430-L588)
 
 **验收。** 模拟手动释放与卸载重叠，卸载等待同一次异步清理，disposer 仅执行一次。同步 disposer 在调用返回前执行完。setup 中途失败仍清理已注册资源。第一个清理失败后剩余清理仍执行。`async apply` 在 `await` 后提供的服务和注册的资源随依赖撤回而释放。先跑 `bun test test/bridge/effect.test.ts test/bridge/mixin-effects.test.ts test/bridge/plugin-apply.test.ts test/compat/cordis/dispose.spec.ts test/compat/cordis/service-dispose.spec.ts`。
 
@@ -45,7 +45,7 @@
 
 1. **让 Cordis 组件直接挂载一个实际 Instance。** 从 `Instance.use` 提取可由原生图和 Cordis 单组件共用的挂载操作。先装好 inject 信息和句柄，再启动监督。`ctx.plugin`、`ctx.use` 和 `ctx.inject` 当场返回可等待的 Cordis 句柄，`.await()`、`.dispose()` 和 `.update()` 能立即调用。`await` 后拿到的实际插件与句柄指向同一 Instance。原生 `PluginGraph` 调用迁到 `Instance.use`，仓库内先改混合挂载和类插件测试，并记录公开迁移路径。
 2. **让 Cordis `ctx.registry` 呈现组件。** `ctx.registry.plugin` 与 `ctx.plugin` 共享上述操作。原生代码通过 `App.launch` 的结果或 Effect 服务取得服务 Registry。实际调用需要 `get`、`has`、`delete` 或遍历时，按组件身份索引已有 Instance，并随卸载清理索引。`replace` 的完整行为在 Loader 接入阶段按真实调用验收。
-3. **让测试直接走公开入口。** 删除测试包装器中选第一个子节点和补 `await`、`dispose` 等行为的代码。测试只负责创建和关闭运行时及控制时钟。将挂载等待接到步骤 3 的状态通知。保留 DSH 可因缺依赖而稳定停在 `Pending`，而 `App.launch` 等到所需原生插件 `Active` 的不同完成条件。[当前测试包装器](../test/compat/cordis/harness.ts) · [DSH 动态宿主](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/extensions/cordis-host-runner/src/lifecycle.ts#L22-L32) · [DSH Loader](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/vendor/loader/src/config/entry.ts#L263-L275)
+3. **让测试直接走公开入口。** 删除测试包装器中选第一个子节点和补 `await`、`dispose` 等行为的代码。测试只负责创建和关闭运行时及控制时钟。将挂载等待接到步骤 3 的状态通知。保留 DSH 可因缺依赖而稳定停在 `Pending`，而 `App.launch` 等到所需原生插件 `Active` 的不同完成条件。[当前测试包装器](../test/compat/cordis/harness.ts) · [DSH 动态宿主](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/extensions/cordis-host-runner/src/lifecycle.ts#L22-L32) · [DSH Loader](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/vendor/loader/src/config/entry.ts#L263-L275)
 
 **验收。** 用 DSH 动态宿主的调用顺序直接调用公开入口。覆盖句柄立即可用、失败后的 `.await()` 和 `.dispose()`、缺依赖、销毁后查询、两个同组件挂载的独立清理，以及 Cordis 与原生插件互相读到服务。先跑 `bun test test/bridge test/compat/cordis/fiber.spec.ts test/compat/cordis/inject.spec.ts`。
 
@@ -54,19 +54,19 @@
 - 给 `Events` 的监听器注册增加顺序选项，支持 `prepend` 和 `once` 的调用时机。将监听器直接注册到步骤 2 的 effect Scope，删掉事件桥为每个监听器额外创建的 Scope 和手动关闭函数。
 - 继续用同一份监听器和分发顺序。门面统一处理 Cordis 的多参数、symbol 事件、`this` 和同步或异步的 `next`，让一个分发只执行一次。当前强制 `runSync` 会使异步 `waterfall` 抛 `AsyncFiberError`。同步的 `internal/get` 和 `internal/set` 仍需当场返回。保留 Cordis `serial` 的短路返回和原生 `Events.serial` 的顺序全执行语义。按真实插件所需的过滤规则校验事件范围。[当前事件门面](../packages/core/src/bridge/internal/core/eventsBridge.ts) · [内核 Events](../packages/core/src/engine/Events/internal/core.ts)
 
-**验收。** `prepend` 监听器先运行。异步 `waterfall` 返回下游结果且无重复调用。同步属性访问立即得到结果。`once` 在重复触发下只运行一次。手动释放和插件卸载后均收不到事件。先跑 `bun test test/engine/events.test.ts test/bridge/s6-polish.test.ts test/compat/cordis/events.spec.ts`，再对照 DSH 的真实 `agent/pre-step` 路径。[DSH 的 `time-context` 插件](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/context/time-context/src/index.ts#L199-L242)
+**验收。** `prepend` 监听器先运行。异步 `waterfall` 返回下游结果且无重复调用。同步属性访问立即得到结果。`once` 在重复触发下只运行一次。手动释放和插件卸载后均收不到事件。先跑 `bun test test/engine/events.test.ts test/bridge/s6-polish.test.ts test/compat/cordis/events.spec.ts`，再对照 DSH 的真实 `agent/pre-step` 路径。[DSH 的 `time-context` 插件](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/context/time-context/src/index.ts#L199-L242)
 
 ## 6. 用未修改的 DSH 插件验收
 
-1. **选定插件和依赖图。** 第一批使用一个 DSH 官方基础服务、一个真正消费它的未修改插件。`tool-cordis` 是候选，它还依赖 `cordisInspect`。先确认依赖闭包和实际运行时导入。保留 DSH 插件的导入路径和 `Context`、`Service` 等公开形状。基础服务使用随 DSH 提供的实现。[DSH 的 `tool-cordis` 插件](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/extensions/tool-cordis/src/index.ts#L4-L22)
+1. **选定插件和依赖图。** 第一批使用一个 DSH 官方基础服务、一个真正消费它的未修改插件。`tool-cordis` 是候选，它还依赖 `cordisInspect`。先确认依赖闭包和实际运行时导入。保留 DSH 插件的导入路径和 `Context`、`Service` 等公开形状。基础服务使用随 DSH 提供的实现。[DSH 的 `tool-cordis` 插件](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/extensions/tool-cordis/src/index.ts#L4-L22)
 2. **跑同一套场景。** 在固定版本的原版 DSH 与 Effect 宿主上，用相同的插件模块、配置和输入比较业务输出、事件顺序、失败传播、配置更新和卸载结果。夹具通过 Effect 宿主的公开入口。记录运行命令、依赖版本和支持范围。
-3. **核对第二阶段。** 用同一批插件测试原版 DSH Loader 和目标 profile。按实际触发的 `ctx.registry`、配置更新、组件替换和服务发现调用补齐兼容。将验证通过的范围写入架构文档，并更新 ADR 0002 的验收依据。[DSH profiles 和 bundles](https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/docs/architecture.md#profiles-and-bundles)
+3. **核对第二阶段。** 用同一批插件测试原版 DSH Loader 和目标 profile。按实际触发的 `ctx.registry`、配置更新、组件替换和服务发现调用补齐兼容。将验证通过的范围写入架构文档，并更新 ADR 0002 的验收依据。[DSH profiles 和 bundles](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/docs/architecture.md#profiles-and-bundles)
 
 每个步骤先跑目标测试，再跑 `bun run check`。第一阶段结束时，原生测试和现有启用的 Cordis spec 保持通过，真实插件对照结果可复跑。服务绑定统一存放在 Registry，Scope 执行 disposer，`supervise` 执行重载，兼容测试通过生产挂载句柄运行。
 
 ## 验证记录
 
-在本仓库根目录运行以下命令。DSH 源码目录来自提交 `4b399c39a6d1479cd84ca591b4d7c88e24d38a96`。脚本通过 Bun 的路径映射在独立进程中选择 Cordis 实现，两个进程加载相同的 DSH 插件和依赖源码。 [固定版本的 DSH 源码](https://github.com/deepseek-ai/deepseek-harness/tree/4b399c39a6d1479cd84ca591b4d7c88e24d38a96) · [对照脚本](../test/compat/dsh/smoke.ts)
+在本仓库根目录运行以下命令。DSH 源码目录来自提交 `da0d9842537f4ce472691d53ad9467eaa5a0b0a8`。脚本通过 Bun 的路径映射在独立进程中选择 Cordis 实现，两个进程加载相同的 DSH 插件和依赖源码。 [固定版本的 DSH 源码](https://github.com/deepseek-ai/deepseek-harness/tree/da0d9842537f4ce472691d53ad9467eaa5a0b0a8) · [对照脚本](../test/compat/dsh/smoke.ts)
 
 ```sh
 bun run check
@@ -110,16 +110,18 @@ bun ./test/compat/dsh/smoke.ts /path/to/deepseek-harness
 
 ### 本地复跑与 CI
 
-准备固定提交 `4b399c39a6d1479cd84ca591b4d7c88e24d38a96` 的 DSH 源码。以下命令使用项目约定的本地检出目录，从 ETSC 根目录运行。
+准备 `dsh-v0.2.3-alpha.4` 对应的 DSH 源码，固定提交为 `da0d9842537f4ce472691d53ad9467eaa5a0b0a8`。以下命令使用项目约定的本地检出目录，从 ETSC 根目录运行。
 
 ```sh
 export DSH_SRC="$HOME/.x-repo/github.com/deepseek-ai/deepseek-harness"
 mise install node@24.22.3
-(cd "$DSH_SRC" && mise exec node@24.22.3 npm:pnpm@11.28.5 -- pnpm install --frozen-lockfile)
+(cd "$DSH_SRC" && mise exec node@24.22.3 npm:pnpm@11.28.5 -- pnpm --filter . --filter '@deepseek-ai/dsh-hmr...' install --frozen-lockfile)
 DSH_PARITY_REQUIRED=1 bun test test/compat/dsh
 ```
 
 Intel Mac 上如果 pnpm 提示缺少 `@pnpm/exe` 原生包，可给安装命令加 `--pm-on-fail=ignore`，使其继续使用指定版本的 JavaScript 入口。`dsh-parity` CI job 会准备固定的源码和依赖，并启用 `DSH_PARITY_REQUIRED=1`。默认运行 `bun run check` 时，缺少 DSH 环境的对照测试会保留跳过提示。
+
+安装范围包含 Vitest 所在的根包和 HMR 依赖图。该发布标签的全工作区锁文件包含与其他包 manifest 不一致的条目，按此范围安装可以继续使用 `--frozen-lockfile`。
 
 ## 2026-12-02 核对
 

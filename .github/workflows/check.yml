@@ -45,7 +45,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: deepseek-ai/deepseek-harness
-          ref: 4b399c39a6d1479cd84ca591b4d7c88e24d38a96
+          ref: da0d9842537f4ce472691d53ad9467eaa5a0b0a8
           path: dsh-parity
           persist-credentials: false
 
@@ -63,7 +63,7 @@ jobs:
 
       - name: Install pinned DSH dependencies
         working-directory: dsh-parity
-        run: mise exec node@24.22.3 npm:pnpm@11.28.5 -- pnpm install --frozen-lockfile --store-dir "$RUNNER_TEMP/dsh-pnpm-store"
+        run: mise exec node@24.22.3 npm:pnpm@11.28.5 -- pnpm --filter . --filter '@deepseek-ai/dsh-hmr...' install --frozen-lockfile --store-dir "$RUNNER_TEMP/dsh-pnpm-store"
 
       - name: Run DSH parity tests
         run: bun test test/compat/dsh

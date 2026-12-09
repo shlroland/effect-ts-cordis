@@ -32,7 +32,6 @@ interface CordisToolDefinition {
 
 interface ToolRegistration extends ToolDefinition {
   readonly definition: CordisToolDefinition
-  readonly when?: (context: unknown) => boolean | Promise<boolean>
   readonly parallelSafe?: boolean
   readonly nativePrepare?: (input: unknown) => Effect.Effect<PreparedTool, ToolError>
 }
@@ -44,8 +43,19 @@ interface ToolSchema {
   readonly deferLoading?: boolean
 }
 
-interface ToolSet {
-  view(scope: object | undefined): ReadonlyMap<string, CordisToolDefinition>
+interface ToolSource {
+  get(name: string, scope?: object): CordisToolDefinition | undefined
+  getAll(scope?: object): ReadonlyArray<CordisToolDefinition>
+}
+
+interface ToolRoot extends ToolSource {
+  include(source: ToolSource): () => void
+}
+
+interface ToolStep {
+  readonly agent: object
+  readonly declarations: ReadonlyArray<CordisToolDefinition>
+  declares(definition: CordisToolDefinition): boolean
 }
 
 interface Batch {
@@ -54,7 +64,7 @@ interface Batch {
   >
   readonly signal: AbortSignal
   readonly agent?: object
-  readonly toolSet?: ToolSet
+  readonly toolStep?: ToolStep
 }
 
 interface BatchResult {
@@ -67,36 +77,24 @@ interface BatchResult {
   }>
 }
 
-interface PromptSection<A> {
-  readonly name: string
-  readonly order: number
-  readonly interpolate?: boolean
-  readonly text: string | ((input: A) => string)
-}
-
 interface PromptContext {
   readonly scope?: object
-  readonly toolSet?: ToolSet
-}
-
-interface Executor {
-  readonly sections?: ReadonlyArray<PromptSection<ReadonlyArray<CordisToolDefinition>>>
-  readonly describe: (tools: ReadonlyArray<CordisToolDefinition>) => {
-    readonly schemas: ReadonlyArray<ToolSchema>
-    readonly knownNames?: ReadonlyArray<string>
-  }
-  readonly execute: (batch: Batch) => Promise<BatchResult>
+  readonly toolStep?: ToolStep
 }
 
 interface SystemPrompt {
   tools(provider: (context: PromptContext) => object): () => void
-  section(section: PromptSection<PromptContext>): () => void
 }
 
 export interface DshToolsOptions {
   readonly scopeOf: (context: Cordis.Context) => object | undefined
   readonly scopeChainOf: (scope: object | undefined) => ReadonlyArray<object>
   readonly assertSupportedJsonSchema: (schema: unknown) => void
+  readonly runBatch: (
+    ctx: Cordis.Context,
+    batch: Batch,
+    get: (name: string, scope?: object, step?: ToolStep) => CordisToolDefinition | undefined
+  ) => Promise<BatchResult>
 }
 
 const asToolError = (cause: unknown) => cause instanceof ToolError ? cause : new ToolError({ message: String(cause) })
@@ -107,18 +105,16 @@ export function cordisTools(options: DshToolsOptions) {
     inject: ["systemPrompt"],
     apply(ctx: Cordis.Context) {
       const systemPrompt = ctx.get("systemPrompt") as SystemPrompt
-      const executorScopes = new Map<object | undefined, { executor: Executor | undefined }>()
-      const resolveExecutor = (scope?: object) => {
-        for (const key of [...options.scopeChainOf(scope), undefined]) {
-          const selection = executorScopes.get(key)
-          if (selection?.executor !== undefined) return selection.executor
+      const roots = new WeakMap<object, { root: ToolRoot | undefined }>()
+      const unscoped = {}
+      const includedRoots = new WeakSet<ToolRoot>()
+      const selectRoot = (scope?: object): ToolRoot => {
+        for (const key of [...options.scopeChainOf(scope), unscoped]) {
+          const selection = roots.get(key)
+          if (selection?.root !== undefined) return selection.root
           if (selection !== undefined) break
         }
-      }
-      const selectExecutor = (scope?: object) => {
-        const executor = resolveExecutor(scope)
-        if (executor === undefined) throw new Error("The selected tool executor is unavailable")
-        return executor
+        throw new Error("The selected tool registry is unavailable")
       }
       const onChange = () => ctx.emit("tools/change")
       const registry = makeTools<ToolRegistration>({
@@ -142,8 +138,7 @@ export function cordisTools(options: DshToolsOptions) {
         }),
         execute: (tool, input, execution, currentStepTools) =>
           Effect.gen(function*() {
-            const { definition, name, nativePrepare, when } = tool
-            if (when !== undefined) return yield* new ToolError({ message: `Unknown tool: ${name}` })
+            const { definition, name, nativePrepare } = tool
             const id = yield* Uuid.v4
             const runtime = yield* Effect.context<never>()
             const runExit = Effect.runPromiseExitWith(runtime)
@@ -177,27 +172,19 @@ export function cordisTools(options: DshToolsOptions) {
                   return run(exit.value, { signal: callSignal })
                 }
               }
-              const toolSet: ToolSet = {
-                view(scope) {
-                  const visible = new Map<string, CordisToolDefinition>()
-                  if (scope !== undefined) return visible
-                  for (const [name, entry] of currentStepTools()) {
-                    if (entry.when !== undefined) continue
-                    visible.set(name, entry === tool ? offered : entry.definition)
-                  }
-                  return visible
-                }
-              }
-              return selectExecutor().execute({
+              const root = selectRoot()
+              return options.runBatch(ctx, {
                 signal,
-                calls: [{ type: "tool-call", id, name, arguments: JSON.stringify(input) }],
-                toolSet
+                calls: [{ type: "tool-call", id, name, arguments: JSON.stringify(input) }]
+              }, (name) => {
+                const entry = currentStepTools().get(name)
+                return entry === tool && root.get(name) === definition ? offered : undefined
               })
             }
             return yield* Effect.gen(function*() {
               const batch = yield* Effect.result(Effect.tryPromise({ try: executeBatch, catch: asToolError }))
               const exit = yield* Effect.promise(async () => preparation)
-              // The DSH executor materializes failures as tool results. Keep Effect
+              // The DSH pipeline materializes failures as tool results. Keep Effect
               // failures from approval and Session writes in their original channel.
               if (exit !== undefined && Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
                 return yield* Effect.failCause(exit.cause)
@@ -235,7 +222,7 @@ export function cordisTools(options: DshToolsOptions) {
         Set<(execution: { readonly agent?: object }) => string | object | undefined>
       >()
       class CordisTools extends Cordis.Service {
-        register(definition: CordisToolDefinition, registration: Pick<ToolRegistration, "when"> = {}) {
+        register(definition: CordisToolDefinition) {
           const { output, timeoutMs } = definition
           if (
             typeof output?.render !== "function" ||
@@ -255,8 +242,7 @@ export function cordisTools(options: DshToolsOptions) {
               get inputSchema() {
                 return definition.parameters
               },
-              definition,
-              ...(registration.when === undefined ? {} : { when: registration.when })
+              definition
             }, scope)
             registrations.add(remove)
             yield () => {
@@ -282,77 +268,51 @@ export function cordisTools(options: DshToolsOptions) {
           }, "tools.restrict()")
         }
 
-        get(name: string, scope?: object, toolSet?: ToolSet) {
-          return toolSet === undefined
-            ? registry.view(scope).visible.get(name)?.definition
-            : toolSet.view(scope).get(name)
+        get(name: string, scope?: object) {
+          return selectRoot(scope).get(name, scope)
         }
 
-        executable(name: string, scope?: object, toolSet?: ToolSet) {
-          if (toolSet !== undefined) return toolSet.view(scope).get(name)
-          const entry = registry.view(scope).visible.get(name)
-          return entry?.when === undefined ? entry?.definition : undefined
+        getAll(scope?: object) {
+          return selectRoot(scope).getAll(scope)
         }
 
-        definitions(scope?: object, toolSet?: ToolSet) {
-          if (toolSet !== undefined) return [...toolSet.view(scope).values()]
-          return Array.from(registry.view(scope).visible.values(), ({ definition }) => definition)
-        }
-
-        schemas(scope?: object, toolSet?: ToolSet): ReadonlyArray<ToolSchema> {
-          return this.definitions(scope, toolSet).map(({ deferLoading, description, name, parameters }) => ({
-            name,
-            description,
-            parameters: structuredClone(parameters),
-            ...(deferLoading === true ? { deferLoading } : {})
-          }))
-        }
-
-        async resolve(context: { readonly agent: object; readonly signal: AbortSignal }) {
-          const { agent, signal } = context
-          const resolved = await registry.resolve(
-            agent,
-            signal,
-            (entry) => entry.when === undefined ? undefined : Promise.resolve(entry.when(context))
-          )
-          return {
-            dispose: resolved.dispose,
-            view(scope: object | undefined) {
-              return new Map(Array.from(resolved.view(scope), ([name, entry]) => [name, entry.definition]))
-            }
-          }
-        }
-
-        setExecutor(executor: Executor) {
+        setRoot(root: ToolRoot) {
           const caller = this.ctx
           const scope = options.scopeOf(caller)
-          if (executorScopes.get(scope)?.executor !== undefined) {
-            throw new Error("Only one tool executor may be registered in each scope")
+          const key = scope ?? unscoped
+          if (roots.get(key)?.root !== undefined) {
+            throw new Error("Only one root tool registry may be installed in each scope")
           }
-          const selection: { executor: Executor | undefined } = { executor }
-          const describe = (scope?: object, toolSet?: ToolSet) => this.definitions(scope, toolSet)
+          const selection: { root: ToolRoot | undefined } = { root }
           return caller.effect(function*() {
-            if (executor.sections?.length) {
-              const prompt = caller.get("systemPrompt") as SystemPrompt
-              for (const section of executor.sections) {
-                yield prompt.section({
-                  ...section,
-                  text: ({ scope, toolSet }) => {
-                    if (resolveExecutor(scope) !== executor) return ""
-                    return typeof section.text === "function" ? section.text(describe(scope, toolSet)) : section.text
-                  }
-                })
+            if (!includedRoots.has(root)) {
+              const undo = root.include({
+                get: (name, viewer) => registry.view(viewer).visible.get(name)?.definition,
+                getAll: (viewer) => Array.from(registry.view(viewer).visible.values(), ({ definition }) => definition)
+              })
+              try {
+                root.getAll(scope)
+              } catch (error) {
+                undo()
+                throw error
               }
+              includedRoots.add(root)
             }
-            executorScopes.set(scope, selection)
+            roots.set(key, selection)
             yield () => {
-              selection.executor = undefined
+              selection.root = undefined
+              onChange()
             }
-          }, "tools.setExecutor()")
+            onChange()
+          }, "tools.setRoot()")
         }
 
-        async execute(batch: Batch) {
-          return selectExecutor(batch.agent).execute(batch)
+        execute(batch: Batch) {
+          const root = selectRoot(batch.agent)
+          return options.runBatch(ctx, batch, (name, scope, step) => {
+            const definition = root.get(name, scope)
+            return definition !== undefined && (step?.declares(definition) ?? true) ? definition : undefined
+          })
         }
 
         guard(guard: (execution: { readonly agent?: object }) => string | object | undefined) {
@@ -380,9 +340,22 @@ export function cordisTools(options: DshToolsOptions) {
       }
       ctx.provide(Tools.key, registry.service)
       const tools = new CordisTools(ctx, "tools")
-      systemPrompt.tools(({ scope, toolSet }) => {
-        const description = selectExecutor(scope).describe(tools.definitions(scope, toolSet))
-        return { ...description, knownNames: description.knownNames ?? [...registry.view(scope).knownNames] }
+      systemPrompt.tools(({ scope, toolStep }) => {
+        const definitions = toolStep !== undefined && toolStep.agent === scope
+          ? toolStep.declarations
+          : tools.getAll(scope)
+        const schemas: ReadonlyArray<ToolSchema> = definitions.map((
+          { deferLoading, name, description, parameters }
+        ) => ({
+          name,
+          description,
+          parameters: structuredClone(parameters),
+          ...(deferLoading === true ? { deferLoading } : {})
+        }))
+        return {
+          schemas,
+          knownNames: [...new Set([...schemas.map(({ name }) => name), ...registry.view(scope).knownNames])]
+        }
       })
     }
   }

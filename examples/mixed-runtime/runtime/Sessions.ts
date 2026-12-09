@@ -1,12 +1,15 @@
 import { createUserMessage } from "@deepseek-ai/dsh-llm"
 import {
-  appendPluginRecord,
   buildForkSeed,
-  Session,
+  buildSessionHeader,
+  checkSessionLog,
+  type SessionEvent,
+  SessionId,
   SessionLogOffset,
-  SessionSeq,
-  SessionStore
+  SessionSeq
 } from "@deepseek-ai/dsh-session"
+import { ArraySessionData } from "@deepseek-ai/dsh-session-data"
+import { appendPluginRecord, Session, SessionStore } from "@deepseek-ai/dsh-session-store"
 import { type SessionEvent as NativeSessionEvent, sessionManagerPlugin } from "@etsc/agent-runtime"
 
 declare module "@deepseek-ai/dsh-session/types" {
@@ -15,7 +18,30 @@ declare module "@deepseek-ai/dsh-session/types" {
   }
 }
 
+export function prepareSession(
+  store: SessionStore,
+  fork?: { readonly seed: ReadonlyArray<SessionEvent>; readonly beforeSeq: number; readonly cwd: string | undefined }
+) {
+  const id = SessionId(crypto.randomUUID())
+  const header = buildSessionHeader(id, {
+    ...(fork?.cwd === undefined ? {} : { cwd: fork.cwd }),
+    isSeeded: fork !== undefined
+  })
+  const data = new ArraySessionData(checkSessionLog(
+    id,
+    header,
+    fork?.seed,
+    fork === undefined ? undefined : SessionLogOffset(fork.beforeSeq),
+    "snapshot"
+  ))
+  return store.prepare(data, { mode: "create" })
+}
+
 export const sessions = sessionManagerPlugin({
+  prepareSession: (store) => {
+    if (!(store instanceof SessionStore)) throw new TypeError("Expected a DSH SessionStore")
+    return prepareSession(store)
+  },
   createUserMessage: (text) => createUserMessage({ content: [{ type: "text", text }], source: { kind: "user" } }),
   appendNativeRecord: (session, type, event) => {
     if (!(session instanceof Session)) throw new TypeError("Expected a DSH Session")
@@ -25,13 +51,7 @@ export const sessions = sessionManagerPlugin({
     if (!(store instanceof SessionStore) || !(source instanceof Session)) {
       throw new TypeError("Expected a DSH Session and SessionStore")
     }
-    const dshStore: SessionStore = store
-    const dshSource: Session = source
-    const { cwd } = dshSource.header
-    return dshStore.prepare(undefined, {
-      seed: beforeSeq === 0 ? [] : buildForkSeed(dshSource.snapshotEvents(), SessionSeq(beforeSeq - 1)),
-      inheritedEventCount: SessionLogOffset(beforeSeq),
-      meta: { ...(cwd === undefined ? {} : { cwd }), isSeeded: true }
-    })
+    const seed = beforeSeq === 0 ? [] : buildForkSeed(source.snapshotEvents(), SessionSeq(beforeSeq - 1))
+    return prepareSession(store, { seed, beforeSeq, cwd: source.header.cwd })
   }
 })

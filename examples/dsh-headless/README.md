@@ -6,7 +6,7 @@ From the repository root, install the two bundles and run the smoke test.
 
 ```sh
 headless_install_dir="$(mktemp -d)"
-(cd "$headless_install_dir" && bun add --exact @deepseek-ai/dsh-base@0.2.3-alpha.2 @deepseek-ai/dsh-headless@0.2.3-alpha.2)
+(cd "$headless_install_dir" && bun add --exact @deepseek-ai/dsh-base@0.2.3-alpha.4 @deepseek-ai/dsh-headless@0.2.3-alpha.4)
 bun test/compat/dsh/headless.ts "$headless_install_dir/package.json"
 ```
 

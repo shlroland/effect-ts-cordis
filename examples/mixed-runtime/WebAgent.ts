@@ -2,13 +2,12 @@ import type * as DshAgent from "@deepseek-ai/dsh-agent"
 import type * as DshLlm from "@deepseek-ai/dsh-llm"
 import type * as DshScope from "@deepseek-ai/dsh-scope"
 import type { Session as DshSession, SessionSeq, SessionStore, UserMessage } from "@deepseek-ai/dsh-session"
-import type { SessionPersistence } from "@deepseek-ai/dsh-session-persistence"
+import type { SessionData, SessionDataService } from "@deepseek-ai/dsh-session-data"
 import type { ProjectionHandle } from "@deepseek-ai/dsh-session-projection"
 import { type AgentLoop, type OutputDelta, type Session, type SessionManager, withOutput } from "@etsc/agent-runtime"
 import { Effect } from "effect"
 
 type Owner = Parameters<DshAgent.AgentFactory["createAgent"]>[0]
-type StoredSession = Awaited<ReturnType<SessionPersistence["create"]>>
 
 interface FactoryOptions {
   readonly dsh: {
@@ -20,7 +19,7 @@ interface FactoryOptions {
   readonly loop: typeof AgentLoop.Service
   readonly sessions: typeof SessionManager.Service
   readonly store: SessionStore
-  readonly persistence: SessionPersistence
+  readonly dataService: SessionDataService
   readonly selection: ProjectionHandle<DshAgent.ModelSelectionProjectionState>
   readonly modelDirectory: DshLlm.LlmRuntime
   readonly model: string
@@ -201,21 +200,19 @@ export function webAgentFactory(
 ): DshAgent.AgentFactory & { readonly dispose: () => Promise<void> } {
   const owned = new Set<() => Promise<void>>()
 
-  async function publish(
+  async function createFromData(
     owner: Owner,
-    session: DshSession,
-    stored: StoredSession,
-    agentOptions: DshAgent.AgentOptions,
-    setup: DshAgent.AgentSetup | undefined,
-    signal: AbortSignal | undefined,
-    source: "startup" | "resume"
+    data: SessionData,
+    { mode, agentOptions = {}, setup, signal }: DshAgent.CreateAgentFromDataOptions
   ): Promise<DshAgent.AgentHandle> {
     let live: ReturnType<typeof makeWebAgent>
+    let session: DshSession
     try {
       signal?.throwIfAborted()
+      session = options.store.prepare(data, { mode })
       live = makeWebAgent(options, owner, session, agentOptions)
     } catch (error) {
-      await stored.close()
+      await data.close()
       throw error
     }
     const { agent, scope } = live
@@ -230,7 +227,7 @@ export function webAgentFactory(
           try {
             await scope.dispose()
           } finally {
-            await stored.close()
+            await data.close()
           }
         } finally {
           detachAgent?.()
@@ -258,7 +255,7 @@ export function webAgentFactory(
       if (closing !== undefined) throw new Error("The native Web Agent closed during setup")
       commit?.commit()
       detachAgent = options.registry.enter(agent)
-      await options.registry.announce(agent, source, signal)
+      await options.registry.announce(agent, mode === "create" ? "startup" : "resume", signal)
       return { agent, dispose }
     } catch (error) {
       await dispose()
@@ -267,6 +264,7 @@ export function webAgentFactory(
   }
 
   return {
+    createFromData,
     dispose: async () => {
       await Promise.all([...owned].map((close) => close()))
     },
@@ -277,36 +275,28 @@ export function webAgentFactory(
       if (seed !== undefined || parentSource !== undefined) {
         throw new Error("The native Web example opens ordinary text sessions")
       }
-      const session = options.store.prepare(sessionId, {
-        ...(meta === undefined ? {} : { meta }),
-        ...(inheritedEventCount === undefined ? {} : { inheritedEventCount })
-      })
-      const stored = await options.persistence.create(session.header, {
-        inheritedEventCount: session.inheritedEventCount,
+      const data = await options.dataService.create(sessionId, meta, {
+        ...(inheritedEventCount === undefined ? {} : { inheritedEventCount }),
         ...(signal === undefined ? {} : { signal })
       })
-      return publish(owner, session, stored, agentOptions, setup, signal, "startup")
+      return createFromData(owner, data, {
+        mode: "create",
+        agentOptions,
+        ...(setup === undefined ? {} : { setup }),
+        ...(signal === undefined ? {} : { signal })
+      })
     },
     async resume(owner, { resumeSessionId, agentOptions = {}, setup, signal }) {
-      const stored = await options.persistence.open(
-        resumeSessionId,
-        "write",
-        signal === undefined ? {} : { signal }
-      )
-      let session: DshSession
-      try {
-        const saved = await stored.read(0)
-        session = options.store.prepare(resumeSessionId, {
-          seed: [...saved.events],
-          meta: structuredClone(stored.header),
-          inheritedEventCount: stored.inheritedEventCount,
-          eventState: saved.eventState
-        })
-      } catch (error) {
-        await stored.close()
-        throw error
-      }
-      return publish(owner, session, stored, agentOptions, setup, signal, "resume")
+      const data = await options.dataService.open(resumeSessionId, {
+        mode: "write",
+        ...(signal === undefined ? {} : { signal })
+      })
+      return createFromData(owner, data, {
+        mode: "restore",
+        agentOptions,
+        ...(setup === undefined ? {} : { setup }),
+        ...(signal === undefined ? {} : { signal })
+      })
     }
   }
 }

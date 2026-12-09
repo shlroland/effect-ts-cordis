@@ -12,7 +12,7 @@ import { modelStream } from "./model-stream.ts"
 test("TOML mounts DSH and Effect plugins over shared tools and sessions", () => verifyMixedRuntime("toml"))
 test("DSH YAML and its profile patch mount plugins over shared tools and sessions", () => verifyMixedRuntime("dsh"))
 
-test("the DSH executor cannot dispatch a replacement registered after a native step admits the call", () =>
+test("the DSH pipeline cannot dispatch a replacement registered after a native step admits the call", () =>
   withMixedRuntimeProfile("toml", (profile) =>
     Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const { launched } = yield* boot(profile)

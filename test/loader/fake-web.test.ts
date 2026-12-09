@@ -11,7 +11,7 @@ const profileDir = join(fixtures, "fake-web")
 const resolveBundle = (packageName: string) =>
   packageName === "@deepseek-ai/dsh-base" ? join(fixtures, "dsh-base") : undefined
 
-const UPSTREAM_ROWS = 101
+const UPSTREAM_ROWS = 103
 
 // Rows the expressions in the upstream patch touch, keyed by the upstream package name.
 const mounted = [

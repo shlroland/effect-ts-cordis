@@ -1,6 +1,6 @@
 [[plugins]]
 id = "dsh-sessions"
-name = "@deepseek-ai/dsh-session"
+name = "@deepseek-ai/dsh-session-store"
 
 [[plugins]]
 id = "session-projections"
@@ -19,8 +19,8 @@ id = "tools"
 name = "@etsc/mixed-runtime-example"
 
 [[plugins]]
-id = "executor"
-name = "@deepseek-ai/dsh-tool-executor-native"
+id = "tool-registry-native"
+name = "@deepseek-ai/dsh-tool-registry-native"
 
 [[plugins]]
 id = "workspace-dependencies"

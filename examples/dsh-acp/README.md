@@ -9,7 +9,7 @@ From the repository root, install the official bundles in a separate directory a
 ```sh
 bun install --frozen-lockfile
 acp_install_dir="$(mktemp -d)"
-(cd "$acp_install_dir" && bun add --linker hoisted --exact @deepseek-ai/dsh-base@0.2.3-alpha.2 @deepseek-ai/dsh-acp-app@0.2.3-alpha.2)
+(cd "$acp_install_dir" && bun add --linker hoisted --exact @deepseek-ai/dsh-base@0.2.3-alpha.4 @deepseek-ai/dsh-acp-app@0.2.3-alpha.4)
 bun test/compat/dsh/acp.ts "$acp_install_dir/package.json"
 ```
 

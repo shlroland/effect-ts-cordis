@@ -337,12 +337,18 @@ async function verifyScopedTools(host: Host, dir: string, target: "upstream" | "
   const { default: Projections } = await import(join(source, "packages/session/session-projection/src/index.ts"))
   const { default: SystemPrompt } = await import(join(source, "packages/core/system-prompt/src/index.ts"))
   const { assertSupportedJsonSchema, default: Tools } = await import(join(source, "packages/core/tools/src/index.ts"))
+  const { executeToolBatch, ToolExecutionPipeline } = await import(join(source, "packages/core/tools/src/pipeline.ts"))
   const { createScope, scopeChainOf, scopeOf } = await import(join(source, "packages/core/scope/src/index.ts"))
   const mounts: Array<Mount> = []
   try {
     const toolsMount = host.plugin(
       target === "effect"
-        ? toolsPlugin({ scopeOf, scopeChainOf, assertSupportedJsonSchema })
+        ? toolsPlugin({
+          scopeOf,
+          scopeChainOf,
+          assertSupportedJsonSchema,
+          runBatch: (ctx, batch, get) => executeToolBatch(batch, new ToolExecutionPipeline(ctx, { get }))
+        })
         : Tools
     )
     mounts.push(toolsMount)
@@ -358,9 +364,9 @@ async function verifyScopedTools(host: Host, dir: string, target: "upstream" | "
     const tools = host.get("tools") as ToolRegistry
     assert(tools, "Tools must become available after its injected services finish loading")
 
-    const executor = host.plugin(await import(join(source, "packages/core/tool-executor-native/src/index.ts")))
-    mounts.unshift(executor)
-    await executor.await()
+    const root = host.plugin(await import(join(source, "packages/core/tool-registry-native/src/index.ts")))
+    mounts.unshift(root)
+    await root.await()
 
     const upstreamPlugin = await import(join(source, "packages/skill/tool-workspace-dependencies/src/index.ts"))
     const payload = join(dir, "workspace-dependencies")
@@ -384,7 +390,7 @@ async function verifyScopedTools(host: Host, dir: string, target: "upstream" | "
     if (target === "effect") assert(effectTools, "the replacement must provide the Effect Tools service")
     try {
       await upstreamMount.await()
-      assert(dshTools.schemas().some((schema: { name: string }) => schema.name === upstreamToolName))
+      assert(dshTools.getAll().some((definition: { name: string }) => definition.name === upstreamToolName))
       const result = await dshTools.execute({
         signal: new AbortController().signal,
         calls: [

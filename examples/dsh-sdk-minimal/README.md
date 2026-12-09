@@ -1,6 +1,6 @@
 # Official DSH SDK Minimal on ETSC
 
-This example loads `@deepseek-ai/dsh-sdk-minimal@0.2.3-alpha.2` from an external installation. ETSC reads the published bundle patch and supplies the host services the DSH SDK startup, stdio server, and package inventory consume.
+This example loads `@deepseek-ai/dsh-sdk-minimal@0.2.3-alpha.4` from an external installation. ETSC reads the published bundle patch and supplies the host services the DSH SDK startup, stdio server, and package inventory consume.
 
 From the repository root, copy the example's install manifest and its Bun patch into a separate directory.
 

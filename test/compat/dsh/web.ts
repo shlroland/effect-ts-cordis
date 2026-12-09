@@ -27,7 +27,7 @@ let toolResult: string | undefined
 const nativePrefix = "The native ETSC AgentLoop"
 const nativeTail = " answered through the official Web App."
 const continued = "The native AgentLoop remembered the earlier turn."
-const offReply = "The native AgentLoop answered with reasoning off."
+const lowReply = "The native AgentLoop answered with low reasoning."
 const finishNativeReply = Promise.withResolvers<void>()
 const nativeEfforts: Array<string | undefined> = []
 
@@ -43,7 +43,7 @@ function nativeModelResponse(model: string, turn: number) {
         const delta = (text: string) =>
           send("response.output_text.delta", { item_id: id, output_index: 0, content_index: 0, delta: text })
         send("response.created", { response })
-        delta(turn === 1 ? nativePrefix : turn === 2 ? continued : offReply)
+        delta(turn === 1 ? nativePrefix : turn === 2 ? continued : lowReply)
         if (turn === 1) {
           await finishNativeReply.promise
           delta(nativeTail)
@@ -175,12 +175,12 @@ try {
         await selectEffort("Max")
         await send("Continue the native Web probe")
         await page.locator("p").filter({ hasText: continued }).waitFor()
-        await selectEffort("Off")
-        await send("Finish the native Web probe with reasoning off")
-        await page.locator("p").filter({ hasText: offReply }).waitFor()
-        assert.deepEqual(nativeEfforts, ["high", "max", "none"])
+        await selectEffort("Low")
+        await send("Finish the native Web probe with low reasoning")
+        await page.locator("p").filter({ hasText: lowReply }).waitFor()
+        assert.deepEqual(nativeEfforts, ["high", "max", "low"])
         process.stdout.write(
-          "Official Web App drove ETSC AgentLoop and sent Responses reasoning efforts high, max, and none.\n"
+          "Official Web App drove ETSC AgentLoop and sent Responses reasoning efforts high, max, and low.\n"
         )
       } else {
         await page.locator("p").filter({

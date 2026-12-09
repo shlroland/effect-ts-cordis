@@ -1,6 +1,7 @@
 import { createAssistantMessage, createToolResultMessage, createUserMessage, ToolCallId } from "@deepseek-ai/dsh-llm"
-import { SessionId, SessionStore } from "@deepseek-ai/dsh-session"
+import { SessionId } from "@deepseek-ai/dsh-session"
 import { SessionProjectionRegistry } from "@deepseek-ai/dsh-session-projection"
+import { SessionStore } from "@deepseek-ai/dsh-session-store"
 import { AgentLoop, Llm, SessionManager, Tools, TurnId } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Cordis, Instance, Plugin } from "@etsc/core"
@@ -10,6 +11,7 @@ import { LanguageModel } from "effect/ai"
 import assert from "node:assert/strict"
 import { z } from "zod"
 import { withMixedRuntimeProfile } from "./Profile.ts"
+import { prepareSession } from "./runtime/Sessions.ts"
 
 const DshSessions = Plugin.service<SessionStore>("sessions")
 const SessionProjections = Plugin.service<SessionProjectionRegistry>("sessionProjections")
@@ -68,7 +70,10 @@ export function verifyMixedRuntime(format: "toml" | "dsh") {
           assert(store instanceof SessionStore)
           assert(registry instanceof SessionProjectionRegistry)
           assert.equal(registry.stateOf(dshSession, "mixed-runtime-user-count"), 2)
-          cordisId = store.create().id
+          const session = prepareSession(store)
+          child.effect(() => store.enter(session))
+          store.announce(session)
+          cordisId = session.id
         }
       })
       yield* Effect.promise(() => cordisPlugin.await())
