@@ -13,34 +13,40 @@ fi
 
 release_dir="$repo_dir/dist/release"
 mkdir -p "$release_dir"
-(cd packages/core && bun pm pack --filename "$release_dir/etsc-core.tgz")
-(cd packages/effect-ts-cordis && bun pm pack --filename "$release_dir/effect-ts-cordis.tgz")
+packages=(core effect-ts-cordis shared session-persistence loader app-boot agent-runtime session-persistence-jsonl context-compaction)
+tarballs=()
+for package in "${packages[@]}"; do
+  filename="etsc-$package.tgz"
+  if [[ "$package" == "effect-ts-cordis" ]]; then filename="effect-ts-cordis.tgz"; fi
+  tarball="$release_dir/$filename"
+  (cd "packages/$package" && bun pm pack --filename "$tarball")
+  tarballs+=("$tarball")
+done
 
 consumer_dir="$(mktemp -d)"
 trap 'rm -rf "$consumer_dir"' EXIT
 effect_version="$(bun -p 'require("./node_modules/effect/package.json").version')"
-cp "$release_dir"/{etsc-core,effect-ts-cordis}.tgz scripts/verify-release.ts "$consumer_dir/"
+cp "${tarballs[@]}" scripts/verify-release.ts scripts/verify-agent-runtime-release.ts "$consumer_dir/"
 cd "$consumer_dir"
 
-cat > package.json <<MANIFEST
-{
-  "name": "etsc-pack-consumer",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "effect": "$effect_version",
-    "@etsc/core": "./etsc-core.tgz",
-    "effect-ts-cordis": "./effect-ts-cordis.tgz"
-  },
-  "overrides": {
-    "@etsc/core": "./etsc-core.tgz"
-  }
-}
-MANIFEST
+bun -e '
+  const [effect, ...packages] = process.argv.slice(1)
+  const packed = Object.fromEntries(packages.map((pkg) => pkg === "effect-ts-cordis"
+    ? [pkg, `./${pkg}.tgz`]
+    : [`@etsc/${pkg}`, `./etsc-${pkg}.tgz`]))
+  await Bun.write("package.json", JSON.stringify({
+    name: "etsc-pack-consumer",
+    private: true,
+    type: "module",
+    dependencies: { effect, ...packed },
+    overrides: packed
+  }))
+' "$effect_version" "${packages[@]}"
 
 bun install --ignore-scripts
 bun verify-release.ts "$version"
+bun verify-agent-runtime-release.ts
 "$repo_dir/node_modules/.bin/tsc" --ignoreConfig --noEmit --strict --skipLibCheck \
   --module preserve --moduleResolution bundler --allowImportingTsExtensions --lib ESNext \
-  --typeRoots "$repo_dir/node_modules/@types" --types bun verify-release.ts
-echo "Verified runtime exports and event types in both packed packages."
+  --typeRoots "$repo_dir/node_modules/@types" --types bun verify-release.ts verify-agent-runtime-release.ts
+echo "Verified packaged exports, event types, and agent runtime startup."

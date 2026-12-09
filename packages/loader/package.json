@@ -1,7 +1,6 @@
 {
   "name": "@etsc/loader",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0-alpha.1",
   "description": "Profile loader for native effect-ts-cordis plugins.",
   "type": "module",
   "exports": {
@@ -15,5 +14,12 @@
   },
   "peerDependencies": {
     "effect": "^4.1.4"
+  },
+  "files": [
+    "src"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "tag": "alpha"
   }
 }

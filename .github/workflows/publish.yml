@@ -34,7 +34,6 @@ jobs:
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
-          package-manager-cache: false
 
       - name: Upgrade npm for OIDC trusted publishing
         run: npm install -g npm@latest
@@ -45,7 +44,7 @@ jobs:
       - name: Check
         run: bun run check
 
-      - name: Pack and verify both packages
+      - name: Pack and verify packages
         run: |
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             bun run pack:release "${GITHUB_REF_NAME#v}"

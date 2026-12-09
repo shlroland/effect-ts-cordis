@@ -1,0 +1,74 @@
+import * as Runtime from "@etsc/agent-runtime"
+import { AgentLoop } from "@etsc/agent-runtime/agent-loop"
+import { Agents } from "@etsc/agent-runtime/agents"
+import { Llm } from "@etsc/agent-runtime/llm"
+import { SessionManager } from "@etsc/agent-runtime/session"
+import { SystemPrompt } from "@etsc/agent-runtime/system-prompt"
+import { Tools } from "@etsc/agent-runtime/tools"
+import { boot } from "@etsc/app-boot"
+import { plugin as compaction } from "@etsc/context-compaction"
+import { plugin as jsonl } from "@etsc/session-persistence-jsonl"
+import { Effect, Schema, Stream } from "effect"
+import { LanguageModel } from "effect/ai"
+import assert from "node:assert/strict"
+import { mkdir, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+
+assert.equal(Runtime.AgentLoop, AgentLoop)
+assert.equal(Runtime.Agents, Agents)
+assert.equal(Runtime.Llm, Llm)
+assert.equal(Runtime.SessionManager, SessionManager)
+assert.equal(Runtime.SystemPrompt, SystemPrompt)
+assert.equal(Runtime.Tools, Tools)
+assert.equal(typeof compaction, "function")
+assert.equal(typeof jsonl, "function")
+
+const plugins = ["tools", "llm", "system-prompt", "session", "agent-loop", "agents"]
+for (const layout of ["bundle", "toml", "dsh"] as const) {
+  const dir = join(import.meta.dir, layout)
+  await mkdir(dir)
+  await writeFile(join(dir, "package.json"), "{}\n")
+  const config = { systemPrompt: "Packaged system prompt" }
+  const entries = layout === "bundle"
+    ? [{ id: "runtime", name: "@etsc/agent-runtime", config }]
+    : plugins.map((id) => ({ id, name: `@etsc/agent-runtime/${id}`, ...(id === "system-prompt" ? { config } : {}) }))
+  const profile = [...entries, { id: "persistence", name: "@etsc/session-persistence" }]
+  if (layout === "dsh") {
+    await writeFile(join(dir, "cordis.yml"), JSON.stringify(profile))
+  } else {
+    await writeFile(
+      join(dir, "profile.toml"),
+      profile.map((entry) =>
+        `[[plugins]]\nid = "${entry.id}"\nname = "${entry.name}"\n` +
+        ("config" in entry ? `config = { systemPrompt = "${config.systemPrompt}" }\n` : "")
+      ).join("\n")
+    )
+  }
+  const installAnchor = join(import.meta.dir, "package.json")
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { launched } = yield* layout === "dsh"
+      ? boot({ profileDir: dir, installAnchor, format: "dsh", dshHome: join(dir, "home") })
+      : boot({ profileDir: dir, installAnchor })
+    const llm = yield* launched.registry.get(Llm)
+    const agents = yield* launched.registry.get(Agents)
+    const tools = yield* launched.registry.get(Tools)
+    yield* tools.register({
+      name: "uppercase",
+      description: "Convert text to uppercase",
+      inputSchema: Schema.toStandardSchemaV1(Schema.String),
+      run: (input) => Effect.succeed(input.toUpperCase())
+    })
+    assert.equal(yield* tools.execute("uppercase", "packaged"), "PACKAGED")
+    const model = yield* LanguageModel.make({
+      generateText: () => Effect.die("Expected streaming"),
+      streamText: ({ prompt }) => {
+        assert(JSON.stringify(prompt).includes(config.systemPrompt))
+        return Stream.make({ type: "text-delta", id: "reply", delta: "Packaged reply" })
+      }
+    })
+    yield* llm.registerProvider("probe", () => Effect.succeed(model))
+    const agent = yield* agents.create({ provider: "probe", model: "probe" })
+    assert.equal(yield* agent.send("Hello"), "Packaged reply")
+  })))
+  process.stdout.write(`Packaged runtime verified with ${layout} profile\n`)
+}

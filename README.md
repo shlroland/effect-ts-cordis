@@ -18,18 +18,22 @@ New plugins can declare events with `declare module "@etsc/core/event-map"`. Exi
 
 - `bun install` installs the workspace dependencies.
 - `bun run check` runs lint, type checking, and tests.
-- `bun run pack:release` prepares both tarballs in `dist/release` and checks them in a separate Bun project.
+- `bun run pack:release` prepares the npm tarballs in `dist/release` and checks them in a separate Bun project.
 
 Run `bun examples/minimal-app/Run.ts` to start the empty TOML profile and close it at the end of the command. An application can call `boot` from `@etsc/app-boot` inside its Effect Scope to keep the profile running for the lifetime of that Scope.
 
 ## Release
 
-The [publish workflow](.github/workflows/publish.yml) verifies both tarballs, publishes `@etsc/core`, then publishes `effect-ts-cordis` through npm trusted publishing.
+The [publish workflow](.github/workflows/publish.yml) verifies the npm tarballs, publishes `@etsc/core`, then publishes `effect-ts-cordis` through npm trusted publishing.
 
 1. Set the same version in both public workspace manifests and run `bun install` to update the lockfile.
 2. For the first core release, run `bun run pack:release` and publish with `npm publish ./dist/release/etsc-core.tgz --access public` using an account with write access to `@etsc`.
 3. In both npm packages' settings, authorize the GitHub Actions trusted publisher for owner `shlroland`, repository `effect-ts-cordis`, and workflow `publish.yml`. Allow `npm publish`.
 4. Commit the release changes, then create and push the matching `vX.Y.Z` tag. The workflow skips versions already published.
+
+### Agent runtime preview
+
+The preview release of the [agent runtime](packages/agent-runtime/README.md), boot and loader, shared utilities, persistence plugins, and context compaction uses the npm `alpha` tag. Run `bun run pack:release` to verify the default suite and explicit subpath profiles against the tarballs. Publish dependencies before their consumers, in the order listed in [`pack-release.sh`](scripts/pack-release.sh).
 
 ## Nix (optional)
 

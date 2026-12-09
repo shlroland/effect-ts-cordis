@@ -77,7 +77,7 @@
     },
     "packages/agent-runtime": {
       "name": "@etsc/agent-runtime",
-      "version": "0.0.0",
+      "version": "0.1.0-alpha.1",
       "dependencies": {
         "@etsc/core": "workspace:*",
         "@etsc/session-persistence": "workspace:*",
@@ -89,7 +89,7 @@
     },
     "packages/app-boot": {
       "name": "@etsc/app-boot",
-      "version": "0.0.0",
+      "version": "0.1.0-alpha.1",
       "dependencies": {
         "@etsc/core": "workspace:*",
         "@etsc/loader": "workspace:*",
@@ -100,7 +100,7 @@
     },
     "packages/context-compaction": {
       "name": "@etsc/context-compaction",
-      "version": "0.0.0",
+      "version": "0.1.0-alpha.1",
       "dependencies": {
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/core": "workspace:*",
@@ -112,7 +112,7 @@
     },
     "packages/core": {
       "name": "@etsc/core",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "peerDependencies": {
         "effect": "^4.1.4",
       },
@@ -130,7 +130,7 @@
     },
     "packages/effect-ts-cordis": {
       "name": "effect-ts-cordis",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "dependencies": {
         "@etsc/core": "workspace:*",
       },
@@ -140,7 +140,7 @@
     },
     "packages/loader": {
       "name": "@etsc/loader",
-      "version": "0.0.0",
+      "version": "0.1.0-alpha.1",
       "dependencies": {
         "@effect/platform-bun": "4.1.4",
         "@etsc/core": "workspace:*",
@@ -153,7 +153,7 @@
     },
     "packages/session-persistence": {
       "name": "@etsc/session-persistence",
-      "version": "0.0.0",
+      "version": "0.1.0-alpha.1",
       "dependencies": {
         "@etsc/core": "workspace:*",
       },
@@ -163,7 +163,7 @@
     },
     "packages/session-persistence-jsonl": {
       "name": "@etsc/session-persistence-jsonl",
-      "version": "0.0.0",
+      "version": "0.1.0-alpha.1",
       "dependencies": {
         "@etsc/core": "workspace:*",
         "@etsc/session-persistence": "workspace:*",
@@ -174,7 +174,7 @@
     },
     "packages/shared": {
       "name": "@etsc/shared",
-      "version": "0.0.0",
+      "version": "0.1.0-alpha.1",
       "peerDependencies": {
         "effect": "^4.1.4",
       },

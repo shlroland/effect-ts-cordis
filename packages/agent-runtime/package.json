@@ -1,7 +1,6 @@
 {
   "name": "@etsc/agent-runtime",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0-alpha.1",
   "type": "module",
   "main": "./src/index.ts",
   "dependencies": {
@@ -11,5 +10,21 @@
   },
   "peerDependencies": {
     "effect": "^4.1.4"
+  },
+  "files": [
+    "src"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "tag": "alpha"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./tools": "./src/plugins/Tools.ts",
+    "./llm": "./src/plugins/Llm.ts",
+    "./system-prompt": "./src/plugins/SystemPrompt.ts",
+    "./session": "./src/plugins/Session.ts",
+    "./agent-loop": "./src/plugins/AgentLoop.ts",
+    "./agents": "./src/plugins/Agents.ts"
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "effect-ts-cordis",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Compatibility entry point for the @etsc/core Effect v4 library.",
   "type": "module",
   "license": "MIT",
