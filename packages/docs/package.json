@@ -5,7 +5,7 @@
   "sideEffects": false,
   "scripts": {
     "dev": "vite dev",
-    "build": "vite build",
+    "build": "bun ./node_modules/vite/bin/vite.js build",
     "start": "vite preview",
     "preview": "vite preview"
   },
@@ -29,6 +29,7 @@
     "srvx": "^1.0.8",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "wrangler": "4.172.1"
   }
 }
