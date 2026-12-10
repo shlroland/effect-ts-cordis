@@ -6,7 +6,7 @@ import type * as Registry from "../../../engine/Registry.ts"
 import { locateFiberCtx } from "../contextShadow.ts"
 import { getFiberInjectMeta, isFiberAncestor } from "../fiberInject.ts"
 import { symbols } from "../service.ts"
-import { getTraceable } from "../traceable.ts"
+import { getTraceable, withCheckContext } from "../traceable.ts"
 import { withProps } from "../utils.ts"
 import { realmForContext } from "./realm.ts"
 import type { AccessorEntry, Context, MixinEntry } from "./types.ts"
@@ -128,7 +128,9 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
       }
     }
 
-    const result = Effect.runSync(Effect.exit(registry.get(tag, realm, { strict: !ownLineage })))
+    const result = Effect.runSync(
+      Effect.exit(registry.get(tag, realm, { strict: !ownLineage }).pipe(withCheckContext(() => accessCtx)))
+    )
     if (Exit.isSuccess(result)) return getTraceable(accessCtx, result.value)
     if (injected) throw new Error(`cannot get required service "${prop}" in inactive context`)
     return undefined

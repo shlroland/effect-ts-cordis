@@ -64,6 +64,12 @@ export const createCallable = (name: string, proto: object) => {
   return Object.setPrototypeOf(self, proto)
 }
 
+// Subclass fields are initialized after super() publishes the service.
+function checkService(this: Record<symbol, (() => boolean) | undefined>): boolean {
+  const check = this[symbols.check]
+  return check === undefined || check.call(this)
+}
+
 /** Cordis Service tracker: `associate` enables `ctx.foo.bar` → `ctx['foo.bar']`. */
 const attachTracker = (target: object, name: string) => {
   Object.defineProperty(target, symbols.tracker, {
@@ -74,7 +80,7 @@ const attachTracker = (target: object, name: string) => {
 
 /**
  * Cordis-shaped Service base.
- * `super(ctx, name?)` → `ctx.provide(name, self)`.
+ * `super(ctx, name?)` publishes the service and its readiness hook.
  * When the instance implements `[Service.invoke]`, constructor returns a callable
  * so `ctx.logger(...)` works (P1). `[Service.tracker]` enables getTraceable ctx rebind.
  */
@@ -110,14 +116,14 @@ export abstract class Service {
       attachTracker(self, resolved)
       // Function#name is readonly — match Cordis defineProperty for callables.
       Object.defineProperty(self, "name", { value: resolved, configurable: true })
-      ctx.provide(resolved, self)
+      ctx.reflect.provide(resolved, self, checkService)
       return self
     }
 
     this.ctx = ctx
     this.name = resolved
     attachTracker(this, resolved)
-    ctx.provide(resolved, this)
+    ctx.reflect.provide(resolved, this, checkService)
   }
 
   /** Cordis `Symbol.hasInstance` so callable shells still match the class. */

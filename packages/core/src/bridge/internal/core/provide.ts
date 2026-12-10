@@ -1,6 +1,6 @@
 import { Effect, HashMap, Scope } from "effect"
 import * as EngineContext from "../../../engine/EngineContext.ts"
-import type * as Instance from "../../../engine/Instance.ts"
+import * as Instance from "../../../engine/Instance.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
 import { type Context, contextIsolate, contextRoot } from "./types.ts"
@@ -36,7 +36,12 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
       )
     },
     provide(name, value, check) {
-      if (scope.state._tag === "Closed") throw new Error("cannot create effect on inactive context")
+      if (
+        scope.state._tag === "Closed" || Instance.isDisposeRequested(fiber) ||
+        Effect.runSync(fiber.status) === "Unloading"
+      ) {
+        throw new Error("cannot create effect on inactive context")
+      }
       const tag = Plugin.service(name)
       const realm = EngineContext.realmFor(engineContext, name)
       const defaults = options.getContext()[contextRoot][contextIsolate]
@@ -47,11 +52,15 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
           name: fiber.name,
           status: fiber.status,
           isolated: HashMap.has(engineContext.isolateMap, name),
-          ...(check === undefined ? {} : { check: () => check.call(value) })
-        }).pipe(Effect.catchTag("ServiceAlreadyRegistered", (error) =>
-          Effect.die(
-            new Error(`service "${name}" has been registered at <${error.ownerName ?? "unknown"}>`, { cause: error })
-          )))
+          ...(check === undefined ? {} : { check })
+        }).pipe(Effect.catchTags({
+          ServiceOwnerDraining: (error) =>
+            Effect.die(new Error("cannot create effect on inactive context", { cause: error })),
+          ServiceAlreadyRegistered: (error) =>
+            Effect.die(
+              new Error(`service "${name}" has been registered at <${error.ownerName ?? "unknown"}>`, { cause: error })
+            )
+        }))
       )
       const disposeEffect = Effect.runSync(Effect.cached(registry.withdrawAtGeneration(tag, realm, generation)))
 

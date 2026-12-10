@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option, Stream } from "effect"
+import * as EngineContext from "../../packages/core/src/engine/EngineContext.ts"
+import * as Instance from "../../packages/core/src/engine/Instance.ts"
 import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import * as Registry from "../../packages/core/src/engine/Registry.ts"
 import { run } from "../utils/run.ts"
@@ -11,6 +13,37 @@ interface Db {
 const Database = Plugin.service<Db>("database")
 
 describe("Registry realms", () => {
+  test("moving a service wakes the destination and unloads the source consumer", async () => {
+    await Effect.runPromise(
+      Effect.scoped(Effect.gen(function*() {
+        const registry = yield* Registry.Registry
+        const db = Plugin.service<string>("moved-db")
+        const graph = Plugin.gen([db], function*() {
+          yield* db
+        })
+        const install = (realm: string) =>
+          Effect.acquireRelease(
+            Instance.use(graph, { context: EngineContext.isolate(EngineContext.make(), db.pluginKey, realm) }),
+            Instance.dispose
+          )
+        const generation = yield* registry.provide(db, "same connection", "A")
+        const source = (yield* (yield* install("A")).children)[0]!
+        const target = (yield* (yield* install("B")).children)[0]!
+        const wait = (child: Instance.Instance, status: "Pending" | "Active") =>
+          Stream.runHead(
+            Stream.filter(child.states, (s) =>
+              s.status === status && (status === "Active" || Option.isSome(s.waitReason)))
+          )
+        yield* wait(source, "Active")
+        yield* wait(target, "Pending")
+        yield* registry.moveBinding(db.key, "A", "B", generation)
+        yield* wait(source, "Pending")
+        yield* wait(target, "Active")
+        expect(yield* registry.get(db, "B")).toBe("same connection")
+      })).pipe(Effect.provide(Registry.layer), Effect.timeout("2 seconds"))
+    )
+  })
+
   test("default realm provide/get stays on DefaultRealm", () => {
     run(Effect.gen(function*() {
       const registry = yield* Registry.make

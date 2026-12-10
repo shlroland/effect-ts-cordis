@@ -35,12 +35,12 @@ export class IllegalInstanceTransition
 {}
 
 const AllowTransitionRecord: Record<InstanceStatus, Array<InstanceStatus>> = {
-  Pending: ["Loading"],
+  Pending: ["Loading", "Failed"],
   // Unloading: a finished load whose snapshot is already stale closes its scope
   // without publishing Active.
   Loading: ["Active", "Failed", "Pending", "Unloading"],
   Active: ["Unloading"],
-  Unloading: ["Pending", "Loading"],
+  Unloading: ["Pending", "Loading", "Failed"],
   Failed: ["Loading", "Pending"],
   Disposed: []
 }
@@ -182,24 +182,25 @@ export const make = Effect.fnUntraced(function*(
     runStatusTaps(from, "Disposed")
   })
 
+  const ownerRegistry = yield* Effect.serviceOption(Registry.Registry)
   const disposeInstance = Effect.gen(function*() {
     if ((yield* status) === "Disposed") return
     for (const child of yield* children) {
       yield* dispose(child)
     }
     // Keep owned services available until consumers finish their cleanup.
-    const registry = yield* Effect.serviceOption(Registry.Registry)
-    if (Option.isSome(registry)) {
-      yield* registry.value.awaitOwnerDependents(id)
-    }
-    if ((yield* status) === "Active") {
-      yield* transition("Unloading").pipe(Effect.ignore)
-    }
-    yield* announceDispose
-    // Let lifecycle subscribers observe the status changes before Scope.close.
-    yield* Effect.yieldNow
-    yield* Effect.yieldNow
-    yield* Scope.close(scope, Exit.void)
+    const registry = Option.isSome(ownerRegistry) ? ownerRegistry : yield* Effect.serviceOption(Registry.Registry)
+    const close = Effect.gen(function*() {
+      if ((yield* status) === "Active") {
+        yield* transition("Unloading").pipe(Effect.ignore)
+      }
+      yield* announceDispose
+      // Let lifecycle subscribers observe the status changes before Scope.close.
+      yield* Effect.yieldNow
+      yield* Effect.yieldNow
+      yield* Scope.close(scope, Exit.void)
+    })
+    yield* Option.isSome(registry) ? registry.value.withOwnerDrain(id, close) : close
   })
 
   const disposeEffect = Effect.uninterruptibleMask((restore) =>
