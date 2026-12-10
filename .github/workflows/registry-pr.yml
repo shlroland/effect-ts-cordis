@@ -1,0 +1,50 @@
+name: Registry PR
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  issues: read
+
+concurrency:
+  group: registry-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  registry-pr:
+    if: startsWith(github.head_ref, 'registry-fix/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check linked issue and regression evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+          body = re.sub(r"<!--.*?-->", "", pr.get("body") or "", flags=re.S)
+          # Only count a closing reference on its own line outside fenced examples.
+          prose = re.sub(r"(?ms)^\s*(`{3,}|~{3,})[^\n]*\n.*?^\s*\1\s*$", "", body)
+          issues = re.findall(r"(?im)^\s*(?:closes|fixes|resolves)\s+#([1-9][0-9]*)\s*$", prose)
+          if len(issues) != 1:
+              raise SystemExit("在单独一行用 Closes #编号 关联本次修复的一个 issue。")
+
+          for heading in ["修复的行为", "回归验证"]:
+              section = re.search(rf"(?ms)^##[ \t]+{heading}[ \t]*\n(.*?)(?=^##[ \t]+|\Z)", body)
+              if section is None or not section.group(1).strip():
+                  raise SystemExit(f"请填写「{heading}」。")
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          raw = subprocess.check_output(["gh", "api", f"repos/{repo}/issues/{issues[0]}"], text=True)
+          issue = json.loads(raw)
+          labels = {entry["name"] for entry in issue.get("labels", [])}
+          if "pull_request" in issue or issue["state"] != "open" or "ready-for-agent" not in labels:
+              raise SystemExit("请关联本仓库中仍然开放、带 ready-for-agent 标签的 issue。")
+          print(f"已关联 {repo}#{issues[0]}，PR 包含行为说明和回归验证。")

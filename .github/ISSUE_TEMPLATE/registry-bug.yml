@@ -1,0 +1,31 @@
+name: Registry 行为问题
+description: 报告可复现的服务登记、注入或生命周期问题
+labels: ["bug", "needs-triage"]
+body:
+  - type: textarea
+    id: expected
+    attributes:
+      label: 要解决的问题
+      description: 从插件使用者的角度描述预期行为。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现与实际结果
+      description: 写明版本、操作顺序和可观察的结果。涉及时间顺序时，注明是哪一个事件触发下一步。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收条件
+      description: 写出可以通过公开入口或现有测试验证的结果。
+      placeholder: "- [ ] "
+    validations:
+      required: true
+  - type: input
+    id: blockers
+    attributes:
+      label: 阻塞关系
+      description: 填必须先完成的工单编号，无依赖时填“无”。
