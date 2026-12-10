@@ -182,13 +182,14 @@ export const make = Effect.fnUntraced(function*(
     runStatusTaps(from, "Disposed")
   })
 
+  const ownerRegistry = yield* Effect.serviceOption(Registry.Registry)
   const disposeInstance = Effect.gen(function*() {
     if ((yield* status) === "Disposed") return
     for (const child of yield* children) {
       yield* dispose(child)
     }
     // Keep owned services available until consumers finish their cleanup.
-    const registry = yield* Effect.serviceOption(Registry.Registry)
+    const registry = Option.isSome(ownerRegistry) ? ownerRegistry : yield* Effect.serviceOption(Registry.Registry)
     if (Option.isSome(registry)) {
       yield* registry.value.awaitOwnerDependents(id)
     }
