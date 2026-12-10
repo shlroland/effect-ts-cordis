@@ -2,20 +2,13 @@ import { Cause, Deferred, Effect, Exit, Option, Scope, Stream } from "effect"
 import * as EngineContext from "../../EngineContext.ts"
 import type * as Events from "../../Events.ts"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
-import type { PluginService } from "../../Plugin/internal/service.ts"
 import * as Registry from "../../Registry/internal/core.ts"
-import type { RealmLabel, Registry as RegistryService } from "../../Registry/internal/core.ts"
+import type { DependentTicket, Registry as RegistryService } from "../../Registry/internal/core.ts"
 import { type CommittedView, isStale, missingKeys, snapshot } from "./committed.ts"
 import { dispose, type Instance, isDisposeRequested, isHoldRetry } from "./lifecycle.ts"
 import { load } from "./load.ts"
 
 type Requirements = PluginNode<any, any, any>["requirements"]
-
-interface Ticket {
-  readonly tag: PluginService<any>
-  readonly unloaded: Deferred.Deferred<void>
-  readonly realm: RealmLabel
-}
 
 /**
  * Wait until requirements are all present (`ready: true`) or any is missing (`ready: false`).
@@ -83,7 +76,7 @@ const registerDependent = Effect.fnUntraced(
     node: PluginNode<any, any, any>,
     ctx: EngineContext.EngineContext
   ) {
-    const tickets: Array<Ticket> = yield* Effect.forEach(node.requirements, (tag) =>
+    const tickets: Array<DependentTicket> = yield* Effect.forEach(node.requirements, (tag) =>
       Effect.gen(function*() {
         const unloaded = yield* Deferred.make<void>()
         const realm = EngineContext.realmFor(ctx, tag.pluginKey)
@@ -99,12 +92,12 @@ const registerDependent = Effect.fnUntraced(
 
 /** Idempotent: safe if Scope finalizer already ran (dispose) or supervise closed lifetime. */
 const completeTicket = Effect.fnUntraced(
-  function*(registry: RegistryService, child: Instance, ticket: Ticket) {
+  function*(registry: RegistryService, child: Instance, ticket: DependentTicket) {
     if (!(yield* Deferred.isDone(ticket.unloaded))) {
       // Signal Registry.unregister waiters that this dependent finished unloading.
       yield* Deferred.succeed(ticket.unloaded, void 0)
     }
-    yield* registry.unregisterDependent(ticket.tag, child.id, ticket.realm)
+    yield* registry.unregisterDependent(ticket, child)
   }
 )
 
