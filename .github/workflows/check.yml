@@ -25,6 +25,11 @@ jobs:
       - name: Verify npm packages
         run: bun run pack:release
 
+      - name: Build documentation
+        run: bun run docs:build
+        env:
+          DOCS_COMMIT_SHA: ${{ github.sha }}
+
   dsh-parity:
     runs-on: ubuntu-latest
     timeout-minutes: 25

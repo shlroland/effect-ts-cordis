@@ -1,4 +1,5 @@
 import { Brand } from "@/components/brand"
+import { buildInfo } from "@/lib/build-info"
 import { localeOf } from "@/lib/i18n"
 import { baseOptions } from "@/lib/layout.shared"
 import { createFileRoute, Link, notFound } from "@tanstack/react-router"
@@ -12,7 +13,7 @@ const copy = {
     docs: "Guides and runnable examples",
     api: "Service interfaces and internals",
     blog: "Architecture and engineering insights",
-    baseline: "Implementation baseline"
+    baseline: "Build commit"
   },
   zh: {
     description:
@@ -21,7 +22,7 @@ const copy = {
     docs: "使用指南与运行示例",
     api: "服务接口与实现机制",
     blog: "架构设计与工程实践",
-    baseline: "实现基线"
+    baseline: "构建版本"
   }
 }
 
@@ -63,10 +64,10 @@ function HomePage() {
             {text.baseline}{" "}
             <a
               className="font-mono underline underline-offset-4 hover:text-fd-foreground"
-              href="https://github.com/shlroland/effect-ts-cordis/tree/4c0fe62653029d6da4e3fb08d28017cab95742dd"
-              title="4c0fe62653029d6da4e3fb08d28017cab95742dd"
+              href={buildInfo.sourceUrl}
+              title={buildInfo.commitSha}
             >
-              4c0fe62
+              {buildInfo.shortCommitSha}
             </a>
           </p>
         </div>
