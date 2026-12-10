@@ -87,8 +87,9 @@ export const assemble = (options: AssembleOptions): Context => {
     if (accessorProps.has(name)) {
       throw new Error(`property "${name}" is already declared as accessor`)
     }
+    const dispose = provideApi.provide(name, value, check)
     declaredServices.add(name)
-    return provideApi.provide(name, value, check)
+    return dispose
   }
 
   const eventsApi = createEventsBridge(events, scopedEffect)
