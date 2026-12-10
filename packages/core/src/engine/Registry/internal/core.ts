@@ -98,7 +98,7 @@ export interface Registry {
   readonly get: <I, S>(
     tag: Context.Key<I, S>,
     realm?: Realm.RealmLabel,
-    options?: { readonly strict?: boolean }
+    options?: { readonly strict?: boolean; readonly generation?: number }
   ) => Effect.Effect<S, ServiceNotFound>
   readonly unregister: <I, S>(
     tag: Context.Key<I, S>,

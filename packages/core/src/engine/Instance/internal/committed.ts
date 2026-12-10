@@ -47,7 +47,10 @@ export const snapshot = (
       const realm = EngineContext.realmFor(ctx, tag.pluginKey)
       const found = yield* registry.bindingForDependent(tag, realm, consumer)
       if (Option.isNone(found)) return yield* new ServiceNotFound({ key: tag.key })
-      entries.push({ tag, realm, value: found.value.value, generation: found.value.generation })
+      const { generation } = found.value
+      const value = yield* registry.get(tag, realm, { strict: true, generation })
+      if (yield* registry.isTearingDown(tag, realm)) return yield* new ServiceNotFound({ key: tag.key })
+      entries.push({ tag, realm, value, generation })
     }
     return entries
   })
