@@ -223,7 +223,9 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
   const get: Registry["get"] = (tag, label, options) =>
     Effect.gen(function*() {
       const found = yield* lookupBinding(tag, label)
-      if (Option.isNone(found)) {
+      if (
+        Option.isNone(found) || (options?.generation !== undefined && found.value.generation !== options.generation)
+      ) {
         return yield* new ServiceNotFound({ key: tag.key })
       }
       const { owner, value } = found.value
