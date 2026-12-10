@@ -29,6 +29,12 @@ export interface Dependent {
   readonly unloaded: Deferred.Deferred<void>
 }
 
+export interface DependentTicket {
+  readonly tag: Context.Key<unknown, unknown>
+  readonly realm: Realm.RealmLabel
+  readonly unloaded: Deferred.Deferred<void>
+}
+
 /**
  * Optional provide-time owner (Cordis `Impl.ctx.fiber`).
  * Used for duplicate-provide errors and strict {@link Registry.get}.
@@ -116,9 +122,8 @@ export interface Registry {
     realm?: Realm.RealmLabel
   ) => Effect.Effect<void>
   readonly unregisterDependent: (
-    tag: Context.Key<any, any>,
-    id: InstanceId.InstanceId,
-    realm?: Realm.RealmLabel
+    ticket: DependentTicket,
+    child: Pick<Dependent, "id">
   ) => Effect.Effect<void>
   /** Owner recorded at provide time, if any. */
   readonly ownerOf: (
@@ -328,12 +333,14 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
           slot.dependents.set(dependent.id, { unloaded: dependent.unloaded, realm: slot.realm })
         }
       }),
-    unregisterDependent: (tag, id, label) =>
+    unregisterDependent: (ticket, child) =>
       Effect.sync(() => {
         for (const [generation, entry] of slotsByGeneration) {
+          if (entry.key !== ticket.tag.key) continue
           const { slot } = entry
-          if (entry.key !== tag.key || slot.dependents.get(id)?.realm !== Realm.resolveRealm(label)) continue
-          slot.dependents.delete(id)
+          const registration = slot.dependents.get(child.id)
+          if (registration?.realm !== ticket.realm || registration.unloaded !== ticket.unloaded) continue
+          slot.dependents.delete(child.id)
           if (slot.dependents.size === 0 && current(slot.realm, entry.key) !== slot && !slot.retiring) {
             slotsByGeneration.delete(generation)
           }
