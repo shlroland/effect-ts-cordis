@@ -13,8 +13,8 @@ test("a defect while rechecking an active consumer releases its dependencies and
       let broken = false
       let cleanups = 0
       const root = yield* Effect.acquireRelease(
-        Instance.use(Plugin.gen([db], function*() {
-          expect(yield* db).toBe("ready")
+        Instance.use(Plugin.gen(Plugin.dependencies({ db }), function*($) {
+          expect(yield* $.db).toBe("ready")
           yield* Effect.addFinalizer(() =>
             Effect.sync(() => {
               cleanups++
