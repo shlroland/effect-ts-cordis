@@ -2,6 +2,7 @@ import { Context, Deferred, Effect, Layer, Match, Option, Predicate, Schema, typ
 import type * as InstanceId from "../../Instance/internal/id.ts"
 import type { InstanceStatus } from "../../Instance/internal/lifecycle.ts"
 import * as Changes from "./Changes.ts"
+import { CheckReceiver } from "./CheckReceiver.ts"
 import * as Realm from "./realm.ts"
 
 export { DefaultRealm, type RealmLabel, resolveRealm } from "./realm.ts"
@@ -237,8 +238,10 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
         )
 
         if (Predicate.isNotNullish(owner.check)) {
+          const check = owner.check
+          const receiver = yield* CheckReceiver
           const available = yield* Effect.try({
-            try: owner.check,
+            try: () => check.call(receiver(value)),
             catch: () => new ServiceNotFound({ key: tag.key })
           })
           if (!available) return yield* new ServiceNotFound({ key: tag.key })

@@ -47,7 +47,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
           name: fiber.name,
           status: fiber.status,
           isolated: HashMap.has(engineContext.isolateMap, name),
-          ...(check === undefined ? {} : { check: () => check.call(value) })
+          ...(check === undefined ? {} : { check })
         }).pipe(Effect.catchTag("ServiceAlreadyRegistered", (error) =>
           Effect.die(
             new Error(`service "${name}" has been registered at <${error.ownerName ?? "unknown"}>`, { cause: error })

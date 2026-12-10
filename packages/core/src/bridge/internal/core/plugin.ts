@@ -18,6 +18,7 @@ import {
   type PluginOptions,
   resolvePluginMountName
 } from "../pluginEntry.ts"
+import { withCheckContext } from "../traceable.ts"
 import { loaderContext } from "./realm.ts"
 import type { Context } from "./types.ts"
 
@@ -117,6 +118,7 @@ export const createComponentRegistry = (
     const displayName = resolvePluginMountName(target, typeof name === "string" ? name : undefined)
     const callback = componentKey(target)
     const requirements = [...node.requirements]
+    let consumerContext = parent
     const liveNode: MutableNode = { requirements, provides: node.provides, effect: node.effect }
     return Effect.runSync(
       mountNode(liveNode, {
@@ -133,7 +135,8 @@ export const createComponentRegistry = (
             context: parent,
             transformConfig: options?.transformConfig
           })
-          Reflect.set(instance, "ctx", parent.extend({ fiber: instance }))
+          consumerContext = parent.extend({ fiber: instance })
+          Reflect.set(instance, "ctx", consumerContext)
           if (options?.entry !== undefined) {
             Object.defineProperty(instance, "entry", { value: options.entry(handle.instance) })
           }
@@ -164,7 +167,7 @@ export const createComponentRegistry = (
             if (!known.has(key)) requirements.push(Plugin.service(key))
           }
           return handle.wrapped
-        })).pipe(Effect.provideService(Registry.Registry, registry))
+        })).pipe(Effect.provideService(Registry.Registry, registry), withCheckContext(() => consumerContext))
     )
   }
 
