@@ -73,7 +73,7 @@ interface Slot extends Binding<unknown> {
 /**
  * Realm-keyed service table.
  * Slot = (`realm`, `tag.key`); omitted realm resolves to {@link DefaultRealm}.
- * `changes` bumps a revision on provide/unregister for Instance supervisors.
+ * `changes` wakes Instance supervisors on publication, withdrawal, owner drain, realm migration, and explicit notification.
  *
  * Same dual as `Effect.Effect` / `Scope.Scope` / `Clock.Clock`:
  * - type: `Registry.Registry`
@@ -86,7 +86,8 @@ export interface Registry {
    * Register `value` at (`realm`, `tag.key`).
    * Fails with {@link ServiceAlreadyRegistered} if the slot is occupied by another owner.
    * Fails with {@link ServiceOwnerDraining} throughout owner teardown, including cleanup.
-   * Same owner → in-place replace (returns the new binding generation).
+   * A draining owner fails with {@link ServiceOwnerDraining}, including when publishing a new key.
+   * Same owner → replace the binding and return its new generation.
    * Cross-owner replace = `unregister` then `provide`.
    */
   readonly provide: <I, S>(
@@ -106,7 +107,9 @@ export interface Registry {
   ) => Effect.Effect<void>
   /**
    * Read a service.
-   * `strict: true` (Cordis default for reflect.get) → missing when owner exists but is not Active.
+   * Strict reads hide Pending, Loading, and Failed owners and apply the consumer readiness check.
+   * During unload a binding stays readable for cleanup. Admission also checks whether the slot is retiring.
+   * Passing a generation restricts the read to that exact binding.
    */
   readonly get: <I, S>(
     tag: Context.Key<I, S>,
