@@ -5,7 +5,7 @@ import * as Plugin from "../../../engine/Plugin.ts"
 import { createShadowContext, locateFiberCtx, shadowOf, unwrapShadow } from "../contextShadow.ts"
 import { asCordisFiber, type CordisFiber, resolveCordisConfig } from "../fiberControl.ts"
 import { symbols } from "../service.ts"
-import { getTraceable } from "../traceable.ts"
+import { getTraceable, withCheckContext } from "../traceable.ts"
 import { createAccessorApi } from "./accessor.ts"
 import { createEffectApi } from "./effect.ts"
 import { createEventsBridge } from "./eventsBridge.ts"
@@ -87,8 +87,9 @@ export const assemble = (options: AssembleOptions): Context => {
     if (accessorProps.has(name)) {
       throw new Error(`property "${name}" is already declared as accessor`)
     }
+    const dispose = provideApi.provide(name, value, check)
     declaredServices.add(name)
-    return provideApi.provide(name, value, check)
+    return dispose
   }
 
   const eventsApi = createEventsBridge(events, scopedEffect)
@@ -107,7 +108,7 @@ export const assemble = (options: AssembleOptions): Context => {
     const realm = realmForContext(site, name)
     const owner = Effect.runSync(registry.ownerOf(tag, realm))
     const strict = Option.isNone(owner) || owner.value.id !== fiber.id
-    const exit = Effect.runSync(Effect.exit(registry.get(tag, realm, { strict })))
+    const exit = Effect.runSync(Effect.exit(registry.get(tag, realm, { strict }).pipe(withCheckContext(() => this))))
     return Exit.isSuccess(exit) ? getTraceable(this, exit.value) : undefined
   }
 

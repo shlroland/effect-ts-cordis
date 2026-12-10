@@ -1,4 +1,4 @@
-import { Effect, Exit, Option } from "effect"
+import { Effect, Option } from "effect"
 import * as EngineContext from "../../EngineContext.ts"
 import type { PluginService } from "../../Plugin/internal/service.ts"
 import { type RealmLabel, type Registry, ServiceNotFound } from "../../Registry/internal/core.ts"
@@ -26,9 +26,9 @@ export const missingKeys = (
     for (const tag of requirements) {
       const realm = EngineContext.realmFor(ctx, tag.pluginKey)
       // Cordis strict get: owner must be Active (Service.init gate).
-      const exit = yield* Effect.exit(registry.get(tag, realm, { strict: true }))
+      const ready = yield* Effect.isSuccess(registry.get(tag, realm, { strict: true }))
       const tearingDown = yield* registry.isTearingDown(tag, realm)
-      if (Exit.isFailure(exit) || tearingDown) {
+      if (!ready || tearingDown) {
         missing.push(tag.pluginKey)
       }
     }
@@ -47,7 +47,10 @@ export const snapshot = (
       const realm = EngineContext.realmFor(ctx, tag.pluginKey)
       const found = yield* registry.bindingForDependent(tag, realm, consumer)
       if (Option.isNone(found)) return yield* new ServiceNotFound({ key: tag.key })
-      entries.push({ tag, realm, value: found.value.value, generation: found.value.generation })
+      const { generation } = found.value
+      const value = yield* registry.get(tag, realm, { strict: true, generation })
+      if (yield* registry.isTearingDown(tag, realm)) return yield* new ServiceNotFound({ key: tag.key })
+      entries.push({ tag, realm, value, generation })
     }
     return entries
   })
@@ -68,7 +71,10 @@ export const isStale = (
       if (tearingDown) {
         return true
       }
-      if (entry.generation !== binding.value.generation) {
+      if (
+        entry.generation !== binding.value.generation ||
+        !(yield* Effect.isSuccess(registry.get(entry.tag, realm, { strict: true })))
+      ) {
         return true
       }
     }

@@ -2,6 +2,7 @@ import { Context, Deferred, Effect, Layer, Match, Option, Predicate, Schema, typ
 import type * as InstanceId from "../../Instance/internal/id.ts"
 import type { InstanceStatus } from "../../Instance/internal/lifecycle.ts"
 import * as Changes from "./Changes.ts"
+import { CheckReceiver } from "./CheckReceiver.ts"
 import * as Realm from "./realm.ts"
 
 export { DefaultRealm, type RealmLabel, resolveRealm } from "./realm.ts"
@@ -104,7 +105,7 @@ export interface Registry {
   readonly get: <I, S>(
     tag: Context.Key<I, S>,
     realm?: Realm.RealmLabel,
-    options?: { readonly strict?: boolean }
+    options?: { readonly strict?: boolean; readonly generation?: number }
   ) => Effect.Effect<S, ServiceNotFound>
   readonly unregister: <I, S>(
     tag: Context.Key<I, S>,
@@ -228,7 +229,9 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
   const get: Registry["get"] = (tag, label, options) =>
     Effect.gen(function*() {
       const found = yield* lookupBinding(tag, label)
-      if (Option.isNone(found)) {
+      if (
+        Option.isNone(found) || (options?.generation !== undefined && found.value.generation !== options.generation)
+      ) {
         return yield* new ServiceNotFound({ key: tag.key })
       }
       const { owner, value } = found.value
@@ -242,8 +245,10 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
         )
 
         if (Predicate.isNotNullish(owner.check)) {
+          const check = owner.check
+          const receiver = yield* CheckReceiver
           const available = yield* Effect.try({
-            try: owner.check,
+            try: () => check.call(receiver(value)),
             catch: () => new ServiceNotFound({ key: tag.key })
           })
           if (!available) return yield* new ServiceNotFound({ key: tag.key })

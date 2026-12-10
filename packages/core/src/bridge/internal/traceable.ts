@@ -1,4 +1,5 @@
-import { Predicate } from "effect"
+import { Effect, Predicate } from "effect"
+import { CheckReceiver } from "../../engine/Registry/internal/CheckReceiver.ts"
 import { createShadowContext, shadowOf, unwrapShadow } from "./contextShadow.ts"
 import type { Context } from "./core/types.ts"
 import { symbols } from "./service.ts"
@@ -31,6 +32,9 @@ export const getTraceable = <T>(ctx: Context, value: T): T => {
   }
   return createTraceable(ctx, value as object, tracker) as T
 }
+
+export const withCheckContext = (context: () => Context) =>
+  Effect.provideService(CheckReceiver, (value) => getTraceable(context(), value))
 
 /**
  * Cordis `reflect.props[name]` — Registry slot or mixin projection.
