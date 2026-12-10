@@ -1,0 +1,92 @@
+---
+title: Profile host
+description: Assemble native plugin graphs from manifests and patch files.
+---
+
+# Profile host
+
+At this documentation baseline, `@etsc/host` reads a profile, composes patches into plugin entries, and passes them to catalog factories that create native plugin graphs. It uses `App.launch`; dependency waiting, unloading, and cleanup remain owned by `@etsc/core`.
+
+This page describes the private workspace package at the documented baseline, not a separately published npm package. Run its example from the repository root:
+
+```sh
+bun examples/profile-demo.ts
+```
+
+The example mounts timer, storage, and storage-json. After a user patch sets the storage root to `second`, the write result is `second:json:note`.
+
+## Patch layers
+
+`readProfileLayers` reads the profile's package.json. `dsh.profile.bundles` lists bundle names in order. Each bundle's `dsh.bundle.patch` points to one or more patch files, which become layers in declaration order.
+
+The profile's own cordis.patch.yml, when present, is the final layer. Later layers override entries with the same id.
+
+The example bundle inserts three entries:
+
+```yaml
+- insert:
+    - id: timer
+      name: timer
+    - id: storage-json
+      name: storage-json
+      config:
+        backend: json
+    - id: storage
+      name: storage
+      config:
+        root: first
+```
+
+The user patch replaces storage configuration by id. Configuration is replaced as a whole, not merged field by field:
+
+```yaml
+- id: storage
+  config:
+    root: second
+```
+
+Unresolved bundles are recorded in `skipped` without stopping other bundles. A patch targeting an absent id emits a MissingEntry warning and preserves existing entries.
+
+## The catalog selects implementations
+
+An entry's name is a catalog key, not a file path. The caller supplies a map of PluginFactory functions. Each receives a resolved entry and returns a PluginGraph.
+
+```ts
+export const profileCatalog = (): ReadonlyMap<string, PluginFactory> =>
+  new Map([
+    ['timer', () => timerLive()],
+    ['storage', (entry) => storageLive(entry.config)],
+    ['storage-json', (entry) => storageJsonLive(entry.config)],
+  ])
+```
+
+`loadProfile` skips disabled entries. Names missing from the catalog are recorded in `unknown` and excluded from the graph. Other graphs are merged with Plugin.mergeAll and launched. The result exposes the shared service Registry as `launched.registry`.
+
+File access requires Effect FileSystem and Path services. The example supplies the Bun platform layer and wraps launch in Effect.scoped:
+
+```ts
+import { layer, loadProfile, readProfileLayers } from '@etsc/host'
+import { Effect } from 'effect'
+
+const program = Effect.gen(function*() {
+  const profile = yield* readProfileLayers({
+    dir,
+    resolveBundle: (packageName) => join(dir, 'bundles', packageName),
+  })
+  const loaded = yield* loadProfile({
+    name: 'profile-demo',
+    layers: profile.layers,
+    catalog: profileCatalog(),
+  })
+  const storage = yield* loaded.launched.registry.get(Storage)
+  return storage.root
+})
+
+await Effect.runPromise(Effect.scoped(program).pipe(Effect.provide(layer)))
+```
+
+The example's resolveBundle points at repository fixtures. Installed applications can use installAnchor to resolve package directories through node_modules.
+
+Config and disabled fields accept `!!js` expressions, evaluated before factories run. `ctx.get("profileContext")` reads the profileContext supplied to loadProfile. Other entry fields do not accept these expressions.
+
+See the [launch example](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/profile-demo.ts), [factories](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/profile-plugins.ts), and [profile files](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/profile).

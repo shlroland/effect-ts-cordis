@@ -1,0 +1,35 @@
+---
+title: Introduction
+description: The runtime, its modules, and the available integration paths.
+---
+
+# effect-ts-cordis
+
+`effect-ts-cordis` is an Effect v4 plugin runtime. A service dependency graph manages plugin loading and unloading. A Cordis compatibility layer connects existing Cordis plugins to the same runtime.
+
+## Modules
+
+Start with the motivation, then follow the runtime's service bindings.
+
+[Why implement Cordis with Effect](/docs/why) discusses temporal and spatial composition, what Effect provides, and the remaining responsibilities of the plugin engine.
+
+1. [Registry](/docs/registry): provide, read, and withdraw a service binding.
+2. [Plugin graphs](/docs/quickstart): provide services at startup and declare the keys a plugin waits for.
+3. [Instance lifecycle](/docs/lifecycle): wait, unload, and recover as bindings change.
+4. [Events and configuration](/docs/services-events-config): scope listeners to an activation and merge configuration by service.
+
+The [Cordis bridge](/docs/cordis-bridge) lets existing plugins use the same Registry. The [profile host](/docs/profile) assembles native plugins from patch files. [Architecture](/docs/architecture) places these paths in their respective layers.
+
+## Packages
+
+| Package | Purpose |
+| --- | --- |
+| `@etsc/core` | Native Effect APIs and the Cordis bridge. |
+| `@etsc/host` | The repository's profile host at this documentation baseline; it reads patches and mounts native plugin graphs. |
+| `effect-ts-cordis` | The original package name, forwarding existing import paths. |
+
+The examples in these pages use the documented implementation baseline and Effect v4:
+
+```sh
+bun add @etsc/core 'effect@^4.1.4'
+```

@@ -1,0 +1,71 @@
+---
+title: Registry
+description: Provide, read, and withdraw service bindings from the shared Registry.
+---
+
+# Registry
+
+Plugins, instances, and the Cordis bridge all use the same service Registry. This page describes its slots: what a slot contains, how it is registered, how it is read, and how it is withdrawn.
+
+`Registry.make` creates an empty Registry. `Registry.layer` supplies it to Effect under `Registry.Registry`. `App.launch` supplies this layer, so application code usually takes `registry` from the launch result.
+
+## Slots
+
+A slot is keyed by realm and `tag.key`. Omitting the realm uses `Registry.DefaultRealm`. Each key has one current value.
+
+`Plugin.service` creates a typed identifier whose key is the supplied name. `Database` below shares its slot with any other tag whose key is `"database"`.
+
+```ts
+import { Effect } from 'effect'
+import { Plugin, Registry } from '@etsc/core'
+
+const Database = Plugin.service<{
+  readonly query: (sql: string) => string
+}>('database')
+
+const program = Effect.gen(function*() {
+  const registry = yield* Registry.make
+  const db = { query: (sql: string) => `ok:${sql}` }
+  yield* registry.provide(Database, db)
+  const found = yield* registry.get(Database)
+  return found.query('select 1')
+})
+```
+
+A successful `provide` returns the binding's generation, increasing from 1. `get` reads the current value. An empty slot fails with `Registry.ServiceNotFound`, carrying the missing key.
+
+## One current value
+
+Without an owner, providing an occupied slot fails with `Registry.ServiceAlreadyRegistered` and leaves the existing value intact.
+
+To replace it, call `unregister` and then `provide`. Unregistering an empty slot succeeds; reading it still fails with ServiceNotFound.
+
+Two registrations from the same owner can replace the value directly. The replacement returns a new generation. The owner identifies the provider; the lifecycle chapters explain how Instances act as owners.
+
+## Realms
+
+Identically named services in different realms are independent. Omitting the realm still reads only the default realm:
+
+```ts
+const realmA = Symbol('realm-a')
+const realmB = Symbol('realm-b')
+
+yield* registry.provide(Database, dbA, realmA)
+yield* registry.provide(Database, dbB, realmB)
+
+yield* registry.get(Database, realmA) // dbA
+yield* registry.get(Database, realmB) // dbB
+yield* registry.get(Database) // ServiceNotFound
+```
+
+`unregister(Database, realmA)` withdraws only realm A. Realm B remains available. A duplicate registration without the same owner is rejected within each realm.
+
+## Notify before withdrawal completes
+
+Providing or unregistering advances the revision in `registry.changes`. The initial value is 0; the first provide advances it to 1 and a subsequent unregister to 2.
+
+Unregister marks the slot as withdrawing, emits the revision, and waits for registered consumers to finish unloading before removing the slot. With no consumers, a read after completion fails with ServiceNotFound.
+
+An ordinary `get` can read a value while it remains in the slot. With `strict: true`, an owner in Loading, Pending, or Failed causes the lookup to fail. Reads remain available during Unloading so consumers can finish using the dependency.
+
+Continue with [plugin graphs](/docs/quickstart) to see how plugin startup provides services and declares the keys it waits for.

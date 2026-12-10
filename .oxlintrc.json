@@ -107,6 +107,13 @@
       }
     },
     {
+      "files": ["packages/docs/src/**/*.{ts,tsx}"],
+      "rules": {
+        "import/no-default-export": "off",
+        "import/no-unassigned-import": "off"
+      }
+    },
+    {
       "files": [
         "packages/db/effect-sql-migrations/**",
         "apps/web/src/server.ts",

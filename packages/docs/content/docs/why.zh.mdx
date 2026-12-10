@@ -1,0 +1,53 @@
+---
+title: 为什么用 Effect 实现 Cordis
+description: Cordis 要可撤销的作用和会重新接线的依赖。Effect 提供类型与 Scope，Registry 补上撤回后的重新解析。
+---
+
+# 为什么用 Effect 实现 Cordis
+
+Cordis 把插件系统做成运行时的组合，而不是启动时拼好的模块图。施一凡、张伟、崔天一在论文 *A Programming Paradigm for Spatiotemporal Composability* 里把这件事分成两个方向：时间上，卸掉一个组件时，它写进环境的作用要能收回；空间上，组件声明自己依赖什么，提供者出现、消失或被替换时，运行时重新接线。论文把这两件事实现为 Cordis：作用追踪、依赖解析，以及带配置协调和热替换的声明式加载器。[arXiv:2608.25512](https://arxiv.org/abs/2608.25512)
+
+本仓库用 Effect v4 实现这套生命周期。原生插件写在 Effect 里；已经按 Cordis 写成的插件通过兼容层进入同一个运行时。
+
+## 论文里的 Effect
+
+论文第 7.1 节把工业里常见的单子作用库放在 Cordis 旁边比较。Scala 的 ZIO 把一次计算写成 `ZIO[R, E, A]`。TypeScript 的 Effect 把一次计算写成 `Effect<A, E, R>`：结果、带类型的错误，以及上下文必须提供的服务。fp-ts 用 Reader 上的变换器编码同样的错误通道和需求通道。
+
+论文接着写了两处差别。
+
+追踪是用写进作用类型换来的。程序只有放在这个类型里，才会被追踪。Cordis 则是盖在普通宿主代码上的一层，不要求业务函数本身换成作用类型。
+
+需求靠装上去的服务来满足。服务撤走以后，这个服务的操作已经做下的修改还留在原地。Cordis 给每个作用配一个逆，并在提供者来去时重新解析依赖。
+
+这两句划出本仓库要接上的地方，也划出它接不上的地方。
+
+## 接上的部分
+
+原生路径接受第一句。插件正文是 Effect，结果、错误和需求留在类型里。格子是空的，读取得到 `ServiceNotFound`。子插件初始化失败，启动得到 `ChildFailed`。漏掉的依赖会在类型或这次运行的错误里出现，而不是在调用点上靠断言补上。
+
+第二句不留成「服务一撤，作用还在」。`Registry` 撤销一格时，先把格子标成正在撤回，等登记在上面的依赖方卸载完成，再删掉格子。每一轮激活持有自己的 `Scope`。`Effect.acquireRelease` 和 `Effect.addFinalizer` 把逆登记在取得资源的同一次激活上，Scope 关闭时按登记的反序执行。提供者等依赖方卸完，再关闭自己的 Scope。服务再次出现，停在等待中的实例可以重新加载。
+
+因此这几件事是同时成立的：
+
+- 依赖写在类型和插件图里。重构时少列的服务会在检查或启动时停住。
+- 逆的登记和按反序执行用 Effect 自带的 `Scope`。`addFinalizer` 把撤销函数收进这一轮激活，`Scope` 关闭时执行。运行时不再自己实现一条 `dispose` 链。什么时候关闭、依赖方卸完之前先等，仍由 `Registry` 和实例监督决定。
+- 父实例释放时，子实例跟着释放。级联由这次激活的边界带上。
+- 原生插件和 Cordis 插件读写同一张 `Registry`。兼容层负责 Cordis 的 API 形状和 Promise 边界。已有插件不必先改写成 Effect，才能使用这张表里的服务。
+
+## 仍然存在的不足
+
+论文的第一句对原生 API 仍然成立。作用追踪要求正文写在 Effect 里。一段普通的 `async` 函数不会因为被调用就自动登记逆操作、自动参与依赖重解析。要跑现有 Cordis 插件，走兼容层。兼容层把回调和 Promise 接进 Scope，并且不提供 `fiber.getEffects()` 那种作用列表。可选的 `ctx.effect(execute, label)` 标签只为了源码能编过，诊断信息并不在门面上。
+
+`acquireRelease` 和 `addFinalizer` 交上去的释放函数，就是这个原子作用的逆。取得连接是正向作用，关掉连接是它的逆。多个逆登记之后，Scope 按反序执行，这就是论文说的「复合作用的逆由组合得到」。
+
+Scope 看不到没有登记的副作用。正文里直接写文件或 `setInterval`，又没有把对应的撤销函数放进 finalizer，卸载时没有可执行的逆。漏记的那一次不会被收回。原版 Cordis 同样看不到这次调用。
+
+两边的内建操作都把逆写在库里。这里的 `provide` 成功后，把按 generation 撤回登记成 finalizer；`on` 把摘掉监听器登记成 finalizer；`plugin` / `use` 挂上的实例随父级 Scope 释放。`set` 只改当前格子里的值，格子本身的撤回仍是那次 `provide` 的 finalizer。定时器和文件不在这些操作里，作者仍要把 `clearInterval` 或删除文件放进 `addFinalizer`，或交回 `ctx.effect`。论文第 5.1.1 节把「逆是否真的收回了伴随的那次作用」写成组件作者的义务，运行时不检查。
+
+内核在冲突处偏向 Effect，并把差异记进表，而不是为了逐条镜像 Cordis 去改 Scope 和结构化并发。[ADR 0001](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/adr/0001-effect-first-over-cordis-parity.md) 写的是这条取舍。已经落地的例子包括：这里的 `serial` 按顺序跑完监听器，Cordis 的 `serial` 会在异步结果上提前停止；同一个 owner 可以替换自己的绑定，固定对照版本里的 Cordis 连同一个 fiber 的第二次 provide 也会拒绝；profile 里的 `!!js` 在一次 `loadProfile` 中求值，不是每次挂载决定都重算。完整记录见[语义差异表](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/SEMANTIC-DIVERGENCES.md)。
+
+卸载收回的是这一轮激活，不把进程里的对象迁到下一次加载。要跨过卸载还在的状态，得放在活得更久的依赖里。论文比较 Cordis 和动态软件更新时也是这个结论：从收回后的环境重新施加作用，组件自己的内存状态不会自动迁过去。本仓库同样不做这种前向迁移。
+
+类型通道也不止一条。插件服务写在图的依赖数组里；`Events`、`ServiceConfig` 和 `Scope` 从上下文里 `yield*`。两条都要接上。只接其中一条，会在类型检查或这一轮加载里停住。
+
+下一模块从这张表本身看起：[Registry](/zh/docs/registry)。

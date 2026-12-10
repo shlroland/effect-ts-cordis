@@ -1,0 +1,58 @@
+---
+title: Instance lifecycle
+description: Dependency supervision, state transitions, and scoped resource cleanup.
+---
+
+# Instance lifecycle
+
+An Instance represents a plugin lifecycle. It is distinct from an Effect Fiber. It owns plugin state, a dependency snapshot, and the Scope of the current activation.
+
+## States
+
+| State | Meaning |
+| --- | --- |
+| Pending | Required services are not yet available. |
+| Loading | Plugin initialization is running. |
+| Active | Initialization succeeded; the plugin can provide services and handle events. |
+| Unloading | The activation is closing and its finalizers are running. |
+| Failed | Initialization failed; an update or retry can trigger another load. |
+| Disposed | The instance has been permanently released. |
+
+A common sequence is:
+
+```text
+Pending → Loading → Active → Unloading → Pending
+                    │
+                    └──────────────→ Disposed
+```
+
+## Dependency withdrawal and recovery
+
+When a provider withdraws a service, Registry notifies dependency supervision. Consumers enter Unloading and finish resource and child-instance cleanup before returning to Pending. The provider then completes its own teardown.
+
+When the service returns, waiting instances can load again. Initialization failures enter Failed rather than appearing as missing dependencies.
+
+## Scope and resources
+
+Use `Effect.acquireRelease` or `Effect.addFinalizer` to manage resources. Each activation has its own Scope. Unloading closes that Scope so registered resources do not survive into the next activation.
+
+This schematic example assumes the application supplies `openConnection`, `closeConnection`, and `makeService`:
+
+```ts
+const PluginLive = Plugin.gen(function*() {
+  const connection = yield* Effect.acquireRelease(
+    openConnection,
+    (value) => closeConnection(value),
+  )
+
+  return makeService(connection)
+})
+```
+
+## Lifecycle constraints
+
+**Committed view.** Loading captures a dependency snapshot. Active and Unloading read that snapshot so Registry updates cannot replace a dependency in the middle of an activation.
+
+**Inertia.** Transitions do not reenter. A newer target waits until the current transition finishes.
+
+Disposing a parent also disposes its children. See the [architecture baseline](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/ARCHITECTURE.md) for the invariants.

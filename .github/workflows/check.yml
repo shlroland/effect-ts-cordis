@@ -5,12 +5,24 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:
+      group: check-${{ github.ref }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js for Wrangler
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -24,6 +36,22 @@ jobs:
 
       - name: Verify npm packages
         run: bun run pack:release
+
+      - name: Build documentation for Cloudflare Workers
+        run: bun run docs:build
+        env:
+          DOCS_COMMIT_SHA: ${{ github.sha }}
+          NITRO_PRESET: cloudflare_module
+          WRANGLER_SEND_METRICS: "false"
+
+      - name: Deploy documentation to Cloudflare Workers
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'shlroland/effect-ts-cordis'
+        working-directory: packages/docs
+        run: bun run wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
 
   dsh-parity:
     runs-on: ubuntu-latest

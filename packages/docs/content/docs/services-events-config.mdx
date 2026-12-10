@@ -1,0 +1,41 @@
+---
+title: Services, events, and configuration
+description: Registry bindings, realm isolation, event dispatch, and configuration fragments.
+---
+
+# Services, events, and configuration
+
+Registry owns service bindings. Native and Cordis plugins share it, allowing both APIs to read and replace the same services.
+
+## Services and realms
+
+`Plugin.service` creates an identifier. A plugin or Registry supplies its implementation. Each binding belongs to a realm. Without an explicit realm, service names resolve in the default realm.
+
+`EngineContext.isolate` derives a context with a realm selection for a service name. Contexts using the same label share the implementation space. Different labels allow independent bindings. The isolate map belongs to the context rather than a mutable global table.
+
+## Configuration interception
+
+`EngineContext.intercept` adds plain-object configuration fragments for a service. Fragments are shallow-merged in order; later fields override earlier fields. Plugin bodies read the result through `ServiceConfig.ServiceConfig`.
+
+These fragments are mount-time service configuration, separate from Effect Config and ConfigProvider.
+
+## Events
+
+Events provides `on`, `emit`, `parallel`, `serial`, `bail`, and `waterfall`. Listeners register under the activation Scope and are removed when it closes.
+
+Applications extend the event contract using declaration merging. Each event specifies both payload and error types:
+
+```ts
+declare module '@etsc/core/event-map' {
+  interface EventMap {
+    ready: {
+      payload: { readonly port: number }
+      error: never
+    }
+  }
+}
+```
+
+The native event map does not predefine business or lifecycle event names. Applications own those contracts. Native `serial` runs every listener in order; use `bail` to stop at the first qualifying result. Cordis bridge dispatch has its own compatibility semantics.
+
+See the [event architecture](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/ARCHITECTURE.md) for the full contract.

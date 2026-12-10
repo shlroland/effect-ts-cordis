@@ -1,0 +1,18 @@
+{
+  "title": "Documentation",
+  "pages": [
+    "index",
+    "---Motivation---",
+    "why",
+    "---Runtime---",
+    "registry",
+    "quickstart",
+    "lifecycle",
+    "services-events-config",
+    "---Integration---",
+    "cordis-bridge",
+    "profile",
+    "---Architecture---",
+    "architecture"
+  ]
+}

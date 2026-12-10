@@ -11,6 +11,8 @@
     ]
   },
   "scripts": {
+    "docs:dev": "bun --cwd packages/docs dev",
+    "docs:build": "bun --cwd packages/docs build",
     "check-types": "tsc --noEmit -p tsconfig.json",
     "test": "bun test",
     "lint": "oxlint -c .oxlintrc.json -f unix packages test && dprint check",

@@ -1,0 +1,70 @@
+---
+title: Quick start
+description: Declare services, compose plugins, and launch an application.
+---
+
+# Quick start
+
+Use Bun 1.4 or later. Install dependencies and run the complete repository example:
+
+```sh
+bun install
+bun examples/plugin-gen-demo.ts
+```
+
+The example starts an in-memory SQLite database and a Bot plugin. `Bot.ping()` returns `pong`. Leaving the Effect Scope closes the SQLite connection.
+
+## Declare a service
+
+`Plugin.service` creates a typed service identifier. Providers and consumers should import the same identifier from a shared module.
+
+```ts
+import { Effect } from 'effect'
+import { Plugin } from '@etsc/core'
+
+export const Database = Plugin.service<{
+  readonly query: (sql: string) => Effect.Effect<string>
+}>('database')
+```
+
+## Provide services and declare dependencies
+
+`Plugin.effect` creates a service-providing plugin. The dependency array specifies which services the runtime must wait for. The body reads the service with `yield* Database`.
+
+```ts
+const DatabaseLive = Plugin.effect(Database, function*() {
+  return Database.of({
+    query: (sql) => Effect.succeed(`result for ${sql}`),
+  })
+})
+
+const Bot = Plugin.service<{
+  readonly ping: () => Effect.Effect<string>
+}>('bot')
+
+const BotLive = Plugin.effect(Bot, [Database], function*() {
+  const database = yield* Database
+  return Bot.of({ ping: () => database.query('ping') })
+})
+```
+
+## Compose and launch
+
+Connect a provider with `Plugin.provide`, then launch the graph with `App.launch`. Leaving `Effect.scoped` releases the application. Import `App` from `@etsc/core` alongside `Plugin` for this step.
+
+```ts
+const AppLive = BotLive.pipe(Plugin.provide(DatabaseLive))
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const { registry } = yield* App.launch(AppLive, { name: 'example' })
+  const bot = yield* registry.get(Bot)
+  return yield* bot.ping()
+}))
+
+const result = await Effect.runPromise(program)
+console.log(result)
+```
+
+`Effect.runPromise` belongs at the application boundary. The library does not start an Effect Runtime on the caller's behalf.
+
+See the complete [launch example](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/plugin-gen-demo.ts) and [service implementations](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/NativePlugins.ts).

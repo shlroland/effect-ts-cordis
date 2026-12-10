@@ -1,0 +1,43 @@
+---
+title: Architecture and boundaries
+description: How the Effect kernel, semantic engine, native API, and Cordis bridge fit together.
+---
+
+# Architecture and boundaries
+
+Resource management, plugin semantics, and compatibility syntax belong to different layers. Effect manages concurrency and resources. The engine manages plugin state and service bindings. The API layers determine how authors declare and use plugins.
+
+## Layers
+
+| Layer | Name | Responsibility |
+| --- | --- | --- |
+| L0 | Effect kernel | Scope, Effect, Ref, Stream, and Effect Fibers manage resources and concurrency. |
+| L1 | Semantic engine | Instance state machines, Registry, dependency supervision, isolation, configuration interception, and event dispatch. |
+| L2 | Native API | Plugin graphs, Instance.use, Registry, and App.launch without a Proxy. |
+| L3 | Cordis bridge | Cordis Context, Service, and plugin shapes connected to the semantic engine. |
+
+## Native plugin graphs
+
+Each node declares the services it provides and the services it waits for. `Plugin.provide` and `Plugin.merge` compose nodes. `Instance.use` mounts the graph.
+
+```text
+DatabaseLive ──提供 Database──┐
+                              ├── BotLive
+LoggerLive ───提供 Logger─────┘
+```
+
+Service providers are plugin nodes too. Providers and consumers therefore participate in the same supervision mechanism. The runtime reevaluates activation as dependencies change.
+
+## Instance and Scope
+
+Effect Scope executes registered finalizers. It does not describe which service a plugin waits for or decide when a plugin should reload.
+
+Instance represents that lifecycle. Each activation owns a Scope. Unloading closes the Scope and releases subscriptions, timers, connections, and other registered resources. Recovery starts a new activation.
+
+## Cordis compatibility
+
+The native API preserves Effect's types and control flow. The bridge adapts Cordis API shapes and Promise boundaries. The Proxy does not own a separate state machine or service table.
+
+Where semantics conflict, the native engine prioritizes Effect. See the [semantic divergence table](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/SEMANTIC-DIVERGENCES.md). Compatibility claims are bounded by the repository's tests.
+
+Further context: [architecture baseline](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/ARCHITECTURE.md) and [ADR 0001](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/adr/0001-effect-first-over-cordis-parity.md).

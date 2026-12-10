@@ -1,0 +1,26 @@
+---
+title: Cordis bridge
+description: Run existing Cordis plugins alongside native Effect plugins.
+---
+
+# Cordis bridge
+
+The bridge maps Cordis-style Context, Service, and plugin calls onto the semantic engine. Use native Effect APIs for new plugins, and the bridge to reuse existing Cordis plugins or retain their calling conventions.
+
+## One service Registry
+
+Native plugins are mounted as Plugin graphs and managed by Instances. Cordis plugins enter through compatibility APIs. Registry still owns service values, provider identity, and binding lifetimes for both paths.
+
+```text
+Cordis 插件 ── Context 兼容层 ──┐
+                                ├── Registry ── 原生插件
+Effect 插件 ─── Instance 图 ────┘
+```
+
+A Cordis plugin can provide a service consumed by a native plugin, and vice versa. Replacing or withdrawing a binding is visible to both paths.
+
+The [mixed-host example](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/mixed-plugin-demo.ts) demonstrates this integration. Tests under `test/bridge` and `test/compat/cordis` define the verified compatibility scope.
+
+## Package names
+
+New projects use `@etsc/core`. Existing imports can continue through `effect-ts-cordis`, which forwards to the same core version. The packages do not contain independent lifecycle engines.
