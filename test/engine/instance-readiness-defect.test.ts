@@ -1,0 +1,45 @@
+import { expect, test } from "bun:test"
+import { Cause, Effect, Option, Stream } from "effect"
+import * as Instance from "../../packages/core/src/engine/Instance.ts"
+import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
+import * as Registry from "../../packages/core/src/engine/Registry.ts"
+
+test("a missing dependency can become faulty, report its cause, and recover", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const db = Plugin.service<string>("db")
+      const registry = yield* Registry.Registry
+      const root = yield* Effect.acquireRelease(
+        Instance.use(Plugin.gen([db], function*() {
+          yield* db
+        })),
+        Instance.dispose
+      )
+      const child = (yield* root.children)[0]!
+      const pending = yield* child.states.pipe(
+        Stream.filter((state) => Option.isSome(state.waitReason)),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow)
+      )
+      expect(pending.status).toBe("Pending")
+      expect(Option.getOrNull(pending.waitReason)).toBe("waiting for service db")
+
+      const defect = new Error("status exploded")
+      yield* registry.provide(db, "broken", undefined, { id: root.id, name: root.name, status: Effect.die(defect) })
+      const failed = yield* child.states.pipe(
+        Stream.filter((state) => state.status === "Failed"),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow)
+      )
+      expect(Option.isNone(failed.waitReason)).toBe(true)
+      expect(Cause.squash(Option.getOrThrow(failed.failure))).toBe(defect)
+
+      yield* registry.provide(db, "ready", undefined, {
+        id: root.id,
+        name: root.name,
+        status: Effect.succeed("Active")
+      })
+      yield* child.states.pipe(Stream.filter((state) => state.status === "Active"), Stream.take(1), Stream.runDrain)
+    })).pipe(Effect.timeout("2 seconds"), Effect.provide(Registry.layer))
+  )
+})

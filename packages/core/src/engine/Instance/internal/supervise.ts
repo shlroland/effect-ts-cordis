@@ -76,6 +76,41 @@ const waitReady = (
     )
   })
 
+const awaitRequirements = Effect.fnUntraced(
+  function*(registry: RegistryService, child: Instance, requirements: Requirements, ctx: EngineContext.EngineContext) {
+    const ready = waitReady(registry, child, requirements, ctx)
+    while (true) {
+      const depsReady = yield* Effect.raceFirst(
+        Effect.as(ready, true),
+        Effect.as(child.reload.wait, false)
+      )
+      if (depsReady) break
+      yield* child.reload.begin
+      const missing = yield* missingKeys(registry, requirements, ctx)
+      // Deps are ready and a newer config is queued. Load it; do not settle the update yet.
+      if (missing.length === 0) break
+      yield* child.updateWaitReason(`waiting for service ${missing.join(", ")}`)
+      if ((yield* child.status) === "Failed") yield* child.transition("Pending")
+      yield* child.reload.complete(Exit.void)
+    }
+  }
+)
+
+const failAndWait = Effect.fnUntraced(
+  function*(registry: RegistryService, child: Instance, cause: Cause.Cause<unknown>) {
+    const revision = yield* Stream.runHead(registry.changes)
+    reportLoadFailure(child, cause)
+    yield* child.transition("Failed", cause)
+    yield* child.reload.complete(Exit.failCause(cause))
+    const retry = registry.changes.pipe(
+      Stream.filter((next) => !Option.contains(revision, next)),
+      Stream.take(1),
+      Stream.runDrain
+    )
+    yield* isHoldRetry(child) ? child.reload.wait : Effect.raceFirst(child.reload.wait, retry)
+  }
+)
+
 const registerDependent = Effect.fnUntraced(
   function*(
     registry: RegistryService,
@@ -130,20 +165,13 @@ export const supervise = (
     Effect.gen(function*() {
       // Cordis `_reload` yields once before execute, so update() calls in the same turn land first.
       yield* Effect.promise(() => Promise.resolve())
-      const ready = waitReady(registry, child, node.requirements, ctx)
-      while (true) {
-        const depsReady = yield* Effect.raceFirst(
-          Effect.as(ready, true),
-          Effect.as(child.reload.wait, false)
-        )
-        if (depsReady) break
-        const missing = yield* missingKeys(registry, node.requirements, ctx)
-        yield* child.reload.begin
-        // Deps are ready and a newer config is queued. Load it; do not settle the update yet.
-        if (missing.length === 0) break
-        yield* child.updateWaitReason(`waiting for service ${missing.join(", ")}`)
+      const ready = yield* Effect.exit(awaitRequirements(registry, child, node.requirements, ctx))
+      if (Exit.isFailure(ready)) {
+        if (Cause.hasInterruptsOnly(ready.cause)) return yield* Effect.failCause(ready.cause)
+        yield* clearWaitReason(child)
         if ((yield* child.status) === "Failed") yield* child.transition("Pending")
-        yield* child.reload.complete(Exit.void)
+        yield* child.reload.begin
+        return yield* failAndWait(registry, child, ready.cause)
       }
       yield* child.reload.begin
 
@@ -199,12 +227,7 @@ export const supervise = (
           yield* child.transition("Pending")
           return
         }
-        reportLoadFailure(child, exit.cause)
-        yield* child.transition("Failed", exit.cause)
-        yield* child.reload.complete(exit)
-        const retry = registry.changes.pipe(Stream.drop(1), Stream.take(1), Stream.runDrain)
-        yield* isHoldRetry(child) ? child.reload.wait : Effect.raceFirst(child.reload.wait, retry)
-        return
+        return yield* failAndWait(registry, child, exit.cause)
       }
 
       yield* child.transition("Unloading")
