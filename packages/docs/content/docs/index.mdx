@@ -1,36 +1,63 @@
 ---
 title: Introduction
-description: The runtime, its modules, and the available integration paths.
+description: Understand ETSC's design goals, the roles of Effect and Cordis, and its current capabilities and limits.
 ---
 
-# effect-ts-cordis
+**ETSC is a composable agent framework built on Effect, inspired by Cordis's plugin architecture.**
 
-`effect-ts-cordis` is an Effect v4 plugin runtime. A service dependency graph manages plugin loading and unloading. A Cordis compatibility layer connects existing Cordis plugins to the same runtime.
+It organizes model integrations, tools, prompts, and session management into plugins. A shared runtime manages their dependencies, lifecycles, and resource cleanup. Developers can compose these capabilities for their applications and integrate existing Cordis and DSH plugins.
 
-## Modules
+## The problem ETSC addresses
 
-Start with the motivation, then follow the runtime's service bindings.
+Agent applications grow as requirements change. Adding a tool may require a storage service. Configuring different agents requires control over which tools each agent can access. Replacing a plugin requires cleanup of its previous instance, event listeners, and background tasks.
 
-[Why implement Cordis with Effect](/docs/why) discusses temporal and spatial composition, what Effect provides, and the remaining responsibilities of the plugin engine.
+These capabilities depend on each other and have their own lifecycles. As an application grows, manually ordering initialization, passing services, and maintaining cleanup logic makes changes and debugging more expensive.
 
-1. [Registry](/docs/registry): provide, read, and withdraw a service binding.
-2. [Quick start](/docs/quickstart) shows how to return a service object and let Bun infer dependencies from `yield*`.
-3. [Instance lifecycle](/docs/lifecycle): wait, unload, and recover as bindings change.
-4. [Events and configuration](/docs/services-events-config): scope listeners to an activation and merge configuration by service.
+ETSC uses plugins to describe capabilities and their dependencies. The runtime coordinates their execution:
 
-The [Cordis bridge](/docs/cordis-bridge) lets existing plugins use the same Registry. The [profile host](/docs/profile) assembles native plugins from patch files. [Architecture](/docs/architecture) places these paths in their respective layers.
+- Activate plugins when their dependencies are ready.
+- When a dependency is withdrawn, wait for its consumers to unload before completing the provider's cleanup.
+- Reactivate waiting plugins when their dependencies return.
+- Release resources owned by a plugin when it unloads.
 
-## Packages
+Models, tools, and session capabilities can then be implemented independently and composed as needed, following the same lifecycle rules.
 
-| Package | Purpose |
-| --- | --- |
-| `@etsc/core` | Native Effect APIs and the Cordis bridge. |
-| `@etsc/bun-plugin` | Workspace plugin that generates runtime requirements from TypeScript types when Bun loads or builds a module. |
-| `@etsc/loader` | Workspace package that reads profiles and mounts plugin graphs. |
-| `effect-ts-cordis` | The original package name, forwarding existing import paths. |
+## Why this design
 
-For the core runtime, install `@etsc/core` and Effect v4.
+The components of an agent application change. Model providers can be replaced, new tools added, and session storage migrated from memory to a persistent implementation. ETSC aims to support these changes through plugin replacement and composition, with application code depending on explicit service interfaces.
 
-```sh
-bun add @etsc/core 'effect@^4.1.4'
-```
+Cordis's plugin architecture provides a way to organize these capabilities. Plugins provide and consume services, and the runtime manages their lifecycles as dependencies change. Effect supplies the execution, dependency, error-handling, and resource-management mechanisms needed to implement this behavior.
+
+ETSC combines the two. It manages dynamic plugin activation, unloading, and recovery, while Effect's Scope handles cleanup registration and execution. Plugin authors still define how resources are released, but do not need to maintain their own cleanup execution mechanism.
+
+## The role of Effect
+
+Effect is ETSC's implementation foundation. It expresses computations, service dependencies, and errors, and manages asynchronous tasks and resources.
+
+When a plugin opens a connection, registers a listener, or starts a background task, it can attach cleanup to its owning Scope. When the plugin leaves that lifecycle phase, the runtime closes the Scope and runs those cleanup operations.
+
+Scope defines the resource boundary. ETSC's plugin Instance and service Registry coordinate when a plugin can start and how it responds to dependency changes.
+
+## The role of Cordis
+
+Cordis is the main source of ETSC's plugin design ideas: providing and consuming services, dependency-driven lifecycles, plugin composition, service isolation, and configuration interception.
+
+ETSC implements these runtime mechanisms with Effect. It also provides a Cordis compatibility layer so existing plugins can continue to access services and register side effects through the `ctx` interface.
+
+New plugins can use the native Effect interfaces. Existing Cordis plugins can integrate within the supported compatibility scope and share services and lifecycle management with native plugins.
+
+## The role of DSH
+
+DeepSeek Harness (DSH) provides agent application implementations and a plugin ecosystem, including model integrations, agent loops, tools, and sessions.
+
+ETSC integrates with DSH and uses it for compatibility verification. Applications can use ETSC's native Agent Runtime, load verified DSH plugins, or combine the two through adapters.
+
+For example, DSH tools and native tools can enter the same tool registry for an agent to call. Specific bridge modules handle service sharing and data conversion in mixed runtimes.
+
+## Current capabilities and limits
+
+ETSC currently implements a plugin kernel, a Cordis compatibility layer, configuration-driven plugin loading and hot reload, and a native Agent Runtime. The native runtime includes model integration interfaces, tools, system prompts, AgentLoop, and session management. Session persistence and optional context compaction are provided as plugins. The repository also includes examples that run DSH core plugins and mixed runtimes.
+
+ETSC is designed for production applications and is currently distributed through the alpha channel. Compatibility is defined by specific versions, tests, and verified scenarios. Some Cordis and DSH behaviors have documented differences.
+
+The native runtime and DSH runtime require explicit adapters. For example, the current context compaction plugin handles native sessions and does not accept DSH message records. Applications using mixed runtimes need to check the data contracts and supported scope of their chosen modules.
