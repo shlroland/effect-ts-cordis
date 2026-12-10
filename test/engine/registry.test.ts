@@ -99,6 +99,39 @@ describe("Registry", () => {
     }))
   })
 
+  test("releasing one ticket keeps the other ticket on the same generation", async () => {
+    await Effect.runPromise(Effect.gen(function*() {
+      const registry = yield* Registry.make
+      const realm = Registry.DefaultRealm
+      const id = InstanceId.makeInstanceId()
+      const first = yield* Deferred.make<void>()
+      const second = yield* Deferred.make<void>()
+      yield* registry.provide(Database, { query: () => "ok" }, realm)
+      for (const unloaded of [first, second]) yield* registry.registerDependent(Database, { id, unloaded }, realm)
+      yield* Deferred.succeed(second, void 0)
+      yield* registry.unregisterDependent({ tag: Database, realm, unloaded: second }, { id })
+      expect(Option.isSome(yield* registry.bindingForDependent(Database, realm, id))).toBe(true)
+      const withdrawal = yield* registry.unregister(Database, realm).pipe(
+        Effect.andThen(Deferred.isDone(first)),
+        Effect.forkChild({ startImmediately: true })
+      )
+      yield* Deferred.succeed(first, void 0)
+      expect(yield* Fiber.join(withdrawal)).toBe(true)
+    }))
+  })
+
+  test("only a successful realm move wakes Registry subscribers", async () => {
+    await Effect.runPromise(Effect.gen(function*() {
+      const registry = yield* Registry.make
+      const generation = yield* registry.provide(Database, { query: () => "ok" }, "A")
+      yield* registry.moveBinding(Database.key, "A", "B", generation + 1)
+      expect(yield* Stream.runHead(registry.changes)).toEqual(Option.some(1))
+      yield* registry.moveBinding(Database.key, "A", "B", generation)
+      expect(yield* Stream.runHead(registry.changes)).toEqual(Option.some(2))
+      expect((yield* registry.get(Database, "B")).query("")).toBe("ok")
+    }))
+  })
+
   test("second provide on the same realm fails with ServiceAlreadyRegistered", () => {
     run(Effect.gen(function*() {
       const registry = yield* Registry.make

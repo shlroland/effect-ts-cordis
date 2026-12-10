@@ -176,14 +176,19 @@ export const supervise = (
       // Tickets before fork(activeScope): LIFO close runs close(active) first.
       yield* registerDependents(registry, child, node.requirements, ctx).pipe(Scope.provide(lifetime))
       const activeScope = yield* Scope.fork(lifetime)
-      const view = yield* Effect.exit(snapshot(registry, node.requirements, ctx, child.id))
+      const view = yield* Effect.exit(Effect.option(snapshot(registry, node.requirements, ctx, child.id)))
       if (Exit.isFailure(view)) {
+        yield* Scope.close(lifetime, view)
+        if (Cause.hasInterruptsOnly(view.cause)) return yield* Effect.failCause(view.cause)
+        return yield* failAndWait(registry, child, view.cause)
+      }
+      if (Option.isNone(view.value)) {
         yield* Scope.close(lifetime, Exit.void)
         yield* child.transition("Pending")
         yield* child.reload.complete(Exit.void)
         return
       }
-      const committed = view.value
+      const committed = view.value.value
 
       let exit = yield* Effect.exit(
         load(registry, node, activeScope, committed, ctx, events, child)
@@ -204,14 +209,18 @@ export const supervise = (
         if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause)
         yield* child.transition("Unloading")
         // Cordis `_unload`: wait owned-slot dependents before own effect disposers.
-        yield* registry.awaitOwnerDependents(child.id)
-        // Nested `ctx.use` children are Instance forks, not lifetime effects — dispose
-        // them before completing inject tickets so ancestor L-Unload retains services.
-        const nested = yield* child.children
-        for (const kid of nested) {
-          yield* dispose(kid).pipe(Effect.provideService(Registry.Registry, registry as RegistryService))
-        }
-        const closed = yield* Effect.exit(Scope.close(lifetime, exit))
+        const closed = yield* registry.withOwnerDrain(
+          child.id,
+          Effect.gen(function*() {
+            // Nested `ctx.use` children are Instance forks, not lifetime effects — dispose
+            // them before completing inject tickets so ancestor L-Unload retains services.
+            const nested = yield* child.children
+            for (const kid of nested) {
+              yield* dispose(kid).pipe(Effect.provideService(Registry.Registry, registry as RegistryService))
+            }
+            return yield* Effect.exit(Scope.close(lifetime, exit))
+          })
+        )
         if (Exit.isFailure(closed)) yield* Effect.logError(closed.cause)
         if (Exit.isSuccess(exit)) {
           yield* child.transition("Pending")

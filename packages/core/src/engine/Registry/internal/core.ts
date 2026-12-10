@@ -21,6 +21,11 @@ export class ServiceAlreadyRegistered
   })
 {}
 
+export class ServiceOwnerDraining extends Schema.TaggedError<ServiceOwnerDraining>()("ServiceOwnerDraining", {
+  key: Schema.String,
+  ownerName: Schema.String
+}) {}
+
 export class ServiceOwnerMismatch extends Schema.TaggedError<ServiceOwnerMismatch>()("ServiceOwnerMismatch", {
   key: Schema.String
 }) {}
@@ -61,7 +66,7 @@ interface Slot extends Binding<unknown> {
   retiring: boolean
   readonly dependents: Map<
     InstanceId.InstanceId,
-    { readonly unloaded: Deferred.Deferred<void>; readonly realm: Realm.RealmLabel }
+    Map<Deferred.Deferred<void>, Realm.RealmLabel>
   >
 }
 
@@ -80,6 +85,7 @@ export interface Registry {
   /**
    * Register `value` at (`realm`, `tag.key`).
    * Fails with {@link ServiceAlreadyRegistered} if the slot is occupied by another owner.
+   * Fails with {@link ServiceOwnerDraining} throughout owner teardown, including cleanup.
    * Same owner → in-place replace (returns the new binding generation).
    * Cross-owner replace = `unregister` then `provide`.
    */
@@ -88,7 +94,7 @@ export interface Registry {
     value: S,
     realm?: Realm.RealmLabel,
     owner?: ServiceOwner
-  ) => Effect.Effect<number, ServiceAlreadyRegistered>
+  ) => Effect.Effect<number, ServiceAlreadyRegistered | ServiceOwnerDraining>
   /**
    * Cordis `provide` withdraw: generation from {@link provide}'s return value.
    * Superseded generations only await dependents snapshotted at replace time.
@@ -166,6 +172,11 @@ export interface Registry {
   readonly awaitOwnerDependents: (
     ownerId: InstanceId.InstanceId
   ) => Effect.Effect<void>
+  /** Drain existing dependents and keep the owner closed to publication throughout cleanup. */
+  readonly withOwnerDrain: <A, E, R>(
+    ownerId: InstanceId.InstanceId,
+    cleanup: Effect.Effect<A, E, R>
+  ) => Effect.Effect<A, E, R>
 }
 
 /** Effect Context tag for the app-scoped Registry (one per runtime tree). */
@@ -178,6 +189,7 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
   const notify = changes.notify
   const realms = new Map<Realm.RealmLabel, Map<string, Slot>>()
   const slotsByGeneration = new Map<number, { readonly key: string; readonly slot: Slot }>()
+  const ownerDrains = new Map<InstanceId.InstanceId, number>()
   let generation = 0
 
   const current = (realm: Realm.RealmLabel, key: string) => realms.get(realm)?.get(key)
@@ -191,7 +203,10 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
   const provide: Registry["provide"] = (tag, value, label, owner) =>
     Effect.gen(function*() {
       const realm = Realm.resolveRealm(label)
-      const id = yield* Effect.suspend(() => {
+      const id = yield* Effect.suspend((): Effect.Effect<number, ServiceAlreadyRegistered | ServiceOwnerDraining> => {
+        if (owner !== undefined && ownerDrains.has(owner.id)) {
+          return Effect.fail(new ServiceOwnerDraining({ key: tag.key, ownerName: owner.name }))
+        }
         let slots = realms.get(realm)
         const previous = slots?.get(tag.key)
         if (Predicate.isNotNullish(previous)) {
@@ -271,7 +286,7 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
     })
 
   function awaitDependents(slots: ReadonlyArray<Slot>) {
-    const waiting = slots.flatMap((slot) => [...slot.dependents.values()].map(({ unloaded }) => unloaded))
+    const waiting = slots.flatMap((slot) => [...slot.dependents.values()].flatMap((tickets) => [...tickets.keys()]))
     return Effect.forEach(waiting, Deferred.await, { concurrency: "unbounded", discard: true })
   }
 
@@ -298,6 +313,35 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
     }).pipe(Effect.uninterruptible)
   }
 
+  const withOwnerDrain: Registry["withOwnerDrain"] = (ownerId, cleanup) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        ownerDrains.set(ownerId, (ownerDrains.get(ownerId) ?? 0) + 1)
+        const slots: Array<Slot> = []
+        for (const { slot } of slotsByGeneration.values()) {
+          if (slot.owner?.id === ownerId) {
+            slot.retiring = true
+            slots.push(slot)
+          }
+        }
+        return slots
+      }),
+      (slots) =>
+        Effect.gen(function*() {
+          if (slots.length > 0) {
+            yield* notify()
+            yield* awaitDependents(slots)
+          }
+          return yield* cleanup
+        }),
+      () =>
+        Effect.sync(() => {
+          const remaining = ownerDrains.get(ownerId)! - 1
+          if (remaining === 0) ownerDrains.delete(ownerId)
+          else ownerDrains.set(ownerId, remaining)
+        })
+    )
+
   return {
     provide,
     lookupBinding,
@@ -311,9 +355,11 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
         return Option.none()
       }),
     moveBinding: (key, from, to, generation) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         const slot = current(from, key)
-        if (from === to || slot?.generation !== generation || slot.retiring || current(to, key) !== undefined) return
+        if (
+          from === to || slot?.generation !== generation || slot.retiring || current(to, key) !== undefined
+        ) return Effect.void
         const source = realms.get(from)
         source?.delete(key)
         if (source?.size === 0) realms.delete(from)
@@ -324,7 +370,8 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
         }
         slot.realm = to
         target.set(key, slot)
-      }),
+        return notify()
+      }).pipe(Effect.uninterruptible),
     get,
     set,
     withdrawAtGeneration: (tag, label, id) => withdraw(Realm.resolveRealm(label), tag.key, id),
@@ -335,7 +382,9 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
       Effect.sync(() => {
         const slot = current(Realm.resolveRealm(label), tag.key)
         if (slot !== undefined && !slot.retiring) {
-          slot.dependents.set(dependent.id, { unloaded: dependent.unloaded, realm: slot.realm })
+          const tickets = slot.dependents.get(dependent.id)
+          if (tickets === undefined) slot.dependents.set(dependent.id, new Map([[dependent.unloaded, slot.realm]]))
+          else tickets.set(dependent.unloaded, slot.realm)
         }
       }),
     unregisterDependent: (ticket, child) =>
@@ -343,9 +392,10 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
         for (const [generation, entry] of slotsByGeneration) {
           if (entry.key !== ticket.tag.key) continue
           const { slot } = entry
-          const registration = slot.dependents.get(child.id)
-          if (registration?.realm !== ticket.realm || registration.unloaded !== ticket.unloaded) continue
-          slot.dependents.delete(child.id)
+          const tickets = slot.dependents.get(child.id)
+          if (tickets?.get(ticket.unloaded) !== ticket.realm) continue
+          tickets.delete(ticket.unloaded)
+          if (tickets.size === 0) slot.dependents.delete(child.id)
           if (slot.dependents.size === 0 && current(slot.realm, entry.key) !== slot && !slot.retiring) {
             slotsByGeneration.delete(generation)
           }
@@ -358,30 +408,16 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
         const slot = current(realm, tag.key)
         if (slot?.dependents.has(id)) return binding<S>(slot)
         for (const entry of slotsByGeneration.values()) {
-          if (entry.key === tag.key && entry.slot.dependents.get(id)?.realm === realm) {
+          const tickets = entry.slot.dependents.get(id)
+          if (entry.key === tag.key && tickets !== undefined && [...tickets.values()].includes(realm)) {
             return binding<S>(entry.slot)
           }
         }
         return Option.none()
       }),
     notify,
-    awaitOwnerDependents: (ownerId) =>
-      Effect.gen(function*() {
-        const slots = yield* Effect.sync(() => {
-          const slots: Array<Slot> = []
-          for (const { slot } of slotsByGeneration.values()) {
-            if (slot.owner?.id === ownerId) {
-              slot.retiring = true
-              slots.push(slot)
-            }
-          }
-          return slots
-        })
-        if (slots.length > 0) {
-          yield* notify()
-          yield* awaitDependents(slots)
-        }
-      })
+    awaitOwnerDependents: (ownerId) => withOwnerDrain(ownerId, Effect.void),
+    withOwnerDrain
   } satisfies Registry
 })
 

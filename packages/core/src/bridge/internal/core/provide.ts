@@ -53,10 +53,14 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
           status: fiber.status,
           isolated: HashMap.has(engineContext.isolateMap, name),
           ...(check === undefined ? {} : { check })
-        }).pipe(Effect.catchTag("ServiceAlreadyRegistered", (error) =>
-          Effect.die(
-            new Error(`service "${name}" has been registered at <${error.ownerName ?? "unknown"}>`, { cause: error })
-          )))
+        }).pipe(Effect.catchTags({
+          ServiceOwnerDraining: (error) =>
+            Effect.die(new Error("cannot create effect on inactive context", { cause: error })),
+          ServiceAlreadyRegistered: (error) =>
+            Effect.die(
+              new Error(`service "${name}" has been registered at <${error.ownerName ?? "unknown"}>`, { cause: error })
+            )
+        }))
       )
       const disposeEffect = Effect.runSync(Effect.cached(registry.withdrawAtGeneration(tag, realm, generation)))
 

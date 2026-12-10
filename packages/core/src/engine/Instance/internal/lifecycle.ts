@@ -190,17 +190,17 @@ export const make = Effect.fnUntraced(function*(
     }
     // Keep owned services available until consumers finish their cleanup.
     const registry = Option.isSome(ownerRegistry) ? ownerRegistry : yield* Effect.serviceOption(Registry.Registry)
-    if (Option.isSome(registry)) {
-      yield* registry.value.awaitOwnerDependents(id)
-    }
-    if ((yield* status) === "Active") {
-      yield* transition("Unloading").pipe(Effect.ignore)
-    }
-    yield* announceDispose
-    // Let lifecycle subscribers observe the status changes before Scope.close.
-    yield* Effect.yieldNow
-    yield* Effect.yieldNow
-    yield* Scope.close(scope, Exit.void)
+    const close = Effect.gen(function*() {
+      if ((yield* status) === "Active") {
+        yield* transition("Unloading").pipe(Effect.ignore)
+      }
+      yield* announceDispose
+      // Let lifecycle subscribers observe the status changes before Scope.close.
+      yield* Effect.yieldNow
+      yield* Effect.yieldNow
+      yield* Scope.close(scope, Exit.void)
+    })
+    yield* Option.isSome(registry) ? registry.value.withOwnerDrain(id, close) : close
   })
 
   const disposeEffect = Effect.uninterruptibleMask((restore) =>
