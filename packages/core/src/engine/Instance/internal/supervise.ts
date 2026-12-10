@@ -3,7 +3,7 @@ import * as EngineContext from "../../EngineContext.ts"
 import type * as Events from "../../Events.ts"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
-import type { DependentTicket, Registry as RegistryService } from "../../Registry/internal/core.ts"
+import type { Registry as RegistryService } from "../../Registry/internal/core.ts"
 import { type CommittedView, isStale, missingKeys, snapshot } from "./committed.ts"
 import { dispose, type Instance, isDisposeRequested, isHoldRetry } from "./lifecycle.ts"
 import { load } from "./load.ts"
@@ -69,37 +69,56 @@ const waitReady = (
     )
   })
 
-const registerDependent = Effect.fnUntraced(
-  function*(
-    registry: RegistryService,
-    child: Instance,
-    node: PluginNode<any, any, any>,
-    ctx: EngineContext.EngineContext
-  ) {
-    const tickets: Array<DependentTicket> = yield* Effect.forEach(node.requirements, (tag) =>
-      Effect.gen(function*() {
-        const unloaded = yield* Deferred.make<void>()
-        const realm = EngineContext.realmFor(ctx, tag.pluginKey)
-        yield* registry.registerDependent(tag, {
-          id: child.id,
-          unloaded
-        }, realm)
-        return { tag, unloaded, realm }
-      }), { concurrency: "unbounded" })
-    return tickets
+const awaitRequirements = Effect.fnUntraced(
+  function*(registry: RegistryService, child: Instance, requirements: Requirements, ctx: EngineContext.EngineContext) {
+    const ready = waitReady(registry, child, requirements, ctx)
+    while (true) {
+      const depsReady = yield* Effect.raceFirst(
+        Effect.as(ready, true),
+        Effect.as(child.reload.wait, false)
+      )
+      if (depsReady) break
+      yield* child.reload.begin
+      const missing = yield* missingKeys(registry, requirements, ctx)
+      // Deps are ready and a newer config is queued. Load it; do not settle the update yet.
+      if (missing.length === 0) break
+      yield* child.updateWaitReason(`waiting for service ${missing.join(", ")}`)
+      if ((yield* child.status) === "Failed") yield* child.transition("Pending")
+      yield* child.reload.complete(Exit.void)
+    }
   }
 )
 
-/** Idempotent: safe if Scope finalizer already ran (dispose) or supervise closed lifetime. */
-const completeTicket = Effect.fnUntraced(
-  function*(registry: RegistryService, child: Instance, ticket: DependentTicket) {
-    if (!(yield* Deferred.isDone(ticket.unloaded))) {
-      // Signal Registry.unregister waiters that this dependent finished unloading.
-      yield* Deferred.succeed(ticket.unloaded, void 0)
-    }
-    yield* registry.unregisterDependent(ticket, child)
+const failAndWait = Effect.fnUntraced(
+  function*(registry: RegistryService, child: Instance, cause: Cause.Cause<unknown>) {
+    reportLoadFailure(child, cause)
+    yield* child.transition("Failed", cause)
+    yield* child.reload.complete(Exit.failCause(cause))
+    const retry = registry.changes.pipe(Stream.drop(1), Stream.take(1), Stream.runDrain)
+    yield* isHoldRetry(child) ? child.reload.wait : Effect.raceFirst(child.reload.wait, retry)
   }
 )
+
+const registerDependents = (
+  registry: RegistryService,
+  child: Instance,
+  requirements: Requirements,
+  ctx: EngineContext.EngineContext
+) =>
+  Effect.forEach(requirements, (tag) =>
+    Effect.acquireRelease(
+      Effect.gen(function*() {
+        const unloaded = yield* Deferred.make<void>()
+        const realm = EngineContext.realmFor(ctx, tag.pluginKey)
+        yield* registry.registerDependent(tag, { id: child.id, unloaded }, realm)
+        return { tag, unloaded, realm }
+      }),
+      (ticket) =>
+        Effect.gen(function*() {
+          yield* Deferred.succeed(ticket.unloaded, void 0)
+          yield* registry.unregisterDependent(ticket, child)
+        })
+    ), { discard: true })
 
 /**
  * Per-node lifecycle loop:
@@ -123,20 +142,13 @@ export const supervise = (
     Effect.gen(function*() {
       // Cordis `_reload` yields once before execute, so update() calls in the same turn land first.
       yield* Effect.promise(() => Promise.resolve())
-      const ready = waitReady(registry, child, node.requirements, ctx)
-      while (true) {
-        const depsReady = yield* Effect.raceFirst(
-          Effect.as(ready, true),
-          Effect.as(child.reload.wait, false)
-        )
-        if (depsReady) break
-        const missing = yield* missingKeys(registry, node.requirements, ctx)
-        yield* child.reload.begin
-        // Deps are ready and a newer config is queued. Load it; do not settle the update yet.
-        if (missing.length === 0) break
-        yield* child.updateWaitReason(`waiting for service ${missing.join(", ")}`)
+      const ready = yield* Effect.exit(awaitRequirements(registry, child, node.requirements, ctx))
+      if (Exit.isFailure(ready)) {
+        if (Cause.hasInterruptsOnly(ready.cause)) return yield* Effect.failCause(ready.cause)
+        yield* clearWaitReason(child)
         if ((yield* child.status) === "Failed") yield* child.transition("Pending")
-        yield* child.reload.complete(Exit.void)
+        yield* child.reload.begin
+        return yield* failAndWait(registry, child, ready.cause)
       }
       yield* child.reload.begin
 
@@ -153,12 +165,7 @@ export const supervise = (
 
       const lifetime = yield* Scope.fork(child.scope)
       // Tickets before fork(activeScope): LIFO close runs close(active) first.
-      const tickets = yield* registerDependent(registry, child, node, ctx)
-      yield* Effect.forEach(
-        tickets,
-        (ticket) => Scope.addFinalizer(lifetime, completeTicket(registry, child, ticket)),
-        { concurrency: 1 }
-      )
+      yield* registerDependents(registry, child, node.requirements, ctx).pipe(Scope.provide(lifetime))
       const activeScope = yield* Scope.fork(lifetime)
       const view = yield* Effect.exit(snapshot(registry, node.requirements, ctx, child.id))
       if (Exit.isFailure(view)) {
@@ -192,12 +199,7 @@ export const supervise = (
           yield* child.transition("Pending")
           return
         }
-        reportLoadFailure(child, exit.cause)
-        yield* child.transition("Failed", exit.cause)
-        yield* child.reload.complete(exit)
-        const retry = registry.changes.pipe(Stream.drop(1), Stream.take(1), Stream.runDrain)
-        yield* isHoldRetry(child) ? child.reload.wait : Effect.raceFirst(child.reload.wait, retry)
-        return
+        return yield* failAndWait(registry, child, exit.cause)
       }
 
       yield* child.transition("Unloading")
