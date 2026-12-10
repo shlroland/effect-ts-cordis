@@ -77,16 +77,20 @@ const waitReady = (
   })
 
 const awaitRequirements = Effect.fnUntraced(
-  function*(registry: RegistryService, child: Instance, requirements: Requirements, ctx: EngineContext.EngineContext) {
-    const ready = waitReady(registry, child, requirements, ctx)
+  function*(
+    registry: RegistryService,
+    child: Instance,
+    node: PluginNode<any, any, any>,
+    ctx: EngineContext.EngineContext
+  ) {
     while (true) {
       const depsReady = yield* Effect.raceFirst(
-        Effect.as(ready, true),
+        Effect.as(waitReady(registry, child, node.requirements, ctx), true),
         Effect.as(child.reload.wait, false)
       )
       if (depsReady) break
       yield* child.reload.begin
-      const missing = yield* missingKeys(registry, requirements, ctx)
+      const missing = yield* missingKeys(registry, node.requirements, ctx)
       // Deps are ready and a newer config is queued. Load it; do not settle the update yet.
       if (missing.length === 0) break
       yield* child.updateWaitReason(`waiting for service ${missing.join(", ")}`)
@@ -165,7 +169,7 @@ export const supervise = (
     Effect.gen(function*() {
       // Cordis `_reload` yields once before execute, so update() calls in the same turn land first.
       yield* Effect.promise(() => Promise.resolve())
-      const ready = yield* Effect.exit(awaitRequirements(registry, child, node.requirements, ctx))
+      const ready = yield* Effect.exit(awaitRequirements(registry, child, node, ctx))
       if (Exit.isFailure(ready)) {
         if (Cause.hasInterruptsOnly(ready.cause)) return yield* Effect.failCause(ready.cause)
         yield* clearWaitReason(child)
