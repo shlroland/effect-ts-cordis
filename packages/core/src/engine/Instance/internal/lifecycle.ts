@@ -40,7 +40,7 @@ const AllowTransitionRecord: Record<InstanceStatus, Array<InstanceStatus>> = {
   // without publishing Active.
   Loading: ["Active", "Failed", "Pending", "Unloading"],
   Active: ["Unloading"],
-  Unloading: ["Pending", "Loading"],
+  Unloading: ["Pending", "Loading", "Failed"],
   Failed: ["Loading", "Pending"],
   Disposed: []
 }

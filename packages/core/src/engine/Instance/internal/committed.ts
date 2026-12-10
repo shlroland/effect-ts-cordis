@@ -68,7 +68,10 @@ export const isStale = (
       if (tearingDown) {
         return true
       }
-      if (entry.generation !== binding.value.generation) {
+      if (
+        entry.generation !== binding.value.generation ||
+        !(yield* Effect.isSuccess(registry.get(entry.tag, realm, { strict: true })))
+      ) {
         return true
       }
     }
