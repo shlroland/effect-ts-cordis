@@ -68,4 +68,4 @@ yield* registry.get(Database) // ServiceNotFound
 
 依赖方如何登记、如何等待，是下一章插件图和再下一章实例生命周期的内容。默认的 `get` 只要格子里还有值就能读到。`strict: true` 会在 owner 处于 `Loading`、`Pending` 或 `Failed` 时把这次读取当成 `ServiceNotFound`；`Unloading` 期间仍然读得到，好让依赖方把当前值用完。
 
-下一步写插件如何在启动时自己 `provide`，并在图里声明要等待哪些键：[插件图](/zh/docs/quickstart)。
+下一步写插件如何在启动时自己 `provide`，并在图里声明要等待哪些键：[插件图](/zh/docs/plugin-graphs)。

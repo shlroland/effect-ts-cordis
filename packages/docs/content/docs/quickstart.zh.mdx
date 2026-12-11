@@ -1,84 +1,122 @@
 ---
-title: 插件图
-description: 用 yield* 读取插件依赖，让 Bun 推导运行时要等待的服务。
+title: 快速开始
+description: 通过 DeepSeek 的 OpenAI Responses 接口运行第一个可以调用工具的 Agent。
 ---
 
-# 插件图
+本教程接入真实的 DeepSeek 模型，让它调用 `uppercase` 工具，将 `hello etsc` 转成大写，再根据工具执行结果回复。
 
-[Registry](/zh/docs/registry) 只保存格子里的值。插件图决定谁来写入、谁在等待。`Plugin.effect` 成功返回后，运行时把返回值 `provide` 进该服务所在的 realm，并在这轮 Scope 结束时按 generation 撤回。
+模型请求使用 OpenAI Responses 协议。DeepSeek 提供的地址是 `https://api.deepseek.com/responses`，参见 [DeepSeek Responses 文档](https://api-docs.deepseek.com/guides/responses_api/)。
 
-仓库要求 Bun 1.4 或更高版本。先安装依赖，再运行完整示例：
+## 1. 安装依赖
+
+准备 Bun 1.4.4 或更新版本，以及可用的 DeepSeek API Key。运行示例会产生模型 API 调用费用。
 
 ```sh
-bun install
-bun examples/plugin-gen-demo.ts
+mkdir etsc-quickstart
+cd etsc-quickstart
+bun init -y
+bun add @etsc/core@1.2.0 @etsc/agent-runtime@0.1.0-alpha.1 @effect/ai-openai@4.1.4 effect@4.1.4
 ```
 
-示例启动内存 SQLite 数据库和 Bot 插件，调用 `Bot.ping()` 后输出 `pong`。退出 Effect Scope 时，SQLite 连接会关闭。
+`@etsc/core` 提供插件运行时，`@etsc/agent-runtime` 提供 Agent 服务，`@effect/ai-openai` 适配 Responses 接口。
 
-仓库已为 `examples/` 启用依赖推导。在这个工作区的其他 Bun 应用里，安装 `@etsc/core` 和 `effect`，把 `@etsc/bun-plugin` 和 TypeScript 6 加入开发依赖。做类型检查时，安装 `@types/bun` 并将 `"bun"` 加入 `compilerOptions.types`。在运行目录的 `bunfig.toml` 中配置预加载。
+## 2. 配置模型
 
-```toml
-preload = ["@etsc/bun-plugin"]
+在项目根目录创建 `.env`，填入自己的 API Key：
 
-[test]
-preload = ["@etsc/bun-plugin"]
+```dotenv title=".env"
+DEEPSEEK_API_KEY=your-api-key
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+DEEPSEEK_MODEL=deepseek-flash
 ```
 
-## 声明服务
+Bun 运行程序时自动读取 `.env`。将 `.env` 加入 `.gitignore`，不要提交凭据。
 
-`Plugin.service` 创建一个有类型的服务标识。插件提供者和消费者应从同一个模块导入该标识。
+`DEEPSEEK_BASE_URL` 填服务基础地址，不要附加 `/responses`；客户端会添加该路径。示例默认使用 `deepseek-flash` 的非思考模式，`store: false` 禁用服务端响应存储，会话历史由 ETSC 在后续请求中提供。
 
-```ts
-import { Plugin } from '@etsc/bun-plugin/auto'
-import { App } from '@etsc/core'
-import { Effect } from 'effect'
+## 3. 创建 Agent 与工具
 
-export const Database = Plugin.service('database')<{
-  readonly query: (sql: string) => Effect.Effect<string>
-}>()
-```
+将完整代码保存为 `index.ts`：
 
-## 提供服务并读取依赖
-
-`Plugin.effect` 的第一个参数决定服务实现的类型。插件正文可以直接返回对象，TypeScript 会根据 `Database` 接口推导出 `sql` 是字符串。
-
-```ts
-const DatabaseLive = Plugin.effect(Database, function*() {
-  return {
-    query: (sql) => Effect.succeed(`result for ${sql}`),
-  }
-})
-
-const Bot = Plugin.service('bot')<{
-  readonly ping: () => Effect.Effect<string>
-}>()
-
-const BotLive = Plugin.effect(Bot, function*() {
-  const database = yield* Database
-  return { ping: () => database.query('ping') }
-})
-```
-
-`yield* Database` 让 `Database` 出现在初始化函数的依赖类型里。Bun 加载模块时据此生成等待清单。宿主等到 `Database` 激活后才运行 `BotLive` 的初始化函数。
-
-## 组合并启动
-
-用 `Plugin.provide` 把提供者接到消费者，再用 `App.launch` 启动整张图。`Effect.scoped` 结束时会释放应用。
-
-```ts
-const AppLive = BotLive.pipe(Plugin.provide(DatabaseLive))
+```ts title="index.ts"
+import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
+import { Agents, Llm, memorySessionPersistencePlugin, plugin, Tools } from "@etsc/agent-runtime"
+import { App, Plugin } from "@etsc/core"
+import { Config, Console, Effect, Schema } from "effect"
+import { FetchHttpClient } from "effect/http"
 
 const program = Effect.scoped(Effect.gen(function*() {
-  const { registry } = yield* App.launch(AppLive, { name: 'example' })
-  const bot = yield* registry.get(Bot)
-  return yield* bot.ping()
+  const apiKey = yield* Config.Redacted("DEEPSEEK_API_KEY")
+  const apiUrl = yield* Config.String("DEEPSEEK_BASE_URL").pipe(Config.withDefault("https://api.deepseek.com"))
+  const model = yield* Config.String("DEEPSEEK_MODEL").pipe(Config.withDefault("deepseek-flash"))
+  const client = yield* OpenAiClient.make({ apiKey, apiUrl }).pipe(Effect.provide(FetchHttpClient.layer))
+  const app = yield* App.launch(Plugin.mergeAll(memorySessionPersistencePlugin(), plugin()))
+  const tools = yield* app.registry.get(Tools)
+  yield* tools.register({
+    name: "uppercase",
+    description: "Convert text to uppercase",
+    inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ text: Schema.String })),
+    run: ({ text }) =>
+      Effect.gen(function*() {
+        const result = text.toUpperCase()
+        yield* Console.log(`Tool uppercase: ${result}`)
+        return result
+      })
+  })
+
+  const llm = yield* app.registry.get(Llm)
+  yield* llm.registerProvider("deepseek", (model) =>
+    OpenAiLanguageModel.make({
+      model,
+      config: { store: false, reasoningModel: false, reasoning: { effort: "none" } }
+    }).pipe(Effect.provideService(OpenAiClient.OpenAiClient, client)))
+
+  const agents = yield* app.registry.get(Agents)
+  const agent = yield* agents.create({ provider: "deepseek", model })
+  const reply = yield* agent.send("Call the uppercase tool with hello etsc. Reply with only the tool result.")
+  yield* Console.log("Agent:", reply)
+  const history = yield* agent.session.history
+  yield* Console.log("Session events:", history.map((event) => event.kind).join(", "))
 }))
 
-const result = await Effect.runPromise(program)
-console.log(result)
+await Effect.runPromise(program.pipe(Effect.andThen(Console.log("Runtime closed."))))
 ```
 
-把这些 TypeScript 片段放在同一个文件里用 Bun 运行，会输出 `result for ping`。这里的 `Effect.runPromise` 位于应用边界。运行时库本身不会替调用方启动 Effect Runtime。
+`plugin()` 组合默认 Agent 服务，`memorySessionPersistencePlugin()` 提供内存会话存储。`App.launch` 等待插件就绪，随后通过 Registry 取得工具、模型和 Agent 服务。
 
-完整可运行代码见 [`examples/plugin-gen-demo.ts`](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/plugin-gen-demo.ts) 和 [`examples/NativePlugins.ts`](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/NativePlugins.ts)。
+`tools.register` 提供工具描述、输入 Schema 和执行函数。模型收到工具定义后决定调用参数；AgentLoop 校验参数、执行工具，再将结果提交给模型生成回复。终端中的 `Tool uppercase` 来自本地工具处理函数，可以用来确认工具确实执行了。
+
+`OpenAiClient` 配置地址与凭据，`OpenAiLanguageModel` 把 Responses 接口适配为 ETSC 使用的模型服务。`agents.create` 创建 Agent 及其会话，`agent.send` 等待一轮对话完成。
+
+## 4. 运行
+
+```sh
+bun index.ts
+```
+
+一次成功的工具调用输出类似：
+
+```text
+Tool uppercase: HELLO ETSC
+Agent: HELLO ETSC
+Session events: user, assistant, tool-result, assistant
+Runtime closed.
+```
+
+真实模型的回复文本和调用次数可能不同。确认出现 `Tool uppercase: HELLO ETSC`，并且会话中有 `tool-result`，即可确认模型发起了调用，运行时执行并记录了结果。
+
+程序退出 `Effect.scoped` 时释放 Agent、注册项和应用资源，然后打印 `Runtime closed.`。本例会话保存在内存中，退出后不保留历史。
+
+## 常见问题
+
+- 缺少 `DEEPSEEK_API_KEY`：检查 `.env` 是否位于运行命令的目录，并替换占位值。
+- 返回 401：检查 API Key 是否有效。
+- 返回 404 或模型不存在：检查基础地址和模型名称，确认服务支持 Responses 协议。
+- 返回 429：检查账户额度与请求限制。
+- 没有工具执行日志：模型可能直接回答了问题。保持提示词明确要求调用工具，并确认所选模型支持工具调用。
+
+## 继续开发
+
+修改发送给 Agent 的消息，让模型传入不同的文本；再修改工具 Schema 和处理函数，增加自己的能力。
+
+阅读[组合插件](/zh/docs/plugin-graphs)了解服务与依赖声明，或阅读[实例生命周期](/zh/docs/lifecycle)了解插件停止与恢复。

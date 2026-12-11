@@ -83,6 +83,15 @@
         "effect": "^4.1.4",
       },
     },
+    "examples/quickstart": {
+      "name": "@etsc/quickstart-example",
+      "dependencies": {
+        "@effect/ai-openai": "4.1.4",
+        "@etsc/agent-runtime": "workspace:*",
+        "@etsc/core": "workspace:*",
+        "effect": "^4.1.4",
+      },
+    },
     "packages/agent-headless": {
       "name": "@etsc/agent-headless",
       "version": "0.1.0-alpha.1",
@@ -539,6 +548,8 @@
     "@etsc/mixed-runtime-example": ["@etsc/mixed-runtime-example@workspace:examples/mixed-runtime"],
 
     "@etsc/mixed-runtime-plugins": ["@etsc/mixed-runtime-plugins@workspace:examples/mixed-runtime/runtime"],
+
+    "@etsc/quickstart-example": ["@etsc/quickstart-example@workspace:examples/quickstart"],
 
     "@etsc/session-persistence": ["@etsc/session-persistence@workspace:packages/session-persistence"],
 
