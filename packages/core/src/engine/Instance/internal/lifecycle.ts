@@ -1,18 +1,6 @@
-import {
-  type Cause,
-  Context,
-  Deferred,
-  Effect,
-  Exit,
-  Option,
-  Predicate,
-  PubSub,
-  Ref,
-  Schema,
-  Scope,
-  Stream
-} from "effect"
+import { type Cause, Deferred, Effect, Exit, Option, Predicate, PubSub, Ref, Schema, Scope, Stream } from "effect"
 import * as Registry from "../../Registry/internal/core.ts"
+import { Cleanup, CurrentCleanup } from "./current.ts"
 import * as InstanceId from "./id.ts"
 import { makeReload } from "./reload.ts"
 
@@ -74,9 +62,6 @@ type StatusTap = (from: InstanceStatus, to: InstanceStatus) => void
 
 // The Cordis facade attaches its own Promise-based dispose to the same object.
 const lifecycleControls = Symbol("Instance.lifecycleControls")
-const ClosingScopes = Context.Reference<ReadonlySet<Scope.Scope>>("effect-ts-cordis/Instance/ClosingScopes", {
-  defaultValue: () => new Set()
-})
 
 export interface Instance {
   readonly id: InstanceId.InstanceId
@@ -102,6 +87,7 @@ export interface Instance {
   readonly updateWaitReason: (reason: string | Option.Option<string>) => Effect.Effect<void>
   readonly [lifecycleControls]: {
     readonly dispose: Effect.Effect<void>
+    readonly disposeAsChild: Effect.Effect<void>
     readonly isDisposing: () => boolean
     readonly requestDispose: () => void
     readonly isDisposeRequested: () => boolean
@@ -126,6 +112,19 @@ export const setHoldRetry = (instance: Instance, hold: boolean): void => instanc
 export const isHoldRetry = (instance: Instance): boolean => instance[lifecycleControls].isHoldRetry()
 
 export const dispose = (instance: Instance): Effect.Effect<void> => instance[lifecycleControls].dispose
+
+const containsCleanup = Effect.fnUntraced(function*(children: ReadonlyArray<Instance>, cleanup: Cleanup) {
+  const pending = [...children]
+  const visited = new Set<Instance>()
+  while (pending.length > 0) {
+    const child = pending.pop()!
+    if (visited.has(child)) continue
+    if (cleanup.contains(child.scope)) return true
+    visited.add(child)
+    for (const nested of yield* child.children) pending.push(nested)
+  }
+  return false
+})
 
 export const make = Effect.fnUntraced(function*(
   options: CreateInstanceOptions
@@ -153,7 +152,7 @@ export const make = Effect.fnUntraced(function*(
   let statusTaps: Array<StatusTap> = []
   let disposeRequested = false
   let holdRetry = options.holdRetry ?? false
-  let disposal: Deferred.Deferred<void> | undefined
+  let disposal: { readonly completion: Deferred.Deferred<void>; readonly cleanup: Cleanup } | undefined
 
   const publishState = (next: InstanceState) => {
     state = next
@@ -191,7 +190,7 @@ export const make = Effect.fnUntraced(function*(
   const disposeInstance = Effect.gen(function*() {
     if ((yield* status) === "Disposed") return
     const siblings = yield* children
-    const exits = yield* Effect.forEach(siblings, (child) => Effect.exit(dispose(child)), {
+    const exits = yield* Effect.forEach(siblings, (child) => Effect.exit(child[lifecycleControls].disposeAsChild), {
       concurrency: siblings.length
     })
     yield* Ref.update(childrenRef, (registered) => {
@@ -220,44 +219,40 @@ export const make = Effect.fnUntraced(function*(
     return yield* Exit.asVoidAll(exits)
   })
 
-  const disposeEffect = Effect.uninterruptibleMask((restore) =>
-    Effect.gen(function*() {
-      const chain = yield* ClosingScopes
-      const fromCleanup = chain.has(scope)
-      disposeRequested = true
-      // Disposed can be announced while Scope finalizers are still running.
-      if (disposal !== undefined) {
-        if (fromCleanup) return
-        return yield* restore(Deferred.await(disposal))
-      }
-      const completion = Deferred.makeUnsafe<void>()
-      disposal = completion
-      const closing = fromCleanup ? new Set<Scope.Scope>() : new Set(chain)
-      // A separately started child can already be cleaning up when its parent joins.
-      for (
-        let owner: Scope.Scope | undefined = scope;
-        owner !== undefined && !closing.has(owner);
-        owner = owner.parent
-      ) {
-        closing.add(owner)
-      }
-      const run = disposeInstance.pipe(
-        Effect.provideService(ClosingScopes, closing),
-        Effect.onExit((exit) =>
-          Effect.sync(() => {
-            disposal = undefined
-            Deferred.doneUnsafe(completion, exit)
-          })
+  const disposeEffect = (cascade: boolean) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function*() {
+        const caller = yield* CurrentCleanup
+        const fromCleanup = caller !== undefined && (caller.contains(scope)
+          || (!cascade && (yield* containsCleanup(yield* children, caller))))
+        disposeRequested = true
+        // Disposed can be announced while Scope finalizers are still running.
+        if (disposal !== undefined) {
+          if (fromCleanup) return
+          return yield* disposal.cleanup.join(caller, restore(Deferred.await(disposal.completion)))
+        }
+        const completion = Deferred.makeUnsafe<void>()
+        // A separately started child can already be cleaning up when its parent joins.
+        const cleanup = new Cleanup(scope, fromCleanup ? undefined : caller)
+        disposal = { completion, cleanup }
+        const run = disposeInstance.pipe(
+          Effect.provideService(CurrentCleanup, cleanup),
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              cleanup.finish()
+              disposal = undefined
+              Deferred.doneUnsafe(completion, exit)
+            })
+          )
         )
-      )
-      // A child initiating its ancestor's disposal must return so the ancestor can join it.
-      if (fromCleanup) {
-        yield* Effect.forkDetach(run, { startImmediately: true, uninterruptible: true })
-      } else {
-        yield* run
-      }
-    })
-  )
+        // A child initiating its ancestor's disposal must return so the ancestor can join it.
+        if (fromCleanup) {
+          yield* Effect.forkDetach(run, { startImmediately: true, uninterruptible: true })
+        } else {
+          yield* run
+        }
+      })
+    )
 
   const self: Instance = {
     id,
@@ -284,7 +279,8 @@ export const make = Effect.fnUntraced(function*(
         })
       ),
     [lifecycleControls]: {
-      dispose: disposeEffect,
+      dispose: disposeEffect(false),
+      disposeAsChild: disposeEffect(true),
       isDisposing: () => disposal !== undefined,
       requestDispose: () => {
         disposeRequested = true
