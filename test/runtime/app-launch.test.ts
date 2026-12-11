@@ -90,6 +90,26 @@ describe("App.launch", () => {
     expect(error.within).toBe("50 millis")
   })
 
+  test("a launch timeout closes a Loading consumer before its provider", async () => {
+    const cleanups: Array<string> = []
+    const provider = Plugin.effect(Database, function*() {
+      yield* Effect.addFinalizer(() => Effect.sync(() => cleanups.push("database")))
+      return { query: (sql: string) => sql }
+    })
+    const consumer = Plugin.effect(BotTag, function*() {
+      yield* Database
+      yield* Effect.addFinalizer(() => Effect.sync(() => cleanups.push("bot")))
+      return yield* Effect.never
+    }).pipe(Plugin.requires([Database]))
+
+    const error = await Effect.runPromise(Effect.flip(Effect.scoped(
+      App.launch(Plugin.merge(provider, consumer), { within: "100 millis" })
+    )))
+    expect(error).toBeInstanceOf(App.LaunchTimeout)
+    expect(error.name).toBe("bot")
+    expect(cleanups).toEqual(["bot", "database"])
+  })
+
   test("fails with ChildFailed when a child lands in Failed", async () => {
     const Boom = Plugin.service<{ ok: true }>("boom")
     const BoomLive = Plugin.effect(Boom, function*() {

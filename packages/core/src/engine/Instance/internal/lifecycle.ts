@@ -202,7 +202,26 @@ export const make = Effect.fnUntraced(function*(
   const ownerRegistry = yield* Effect.serviceOption(Registry.Registry)
   const disposeInstance = Effect.gen(function*() {
     if ((yield* status) === "Disposed") return
-    const exits = yield* Effect.forEach(yield* children, (child) => Effect.exit(dispose(child)))
+    const siblings = yield* children
+    const dispatcher = yield* Effect.withFiberSucceed((fiber) =>
+      siblings.length > 1 && fiber.cache.scheduler.executionMode === "sync"
+        ? fiber.currentDispatcher
+        : undefined
+    )
+    const exits = yield* Effect.forEach(siblings, (child) => {
+      const shutdown = Effect.exit(dispose(child))
+      if (dispatcher === undefined) return shutdown
+      return Effect.withFiber((worker) => {
+        // runSync drains only its caller's dispatcher. Let it drain this sibling's queued work too.
+        dispatcher.scheduleTask(() => worker.currentDispatcher.flush(), 0)
+        return shutdown
+      })
+    }, { concurrency: siblings.length })
+    yield* Ref.update(childrenRef, (registered) => {
+      if (registered.length === 0) return registered
+      const disposed = new Set(siblings)
+      return registered.filter((child) => !disposed.has(child))
+    })
     // Keep owned services available until consumers finish their cleanup.
     const registry = Option.isSome(ownerRegistry) ? ownerRegistry : yield* Effect.serviceOption(Registry.Registry)
     const close = Effect.gen(function*() {
@@ -212,7 +231,7 @@ export const make = Effect.fnUntraced(function*(
     }).pipe(
       Effect.ensuring(announceDispose),
       Effect.ensuring(Effect.gen(function*() {
-        // Let lifecycle subscribers observe the status changes before Scope.close.
+        // Give status observers a turn before closing their scopes.
         yield* Effect.yieldNow
         yield* Effect.yieldNow
         yield* Scope.close(scope, Exit.void)
