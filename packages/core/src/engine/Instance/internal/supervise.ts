@@ -4,8 +4,8 @@ import type * as Events from "../../Events.ts"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
 import type { Registry as RegistryService } from "../../Registry/internal/core.ts"
-import { type CommittedView, isStale, missingKeys, snapshot } from "./committed.ts"
-import { dispose, type Instance, isDisposeRequested, isHoldRetry } from "./lifecycle.ts"
+import { activationGuard, type CommittedView, isStale, missingKeys, snapshot } from "./committed.ts"
+import { activateIf, dispose, type Instance, isDisposeRequested, isHoldRetry } from "./lifecycle.ts"
 import { load } from "./load.ts"
 
 type Requirements = PluginNode<any, any, any>["requirements"]
@@ -201,8 +201,7 @@ export const supervise = (
           // The load runs to the end. A dependency lost or replaced during it
           // never becomes Active; disposers run, then the loop loads again if ready.
           const superseded = yield* isStale(registry, committed, ctx)
-          if (!superseded) {
-            yield* child.transition("Active")
+          if (!superseded && (yield* activateIf(child, activationGuard(registry, committed, ctx)))) {
             // Strict inject waiters re-check after owner leaves Loading (Service.init done).
             yield* registry.notify()
             yield* child.reload.complete(Exit.void)

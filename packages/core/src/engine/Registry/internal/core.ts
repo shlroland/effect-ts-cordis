@@ -144,6 +144,12 @@ export interface Registry {
     tag: Context.Key<I, S>,
     realm?: Realm.RealmLabel
   ) => Effect.Effect<Option.Option<Binding<S>>>
+  /** Whether this realm still holds the given generation and accepts consumers, checked during Active publication. */
+  readonly isCurrentGeneration?: (
+    tag: Context.Key<any, any>,
+    realm: Realm.RealmLabel,
+    generation: number
+  ) => boolean
   readonly bindingInRealm: (realm: Realm.RealmLabel) => Effect.Effect<Option.Option<Binding<unknown> & { key: string }>>
   readonly moveBinding: (
     key: string,
@@ -348,6 +354,10 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
   return {
     provide,
     lookupBinding,
+    isCurrentGeneration: (tag, realm, generation) => {
+      const slot = current(realm, tag.key)
+      return slot?.generation === generation && !slot.retiring
+    },
     bindingInRealm: (realm) =>
       Effect.sync(() => {
         const entries = realms.get(realm)
