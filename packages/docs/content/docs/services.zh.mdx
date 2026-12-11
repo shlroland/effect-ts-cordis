@@ -1,0 +1,210 @@
+---
+title: 服务与依赖
+description: 定义笔记服务，提供内存和文件实现，让工具通过同一个接口消费与替换服务。
+---
+
+本教程在[组合插件](/zh/docs/plugin-graphs)的基础上定义 `Notes` 服务，并将同一个笔记工具插件分别接到内存与文件存储。工具行为保持一致，文件实现还能在程序重启后读回笔记。
+
+这里直接调用工具注册表来验证存储行为，无需模型凭据。接入 Agent 时，模型调用的也是这些已注册工具。
+
+## 1. 定义服务接口
+
+沿用 Quick Start 的依赖，在项目目录中创建 `Notes.ts`、`MemoryNotes.ts`、`FileNotes.ts`、`NotesTools.ts` 和 `Run.ts`。
+
+
+```ts title="Notes.ts"
+import { Plugin } from "@etsc/core"
+import { type Effect, Schema } from "effect"
+
+export class NotesError extends Schema.TaggedError<NotesError>()("NotesError", {
+  operation: Schema.String,
+  cause: Schema.Defect()
+}) {}
+
+export const Notes = Plugin.service<{
+  readonly save: (key: string, text: string) => Effect.Effect<void, NotesError>
+  readonly get: (key: string) => Effect.Effect<string | null, NotesError>
+}>("example/notes")
+```
+
+服务约定两项操作：`save` 保存笔记，同名键覆盖旧值；`get` 读取笔记，缺失时返回 `null`。空字符串是有效笔记，与缺失不同。存储失败进入 `NotesError` 错误通道。
+
+`Plugin.service` 定义服务标识和接口，不会创建存储实例。提供者和消费者都从这个模块导入 `Notes`。
+
+## 2. 提供内存实现
+
+
+```ts title="MemoryNotes.ts"
+import { Plugin } from "@etsc/core"
+import { Effect, Ref } from "effect"
+import { Notes } from "./Notes.ts"
+
+export const MemoryNotesLive = Plugin.effect(Notes, function*() {
+  const entries = yield* Ref.make<ReadonlyMap<string, string>>(new Map())
+  return Notes.of({
+    save: (key, text) => Ref.update(entries, (current) => new Map(current).set(key, text)),
+    get: (key) => Ref.get(entries).pipe(Effect.map((current) => current.get(key) ?? null))
+  })
+})
+```
+
+`Plugin.effect` 初始化存储，并把返回值作为 `Notes` 服务提供给运行时。`Notes.of` 检查实现是否满足接口；`Ref` 保存本轮插件激活的内存状态。
+
+消费方不会拿到内部 Map。它只能调用 `save` 与 `get`。插件重新激活会创建新的 Map，进程退出后数据也不会保留。
+
+## 3. 在工具插件中消费服务
+
+
+```ts title="NotesTools.ts"
+import { ToolError, Tools } from "@etsc/agent-runtime"
+import { Plugin } from "@etsc/core"
+import { Effect, Schema } from "effect"
+import { Notes } from "./Notes.ts"
+
+export const NotesTools = Plugin.service<{ readonly save: string; readonly get: string }>("example/notes-tools")
+const Key = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))
+
+export const NotesToolsLive = Plugin.effect(NotesTools, function*() {
+  const notes = yield* Notes
+  const tools = yield* Tools
+  yield* tools.register({
+    name: "save_note",
+    description: "Save a note by key; overwrite an existing note with that key",
+    inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ key: Key, text: Schema.String })),
+    run: ({ key, text }) =>
+      notes.save(key, text).pipe(
+        Effect.as("saved"),
+        Effect.mapError((error) => new ToolError({ message: `Note storage failed: ${error.operation}` }))
+      )
+  })
+  yield* tools.register({
+    name: "get_note",
+    description: "Read a note by key; return null when absent",
+    inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ key: Key })),
+    run: ({ key }) =>
+      notes.get(key).pipe(
+        Effect.mapError((error) => new ToolError({ message: `Note storage failed: ${error.operation}` }))
+      )
+  })
+  return { save: "save_note", get: "get_note" }
+}).pipe(Plugin.requires([Notes, Tools]))
+```
+
+`Plugin.requires([Notes, Tools])` 声明动态依赖，正文通过 `yield*` 取得服务。`NotesTools` 在两个工具注册完成后才可用，因此入口等待它即可确认工具就绪。
+
+工具输入的键限定为 1 至 64 个字符。存储错误被转换为工具错误，调用者能知道操作失败，而不是把失败误认为笔记不存在。
+
+工具插件没有导入 `MemoryNotesLive`。这使应用入口可以选择另一个实现，无需修改工具代码。
+
+## 4. 提供文件实现
+
+
+```ts title="FileNotes.ts"
+import { Plugin } from "@etsc/core"
+import { Effect, Predicate } from "effect"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { Notes, NotesError } from "./Notes.ts"
+
+export const fileNotesPlugin = (directory: string) =>
+  Plugin.effect(Notes, function*() {
+    yield* Effect.tryPromise({
+      try: () => mkdir(directory, { recursive: true }),
+      catch: (cause) => new NotesError({ operation: "mkdir", cause })
+    })
+    const pathOf = (key: string) => join(directory, `${Buffer.from(key).toString("hex")}.txt`)
+    return Notes.of({
+      save: (key, text) =>
+        Effect.tryPromise({
+          try: () => writeFile(pathOf(key), text, "utf8"),
+          catch: (cause) => new NotesError({ operation: "save", cause })
+        }),
+      get: (key) =>
+        Effect.tryPromise({
+          try: async () => {
+            try {
+              return await readFile(pathOf(key), "utf8")
+            } catch (cause) {
+              if (Predicate.hasProperty(cause, "code") && cause.code === "ENOENT") return null
+              throw cause
+            }
+          },
+          catch: (cause) => new NotesError({ operation: "get", cause })
+        })
+    })
+  })
+```
+
+文件实现遵循相同接口：保存覆盖同名笔记，读取缺失文件返回 `null`，其他文件错误返回 `NotesError`。
+
+每个键编码为十六进制文件名，避免将笔记键直接解释为路径。文件位于传入的目录中，退出或卸载插件不会删除已保存笔记。
+
+这是用于单进程演示的文件存储，不提供事务、跨进程写入协调或崩溃时的原子写入保证。操作使用一次性的文件读写，没有需要长期保持的文件句柄。
+
+## 5. 在组合处选择实现
+
+
+```ts title="Run.ts"
+import { Tools, toolsPlugin } from "@etsc/agent-runtime"
+import { App, Plugin } from "@etsc/core"
+import { Config, Console, Effect, Schema } from "effect"
+import { fileNotesPlugin } from "./FileNotes.ts"
+import { MemoryNotesLive } from "./MemoryNotes.ts"
+import { NotesTools, NotesToolsLive } from "./NotesTools.ts"
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const backend = yield* Config.String("NOTES_BACKEND").pipe(Config.withDefault("memory"))
+  const selected = yield* Schema.decodeUnknownEffect(Schema.Literals(["memory", "file"]))(backend)
+  const directory = yield* Config.String("NOTES_DIRECTORY").pipe(Config.withDefault(".notes"))
+  const storage = selected === "file" ? fileNotesPlugin(directory) : MemoryNotesLive
+  const graph = NotesToolsLive.pipe(Plugin.provide(Plugin.mergeAll(storage, toolsPlugin())))
+  const { registry } = yield* App.launch(graph)
+  const names = yield* registry.get(NotesTools)
+  const tools = yield* registry.get(Tools)
+  const action = yield* Schema.decodeUnknownEffect(Schema.Literals(["save", "get", "demo"]))(process.argv[2] ?? "demo")
+  const key = process.argv[3] ?? "greeting"
+  const text = process.argv[4] ?? "hello etsc"
+  if (action !== "get") yield* Console.log("Save:", yield* tools.execute(names.save, { key, text }))
+  if (action !== "save") yield* Console.log("Read:", yield* tools.execute(names.get, { key }))
+}))
+
+await Effect.runPromise(program)
+```
+
+`NotesToolsLive` 始终依赖 `Notes`。变化只发生在 `storage` 的选择：内存实现和文件实现都提供同一个服务标识。
+
+一次启动只选择一个提供者，不要把两个实现同时合并到同一个服务空间。`App.launch` 等待依赖就绪；拿到 `NotesTools` 后，入口通过 `tools.execute` 调用真实工具处理函数。
+
+## 6. 验证内存与文件行为
+
+默认使用内存。在同一个进程内保存并读取：
+
+```sh
+bun Run.ts demo
+```
+
+```text
+Save: saved
+Read: hello etsc
+```
+
+启动一个新进程读取相同键：
+
+```sh
+bun Run.ts get greeting
+```
+
+```text
+Read: null
+```
+
+切换文件实现，用两个独立命令验证数据跨进程保留：
+
+```sh
+NOTES_BACKEND=file NOTES_DIRECTORY=.notes bun Run.ts save greeting "hello etsc"
+NOTES_BACKEND=file NOTES_DIRECTORY=.notes bun Run.ts get greeting
+```
+
+第一个命令输出 `Save: saved`，第二个命令输出 `Read: hello etsc`。再次保存相同键会覆盖内容，读取不存在的键返回 `null`。将 `.notes/` 加入 `.gitignore`，避免把示例数据提交到仓库。
+
+这里替换的是启动时选择的实现。切换到文件存储不会迁移此前的内存笔记。运行期间撤销旧服务、卸载消费者并接入新服务，见[实例生命周期](/zh/docs/lifecycle)。服务绑定的底层接口见 [Registry](/zh/docs/registry)。
