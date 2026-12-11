@@ -312,6 +312,47 @@ describe("Update", () => {
     }
   })
 
+  for (const superseded of [false, true]) {
+    test(`settles a running update when its dependency is withdrawn (superseded: ${superseded})`, async () => {
+      const root = await createRoot()
+      const started = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const reactivated = Promise.withResolvers<void>()
+      const loads: Array<string> = []
+      try {
+        const withdraw = root.provide("dep", "old")
+        const mount = root.plugin({
+          inject: ["dep"],
+          async apply(ctx: CompatContext, config: string) {
+            const value = ctx.get("dep")
+            loads.push(`${value}:${config}`)
+            if (value === "new") reactivated.resolve()
+            if (value === "old" && config === "running") {
+              started.resolve()
+              await release.promise
+            }
+          }
+        }, "initial")
+        await mount.await()
+        const running = mount.update("running")
+        await started.promise
+        const withdrawn = withdraw()
+        const latest = superseded ? mount.update("latest") : undefined
+        release.resolve()
+        await Promise.all([withdrawn, running, latest])
+        expect(mount.state).toBe(FiberState.PENDING)
+
+        root.provide("dep", "new")
+        await reactivated.promise
+        await mount.await()
+        expect(loads).toEqual(["old:initial", "old:running", superseded ? "new:latest" : "new:running"])
+      } finally {
+        release.resolve()
+        await destroyRoot(root)
+      }
+    })
+  }
+
   test("a retry clears the previous failure while waiting for a missing dependency", async () => {
     const root = await createRoot()
     try {

@@ -121,6 +121,8 @@ export interface Registry {
     realm?: Realm.RealmLabel
   ) => Effect.Effect<void>
   readonly changes: Stream.Stream<number>
+  /** The latest revision published to changes, readable during a synchronous activation commit. */
+  readonly currentRevision?: () => number
   /** Defaults to {@link DefaultRealm} until isolate wiring passes realm through. */
   readonly isTearingDown: <I, S>(
     tag: Context.Key<I, S>,
@@ -144,6 +146,12 @@ export interface Registry {
     tag: Context.Key<I, S>,
     realm?: Realm.RealmLabel
   ) => Effect.Effect<Option.Option<Binding<S>>>
+  /** Checks the binding's generation and retirement flag in the given realm. */
+  readonly isCurrentGeneration?: (
+    tag: Context.Key<any, any>,
+    realm: Realm.RealmLabel,
+    generation: number
+  ) => boolean
   readonly bindingInRealm: (realm: Realm.RealmLabel) => Effect.Effect<Option.Option<Binding<unknown> & { key: string }>>
   readonly moveBinding: (
     key: string,
@@ -348,6 +356,10 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
   return {
     provide,
     lookupBinding,
+    isCurrentGeneration: (tag, realm, generation) => {
+      const slot = current(realm, tag.key)
+      return slot?.generation === generation && !slot.retiring
+    },
     bindingInRealm: (realm) =>
       Effect.sync(() => {
         const entries = realms.get(realm)
@@ -380,6 +392,7 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
     withdrawAtGeneration: (tag, label, id) => withdraw(Realm.resolveRealm(label), tag.key, id),
     unregister: (tag, label) => withdraw(Realm.resolveRealm(label), tag.key),
     changes: changes.changes,
+    currentRevision: changes.currentRevision,
     isTearingDown: (tag, label) => Effect.sync(() => current(Realm.resolveRealm(label), tag.key)?.retiring === true),
     registerDependent: (tag, dependent, label) =>
       Effect.sync(() => {

@@ -45,15 +45,18 @@ export const mountGraph = Effect.fnUntraced(function*(
   context: EngineContext.EngineContext,
   events: Events.Events
 ) {
+  const children: Array<Instance> = []
   for (let index = 0; index < graph.nodes.length; index++) {
     const node = graph.nodes[index]!
-    yield* mountNode(node, {
+    const child = yield* mountNode(node, {
       name: nodeName(node, index),
       parent: root,
       context,
       events
-    }, () => Effect.void)
+    }, Effect.succeed)
+    children.push(child)
   }
+  return children
 }, (mount, root) => Effect.onError(mount, () => dispose(root)))
 
 /**

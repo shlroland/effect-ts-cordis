@@ -4,6 +4,7 @@
  */
 import { Deferred, Effect, Option, Stream } from "effect"
 import * as Instance from "../../engine/Instance.ts"
+import { CurrentCleanup } from "../../engine/Instance/internal/current.ts"
 import * as Registry from "../../engine/Registry.ts"
 import { FiberState, fromInstanceStatus } from "../FiberState.ts"
 import { detachDisposer } from "./core/disposerOwnership.ts"
@@ -11,7 +12,7 @@ import type { ComponentRuntime } from "./core/plugin.ts"
 import type { Context } from "./core/types.ts"
 import { getFiberInjectMeta } from "./fiberInject.ts"
 import { getCordisUid } from "./lifecycleEvents.ts"
-import { isThenable } from "./utils.ts"
+import { currentCleanup, isThenable } from "./utils.ts"
 
 interface Mount {
   readonly config: { value: unknown; effective?: unknown }
@@ -170,19 +171,7 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
   }
   let disposal: Promise<void> | undefined
   if (!("dispose" in fiber)) {
-    const dispose = Effect.uninterruptible(Effect.gen(function*() {
-      const children = yield* fiber.children
-      // Sibling plugins start together so one consumer's async disposer does not hold the others.
-      yield* Effect.forEach(
-        children,
-        (child) => Instance.dispose(child).pipe(Effect.provideService(Registry.Registry, registry)),
-        { concurrency: "unbounded", discard: true }
-      )
-      for (const child of children) {
-        yield* fiber.removeChild(child)
-      }
-      yield* Instance.dispose(fiber).pipe(Effect.provideService(Registry.Registry, registry))
-    }))
+    const dispose = Instance.dispose(fiber).pipe(Effect.provideService(Registry.Registry, registry))
     Object.defineProperty(fiber, "dispose", {
       configurable: true,
       value: () => {
@@ -191,6 +180,11 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
           disposal = completion.promise
           Instance.requestDispose(fiber)
           void Effect.runPromise(dispose).then(completion.resolve, completion.reject)
+        }
+        const cleanup = currentCleanup()
+        if (cleanup !== undefined && Instance.isDisposing(fiber)) {
+          void disposal.catch(() => undefined)
+          return Effect.runPromise(dispose.pipe(Effect.provideService(CurrentCleanup, cleanup)))
         }
         return disposal
       }

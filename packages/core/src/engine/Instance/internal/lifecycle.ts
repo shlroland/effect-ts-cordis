@@ -7,12 +7,13 @@ import {
   Predicate,
   PubSub,
   Ref,
+  Scheduler,
   Schema,
   Scope,
-  Stream,
-  SubscriptionRef
+  Stream
 } from "effect"
 import * as Registry from "../../Registry/internal/core.ts"
+import { Cleanup, CurrentCleanup } from "./current.ts"
 import * as InstanceId from "./id.ts"
 import { makeReload } from "./reload.ts"
 
@@ -70,7 +71,11 @@ interface InstanceState {
   readonly failure: Option.Option<Cause.Cause<unknown>>
 }
 
-type StatusTap = (from: InstanceStatus, to: InstanceStatus) => void
+type StatusCallback = (from: InstanceStatus, to: InstanceStatus) => void
+type StatusTapGroup = {
+  readonly snapshot: (from: InstanceStatus, to: InstanceStatus) => ReadonlyArray<() => void>
+}
+type StatusTap = StatusCallback | StatusTapGroup
 
 // The Cordis facade attaches its own Promise-based dispose to the same object.
 const lifecycleControls = Symbol("Instance.lifecycleControls")
@@ -99,17 +104,26 @@ export interface Instance {
   readonly updateWaitReason: (reason: string | Option.Option<string>) => Effect.Effect<void>
   readonly [lifecycleControls]: {
     readonly dispose: Effect.Effect<void>
+    readonly disposeAsChild: Effect.Effect<void>
     readonly isDisposing: () => boolean
     readonly requestDispose: () => void
     readonly isDisposeRequested: () => boolean
     readonly setHoldRetry: (hold: boolean) => void
     readonly isHoldRetry: () => boolean
     readonly tapStatus: (tap: StatusTap) => () => void
+    readonly activateIf: (guard: Effect.Effect<() => boolean>) => Effect.Effect<boolean, IllegalInstanceTransition>
   }
 }
 
+export const tapStatusGroup = (instance: Instance, group: StatusTapGroup): () => void =>
+  instance[lifecycleControls].tapStatus(group)
+
 /** Run `tap` synchronously inside status changes, before the current turn yields. */
-export const tapStatus = (instance: Instance, tap: StatusTap): () => void => instance[lifecycleControls].tapStatus(tap)
+export const tapStatus = (instance: Instance, tap: StatusCallback): () => void =>
+  instance[lifecycleControls].tapStatus(tap)
+
+export const activateIf = (instance: Instance, guard: Effect.Effect<() => boolean>) =>
+  instance[lifecycleControls].activateIf(guard)
 
 export const isDisposing = (instance: Instance): boolean => instance[lifecycleControls].isDisposing()
 
@@ -124,6 +138,19 @@ export const isHoldRetry = (instance: Instance): boolean => instance[lifecycleCo
 
 export const dispose = (instance: Instance): Effect.Effect<void> => instance[lifecycleControls].dispose
 
+const containsCleanup = Effect.fnUntraced(function*(children: ReadonlyArray<Instance>, cleanup: Cleanup) {
+  const pending = [...children]
+  const visited = new Set<Instance>()
+  while (pending.length > 0) {
+    const child = pending.pop()!
+    if (visited.has(child)) continue
+    if (cleanup.contains(child.scope)) return true
+    visited.add(child)
+    for (const nested of yield* child.children) pending.push(nested)
+  }
+  return false
+})
+
 export const make = Effect.fnUntraced(function*(
   options: CreateInstanceOptions
 ): Effect.fn.Return<Instance> {
@@ -131,103 +158,174 @@ export const make = Effect.fnUntraced(function*(
     onNone: () => Scope.make("sequential"),
     onSome: (parent) => Scope.fork(parent.scope)
   })
-  const state = yield* SubscriptionRef.make<InstanceState>({
+  let state: InstanceState = {
     status: "Pending",
     waitReason: Option.none(),
     failure: Option.none()
-  })
+  }
+  const states = yield* PubSub.unbounded<InstanceState>({ replay: 1 })
+  yield* PubSub.publish(states, state)
   const reload = makeReload(options.name)
   const childrenRef = yield* Ref.make<ReadonlyArray<Instance>>([])
-  const disposeAnnounced = yield* Ref.make(false)
   const id = InstanceId.makeInstanceId()
   const hub = yield* PubSub.unbounded<InstanceLifecycleEvent>({ replay: 32 })
-  const status = SubscriptionRef.get(state).pipe(Effect.map((view) => view.status))
+  const status = Effect.sync(() => state.status)
   const children = Ref.get(childrenRef)
 
   let statusTaps: Array<StatusTap> = []
   let disposeRequested = false
   let holdRetry = options.holdRetry ?? false
-  let disposal: Deferred.Deferred<void> | undefined
+  let disposal: { readonly completion: Deferred.Deferred<void>; readonly cleanup: Cleanup } | undefined
 
-  const runStatusTaps = (from: InstanceStatus, to: InstanceStatus) => {
-    for (const tap of statusTaps) tap(from, to)
+  const publishState = (next: InstanceState) => {
+    state = next
+    PubSub.publishUnsafe(states, next)
   }
 
-  const transition = Effect.fnUntraced(function*(to: InstanceStatus, failure?: Cause.Cause<unknown>) {
-    const current = (yield* SubscriptionRef.get(state)).status
-    if (!canTransition(current, to)) {
+  // A PubSub subscriber or status tap can synchronously request the next transition.
+  // Finish notifying the current change before validating the nested request.
+  let notifications: Iterator<() => void> | undefined
+  const finishNotifications = () => {
+    const pending = notifications
+    if (pending === undefined) return
+    // A tap can catch an error from a nested flush. Keep the iterator open for its caller.
+    for (let step = pending.next(); !step.done; step = pending.next()) step.value()
+  }
+
+  function* statusNotifications(from: InstanceStatus, to: InstanceStatus, taps: ReadonlyArray<StatusTap>) {
+    yield () => PubSub.publishUnsafe(hub, { _tag: "StatusChanged", from, to })
+    for (const tap of taps) {
+      if (typeof tap === "function") yield () => tap(from, to)
+      else yield* tap.snapshot(from, to)
+    }
+  }
+
+  const publishStatus = (next: InstanceState) => {
+    notifications = statusNotifications(state.status, next.status, statusTaps.slice())
+    try {
+      publishState(next)
+      finishNotifications()
+    } finally {
+      notifications = undefined
+    }
+  }
+
+  const transitionWhen = Effect.fnUntraced(function*(
+    to: InstanceStatus,
+    failure?: Cause.Cause<unknown>,
+    activationGuard?: Effect.Effect<() => boolean>
+  ) {
+    finishNotifications()
+    if (activationGuard !== undefined) {
+      const current = yield* activationGuard
+      if (!current()) return false
+    }
+    if (!canTransition(state.status, to)) {
       return yield* new IllegalInstanceTransition({
         name: options.name,
-        from: current,
+        from: state.status,
         to
       })
     }
-    yield* SubscriptionRef.update(state, (view) => ({
-      ...view,
+    publishStatus({
+      ...state,
       status: to,
       failure: to === "Failed" ? Option.fromUndefinedOr(failure) : Option.none()
-    }))
-    yield* PubSub.publish(hub, { _tag: "StatusChanged", from: current, to })
-    runStatusTaps(current, to)
+    })
+    return true
   })
 
-  const announceDispose = Effect.gen(function*() {
-    if (yield* Ref.get(disposeAnnounced)) {
-      return
-    }
-    yield* Ref.set(disposeAnnounced, true)
-    const from = (yield* SubscriptionRef.get(state)).status
-    yield* SubscriptionRef.update(state, (view) => ({ ...view, status: "Disposed" as const }))
-    yield* PubSub.publish(hub, { _tag: "StatusChanged", from, to: "Disposed" })
-    runStatusTaps(from, "Disposed")
+  const transition = (to: InstanceStatus, failure?: Cause.Cause<unknown>) => Effect.asVoid(transitionWhen(to, failure))
+
+  const announceDispose = Effect.sync(() => {
+    finishNotifications()
+    if (state.status !== "Disposed") publishStatus({ ...state, status: "Disposed" })
   })
 
   const ownerRegistry = yield* Effect.serviceOption(Registry.Registry)
   const disposeInstance = Effect.gen(function*() {
     if ((yield* status) === "Disposed") return
-    for (const child of yield* children) {
-      yield* dispose(child)
-    }
+    const siblings = yield* children
+    const dispatcher = yield* Effect.withFiberSucceed((fiber) =>
+      siblings.length > 1 && fiber.cache.scheduler.executionMode === "sync"
+        ? fiber.currentDispatcher
+        : undefined
+    )
+    const exits = yield* Effect.forEach(siblings, (child) => {
+      const shutdown = Effect.exit(child[lifecycleControls].disposeAsChild)
+      if (dispatcher === undefined) return shutdown
+      return Effect.withFiber((worker) => {
+        // runSync drains only its caller's dispatcher. Let it drain this sibling's queued work too.
+        dispatcher.scheduleTask(() => worker.currentDispatcher.flush(), 0)
+        return shutdown
+      })
+    }, { concurrency: siblings.length })
+    yield* Ref.update(childrenRef, (registered) => {
+      if (registered.length === 0) return registered
+      const disposed = new Set(siblings)
+      return registered.filter((child) => !disposed.has(child))
+    })
     // Keep owned services available until consumers finish their cleanup.
     const registry = Option.isSome(ownerRegistry) ? ownerRegistry : yield* Effect.serviceOption(Registry.Registry)
     const close = Effect.gen(function*() {
       if ((yield* status) === "Active") {
         yield* transition("Unloading").pipe(Effect.ignore)
       }
-      yield* announceDispose
-      // Let lifecycle subscribers observe the status changes before Scope.close.
-      yield* Effect.yieldNow
-      yield* Effect.yieldNow
-      yield* Scope.close(scope, Exit.void)
-    })
-    yield* Option.isSome(registry) ? registry.value.withOwnerDrain(id, close) : close
+    }).pipe(
+      Effect.ensuring(announceDispose),
+      Effect.ensuring(Effect.gen(function*() {
+        // Give status observers a turn before closing their scopes.
+        yield* Effect.yieldNow
+        yield* Effect.yieldNow
+        yield* Scope.close(scope, Exit.void)
+      }))
+    )
+    exits.push(yield* Effect.exit(Option.isSome(registry) ? registry.value.withOwnerDrain(id, close) : close))
+    return yield* Exit.asVoidAll(exits)
   })
 
-  const disposeEffect = Effect.uninterruptibleMask((restore) =>
-    Effect.gen(function*() {
-      disposeRequested = true
-      // Disposed can be announced while Scope finalizers are still running.
-      if (disposal !== undefined) {
-        return yield* restore(Deferred.await(disposal))
-      }
-      const completion = Deferred.makeUnsafe<void>()
-      disposal = completion
-      yield* disposeInstance.pipe(Effect.onExit((exit) =>
-        Effect.gen(function*() {
-          disposal = undefined
-          yield* Deferred.done(completion, exit)
-        })
-      ))
-    })
-  )
+  const disposeEffect = (cascade: boolean) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function*() {
+        const caller = yield* CurrentCleanup
+        const fromCleanup = caller !== undefined && (caller.contains(scope)
+          || (!cascade && (yield* containsCleanup(yield* children, caller))))
+        disposeRequested = true
+        // Disposed can be announced while Scope finalizers are still running.
+        if (disposal !== undefined) {
+          if (fromCleanup) return
+          return yield* disposal.cleanup.join(caller, restore(Deferred.await(disposal.completion)))
+        }
+        const completion = Deferred.makeUnsafe<void>()
+        // A separately started child can already be cleaning up when its parent joins.
+        const cleanup = new Cleanup(scope, fromCleanup ? undefined : caller)
+        disposal = { completion, cleanup }
+        const run = disposeInstance.pipe(
+          Effect.provideService(CurrentCleanup, cleanup),
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              cleanup.finish()
+              disposal = undefined
+              Deferred.doneUnsafe(completion, exit)
+            })
+          )
+        )
+        // A child initiating its ancestor's disposal must return so the ancestor can join it.
+        if (fromCleanup) {
+          yield* Effect.forkDetach(run, { startImmediately: true, uninterruptible: true })
+        } else {
+          yield* run
+        }
+      })
+    )
 
   const self: Instance = {
     id,
     name: options.name,
     scope,
     status,
-    waitReason: SubscriptionRef.get(state).pipe(Effect.map((view) => view.waitReason)),
-    states: SubscriptionRef.changes(state),
+    waitReason: Effect.sync(() => state.waitReason),
+    states: Stream.fromPubSub(states),
     reload,
     lifecycle: Stream.fromPubSub(hub),
     transition,
@@ -239,12 +337,15 @@ export const make = Effect.fnUntraced(function*(
           : [Effect.void, [...children, child]]).pipe(Effect.flatten),
     removeChild: (child) => Ref.update(childrenRef, (children) => children.filter((entry) => entry !== child)),
     updateWaitReason: (reason) =>
-      SubscriptionRef.update(state, (view) => ({
-        ...view,
-        waitReason: Predicate.isString(reason) ? Option.some(reason) : reason
-      })),
+      Effect.sync(() =>
+        publishState({
+          ...state,
+          waitReason: Predicate.isString(reason) ? Option.some(reason) : reason
+        })
+      ),
     [lifecycleControls]: {
-      dispose: disposeEffect,
+      dispose: disposeEffect(false),
+      disposeAsChild: disposeEffect(true),
       isDisposing: () => disposal !== undefined,
       requestDispose: () => {
         disposeRequested = true
@@ -259,7 +360,11 @@ export const make = Effect.fnUntraced(function*(
         return () => {
           statusTaps = statusTaps.filter((entry) => entry !== tap)
         }
-      }
+      },
+      activateIf: (guard) =>
+        transitionWhen("Active", undefined, guard).pipe(
+          Effect.provideService(Scheduler.PreventSchedulerYield, true)
+        )
     }
   }
 
@@ -267,7 +372,7 @@ export const make = Effect.fnUntraced(function*(
   // lifecycle subscribers can still drain the terminal StatusChanged.
   yield* Scope.addFinalizer(
     scope,
-    announceDispose.pipe(Effect.andThen(reload.close), Effect.andThen(PubSub.shutdown(hub)))
+    announceDispose.pipe(Effect.ensuring(reload.close), Effect.ensuring(PubSub.shutdown(hub)))
   )
 
   if (options.parent !== undefined) {

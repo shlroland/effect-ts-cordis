@@ -16,6 +16,9 @@ export const ownDisposer = (fiber: Instance.Instance, dispose: CordisDisposable)
   bucket(fiber).add(dispose)
 }
 
+export const ownsDisposer = (fiber: Instance.Instance, dispose: CordisDisposable): boolean =>
+  owned.get(fiber)?.has(dispose) === true
+
 /**
  * Drop `dispose` from this fiber. Returns false when another fiber owns it.
  * The function itself still runs when a later owner calls it.
