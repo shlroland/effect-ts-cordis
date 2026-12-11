@@ -202,9 +202,7 @@ export const make = Effect.fnUntraced(function*(
   const ownerRegistry = yield* Effect.serviceOption(Registry.Registry)
   const disposeInstance = Effect.gen(function*() {
     if ((yield* status) === "Disposed") return
-    for (const child of yield* children) {
-      yield* dispose(child)
-    }
+    const exits = yield* Effect.forEach(yield* children, (child) => Effect.exit(dispose(child)))
     // Keep owned services available until consumers finish their cleanup.
     const registry = Option.isSome(ownerRegistry) ? ownerRegistry : yield* Effect.serviceOption(Registry.Registry)
     const close = Effect.gen(function*() {
@@ -220,7 +218,8 @@ export const make = Effect.fnUntraced(function*(
         yield* Scope.close(scope, Exit.void)
       }))
     )
-    yield* Option.isSome(registry) ? registry.value.withOwnerDrain(id, close) : close
+    exits.push(yield* Effect.exit(Option.isSome(registry) ? registry.value.withOwnerDrain(id, close) : close))
+    return yield* Exit.asVoidAll(exits)
   })
 
   const disposeEffect = Effect.uninterruptibleMask((restore) =>
