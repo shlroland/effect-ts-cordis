@@ -216,7 +216,8 @@ export const supervise = (
         Effect.gen(function*() {
           const exits = yield* Effect.forEach(
             yield* child.children,
-            (kid) => Effect.exit(dispose(kid).pipe(Effect.provideService(Registry.Registry, registry)))
+            (kid) => Effect.exit(dispose(kid).pipe(Effect.provideService(Registry.Registry, registry))),
+            { concurrency: "unbounded" }
           )
           exits.push(yield* Effect.exit(Scope.close(lifetime, exit)))
           return Exit.asVoidAll(exits)
