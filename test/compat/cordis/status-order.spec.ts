@@ -32,3 +32,29 @@ test.each(
     ])
   })
 })
+
+test("a prepended one-time status listener can register a listener for the next transition", async () => {
+  await withRoot(async (root) => {
+    const target = await root.inject(["missing"], () => {})
+    const events: Array<[string, FiberState, FiberState]> = []
+    root.on("internal/status", (current: CompatFiber, previous: FiberState) => {
+      if (current === target) events.push(["on", previous, current.state])
+    })
+    root.once("internal/status", (current: CompatFiber, previous: FiberState) => {
+      events.push(["once", previous, current.state])
+      root.on("internal/status", (next: CompatFiber, previous: FiberState) => {
+        if (next === target) events.push(["late", previous, next.state])
+      })
+      Effect.runSync(current.transition("Failed"))
+    }, { prepend: true })
+
+    Effect.runSync(target.transition("Loading"))
+
+    expect(events).toEqual([
+      ["once", FiberState.PENDING, FiberState.LOADING],
+      ["on", FiberState.PENDING, FiberState.LOADING],
+      ["on", FiberState.LOADING, FiberState.FAILED],
+      ["late", FiberState.LOADING, FiberState.FAILED]
+    ])
+  })
+})

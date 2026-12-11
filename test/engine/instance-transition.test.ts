@@ -114,3 +114,20 @@ test("a second tap observes the current state before a reentrant transition take
     expect(changes).toEqual(["Pending->Loading:Loading", "Loading->Active:Active"])
   }))
 })
+
+test("a tap can catch a nested transition error and let the remaining taps observe the change", () => {
+  const instance = Effect.runSync(Instance.make({ name: "bot" }))
+  const error = new Error("observer failed")
+  const changes: Array<[Instance.InstanceStatus, Instance.InstanceStatus]> = []
+  Instance.tapStatus(instance, (_from, to) => {
+    if (to === "Loading") expect(() => Effect.runSync(instance.transition("Active"))).toThrow(error)
+  })
+  Instance.tapStatus(instance, () => {
+    throw error
+  })
+  Instance.tapStatus(instance, (from, to) => changes.push([from, to]))
+
+  Effect.runSync(instance.transition("Loading"))
+
+  expect(changes).toEqual([["Pending", "Loading"]])
+})

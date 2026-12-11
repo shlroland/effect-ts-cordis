@@ -57,7 +57,11 @@ interface InstanceState {
   readonly failure: Option.Option<Cause.Cause<unknown>>
 }
 
-type StatusTap = (from: InstanceStatus, to: InstanceStatus) => void
+type StatusCallback = (from: InstanceStatus, to: InstanceStatus) => void
+type StatusTapGroup = {
+  readonly snapshot: (from: InstanceStatus, to: InstanceStatus) => ReadonlyArray<() => void>
+}
+type StatusTap = StatusCallback | StatusTapGroup
 
 // The Cordis facade attaches its own Promise-based dispose to the same object.
 const lifecycleControls = Symbol("Instance.lifecycleControls")
@@ -96,7 +100,8 @@ export interface Instance {
 }
 
 /** Run `tap` synchronously inside status changes, before the current turn yields. */
-export const tapStatus = (instance: Instance, tap: StatusTap): () => void => instance[lifecycleControls].tapStatus(tap)
+export const tapStatus = (instance: Instance, tap: StatusCallback): () => void =>
+  instance[lifecycleControls].tapStatus(tap)
 
 export const isDisposing = (instance: Instance): boolean => instance[lifecycleControls].isDisposing()
 
@@ -110,6 +115,9 @@ export const setHoldRetry = (instance: Instance, hold: boolean): void => instanc
 export const isHoldRetry = (instance: Instance): boolean => instance[lifecycleControls].isHoldRetry()
 
 export const dispose = (instance: Instance): Effect.Effect<void> => instance[lifecycleControls].dispose
+
+export const tapStatusGroup = (instance: Instance, group: StatusTapGroup): () => void =>
+  instance[lifecycleControls].tapStatus(group)
 
 export const make = Effect.fnUntraced(function*(
   options: CreateInstanceOptions
@@ -142,21 +150,26 @@ export const make = Effect.fnUntraced(function*(
     PubSub.publishUnsafe(states, next)
   }
 
-  // A PubSub subscriber or Cordis tap can synchronously request the next transition.
+  // A PubSub subscriber or status tap can synchronously request the next transition.
   // Finish notifying the current change before validating the nested request.
-  let notifications: IterableIterator<() => void> | undefined
+  let notifications: Iterator<() => void> | undefined
   const finishNotifications = () => {
-    if (notifications !== undefined) {
-      for (const notify of notifications) notify()
+    const pending = notifications
+    if (pending === undefined) return
+    // A tap can catch an error from a nested flush. Keep the iterator open for its caller.
+    for (let step = pending.next(); !step.done; step = pending.next()) step.value()
+  }
+
+  function* statusNotifications(from: InstanceStatus, to: InstanceStatus, taps: ReadonlyArray<StatusTap>) {
+    yield () => PubSub.publishUnsafe(hub, { _tag: "StatusChanged", from, to })
+    for (const tap of taps) {
+      if (typeof tap === "function") yield () => tap(from, to)
+      else yield* tap.snapshot(from, to)
     }
   }
 
   const publishStatus = (next: InstanceState) => {
-    const from = state.status
-    notifications = [
-      () => PubSub.publishUnsafe(hub, { _tag: "StatusChanged", from, to: next.status }),
-      ...statusTaps.map((tap) => () => tap(from, next.status))
-    ].values()
+    notifications = statusNotifications(state.status, next.status, statusTaps.slice())
     try {
       publishState(next)
       finishNotifications()
