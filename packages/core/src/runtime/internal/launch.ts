@@ -2,6 +2,7 @@ import { Cause, type Duration, Effect, Schema, Stream } from "effect"
 import * as EngineContext from "../../engine/EngineContext.ts"
 import * as Events from "../../engine/Events.ts"
 import * as Instance from "../../engine/Instance.ts"
+import { mountGraph } from "../../engine/Instance/internal/use.ts"
 import * as Logger from "../../engine/Logger.ts"
 import type * as Plugin from "../../engine/Plugin.ts"
 import * as Registry from "../../engine/Registry.ts"
@@ -91,14 +92,8 @@ export const launch = (
     const engineContext = options?.context ?? EngineContext.make()
     const events = options?.events ?? (yield* Events.make())
     const logger = options?.logger ?? (yield* Logger.make())
-    const root = yield* Instance.use(graph, {
-      name: options?.name ?? "app",
-      context: engineContext,
-      events
-    })
-
-    yield* Effect.addFinalizer(() => Instance.dispose(root).pipe(Effect.provideService(Registry.Registry, registry)))
-
+    const root = yield* Effect.acquireRelease(Instance.make({ name: options?.name ?? "app" }), Instance.dispose)
+    yield* mountGraph(root, graph, engineContext, events)
     yield* awaitChildrenActive(root, within)
     return { root, registry, events, logger, engineContext } satisfies Launched
   }).pipe(Effect.provide(Registry.layer))
