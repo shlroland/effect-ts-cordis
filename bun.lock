@@ -16,6 +16,7 @@
         "@etsc/session-persistence": "workspace:*",
         "@etsc/session-persistence-jsonl": "workspace:*",
         "@etsc/shared": "workspace:*",
+        "@etsc/workspace-tools": "workspace:*",
         "@oxlint/plugins": "^1.93.0",
         "@types/bun": "latest",
         "dprint": "^0.64.3",
@@ -211,6 +212,17 @@
     "packages/shared": {
       "name": "@etsc/shared",
       "version": "0.1.0-alpha.1",
+      "peerDependencies": {
+        "effect": "^4.1.4",
+      },
+    },
+    "packages/workspace-tools": {
+      "name": "@etsc/workspace-tools",
+      "version": "0.1.0-alpha.1",
+      "dependencies": {
+        "@etsc/agent-runtime": "workspace:*",
+        "@etsc/core": "workspace:*",
+      },
       "peerDependencies": {
         "effect": "^4.1.4",
       },
@@ -472,6 +484,8 @@
     "@etsc/session-persistence-jsonl": ["@etsc/session-persistence-jsonl@workspace:packages/session-persistence-jsonl"],
 
     "@etsc/shared": ["@etsc/shared@workspace:packages/shared"],
+
+    "@etsc/workspace-tools": ["@etsc/workspace-tools@workspace:packages/workspace-tools"],
 
     "@floating-ui/core": ["@floating-ui/core@1.8.0", "", { "dependencies": { "@floating-ui/utils": "^0.2.12" } }, "sha512-0CIZ5itps/8x7BG8dEIhs53BvCUH2PCoogtakwRTut+Arm58sJooJ0AuZhLw2HJYIR5cMLNPBSS728sPho2khQ=="],
 

@@ -41,7 +41,8 @@
     "lefthook": "^2.2.2",
     "oxlint": "^1.93.0",
     "typescript": "^6.0.3",
-    "@etsc/shared": "workspace:*"
+    "@etsc/shared": "workspace:*",
+    "@etsc/workspace-tools": "workspace:*"
   },
   "packageManager": "bun@1.4.4"
 }

@@ -18,6 +18,7 @@
     "packages/session-persistence/src",
     "packages/session-persistence-jsonl/src",
     "test",
-    "examples"
+    "examples",
+    "packages/workspace-tools/src"
   ]
 }

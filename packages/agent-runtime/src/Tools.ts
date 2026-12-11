@@ -24,6 +24,11 @@ export interface Tool<A> {
   readonly run: Handler<NoInfer<A>>
 }
 
+/** Define a tool with handler inputs inferred from its Standard Schema. */
+export function makeTool<A>(tool: Tool<A>): Tool<A> {
+  return tool
+}
+
 export class ToolError extends Schema.TaggedError<ToolError>()("ToolError", {
   message: Schema.String
 }) {}
