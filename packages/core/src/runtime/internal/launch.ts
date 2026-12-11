@@ -1,8 +1,7 @@
-import { type Duration, Effect, Schema, Stream } from "effect"
+import { type Duration, Effect, Scheduler, Schema, Stream } from "effect"
 import * as EngineContext from "../../engine/EngineContext.ts"
 import * as Events from "../../engine/Events.ts"
 import * as Instance from "../../engine/Instance.ts"
-import { statusUnsafe } from "../../engine/Instance/internal/lifecycle.ts"
 import { mountGraph } from "../../engine/Instance/internal/use.ts"
 import * as Logger from "../../engine/Logger.ts"
 import type * as Plugin from "../../engine/Plugin.ts"
@@ -30,24 +29,28 @@ const childFailure = (child: Instance.Instance, status: Instance.InstanceStatus)
   status === "Failed" || status === "Disposed" ? new ChildFailed({ name: child.name, status }) : undefined
 
 const awaitChildrenActive = (children: ReadonlyArray<Instance.Instance>, within: Duration.Input) => {
+  // Child status reads are synchronous. Keep just the scan in one scheduler turn.
+  const firstWaiting = Effect.gen(function*() {
+    let waiting: Instance.Instance | undefined
+    for (const child of children) {
+      const status = yield* child.status
+      const failure = childFailure(child, status)
+      if (failure !== undefined) return yield* failure
+      if (status !== "Active") waiting ??= child
+    }
+    return waiting
+  }).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true))
+
   const awaitReady = Effect.gen(function*() {
     for (;;) {
-      let waiting: Instance.Instance | undefined
-      // One synchronous snapshot: an earlier child can lose a dependency while a later one loads.
-      for (const child of children) {
-        const status = statusUnsafe(child)
-        const failure = childFailure(child, status)
-        if (failure !== undefined) return yield* failure
-        if (status !== "Active") waiting ??= child
-      }
+      const waiting = yield* firstWaiting
       if (waiting === undefined) return
-      const name = waiting.name
       yield* waiting.states.pipe(
         Stream.filter(({ status }) => status === "Active"),
         Stream.runHead,
         Effect.timeoutOrElse({
           duration: within,
-          orElse: () => Effect.fail(new LaunchTimeout({ name, within: String(within) }))
+          orElse: () => Effect.fail(new LaunchTimeout({ name: waiting.name, within: String(within) }))
         })
       )
     }

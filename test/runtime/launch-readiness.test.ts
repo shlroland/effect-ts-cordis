@@ -70,6 +70,7 @@ for (const restore of [false, true]) {
       Effect.gen(function*() {
         const ready = yield* Deferred.make<{ consumer: Instance.Instance; registry: Registry.Registry }>()
         const finish = yield* Deferred.make<void>()
+        const tail = yield* Deferred.make<Instance.Instance>()
         const provider = Plugin.effect(db, function*() {
           return "original"
         })
@@ -78,17 +79,20 @@ for (const restore of [false, true]) {
           return yield* $.db
         })
         const last = Plugin.gen(function*() {
+          yield* Deferred.succeed(tail, yield* Instance.Current)
           yield* Deferred.await(finish)
         })
-        const launch = yield* Effect.forkChild(
-          App.launch(Plugin.mergeAll(provider, consumer, last), { within: "1 minute" })
+        const launch = yield* App.launch(Plugin.mergeAll(provider, consumer, last), { within: "1 minute" }).pipe(
+          Effect.provideService(Scheduler.MaxOpsBeforeYield, 1),
+          Effect.forkChild
         )
         const mounted = yield* Deferred.await(ready)
-        yield* TestClock.adjust("1 second")
-        expect(yield* mounted.consumer.status).toBe("Active")
+        const lastChild = yield* Deferred.await(tail)
+        yield* mounted.consumer.states.pipe(Stream.filter(({ status }) => status === "Active"), Stream.runHead)
         yield* mounted.registry.unregister(db)
         yield* mounted.consumer.states.pipe(Stream.filter(({ status }) => status === "Pending"), Stream.runHead)
         yield* Deferred.succeed(finish, undefined)
+        yield* lastChild.states.pipe(Stream.filter(({ status }) => status === "Active"), Stream.runHead)
         yield* TestClock.adjust("1 second")
         expect(launch.pollUnsafe()?._tag).toBeUndefined()
 
