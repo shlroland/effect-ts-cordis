@@ -14,7 +14,7 @@ export const Route = createRootRoute({
       { title: "ETSC" },
       {
         name: "description",
-        content: "An agent framework built for production with Effect, plugin composition, and Cordis integration."
+        content: "A composable, Cordis-like agent framework built on Effect."
       }
     ],
     links: [

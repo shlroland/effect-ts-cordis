@@ -1,53 +1,73 @@
 ---
-title: 为什么用 Effect 实现 Cordis
-description: Cordis 要可撤销的作用和会重新接线的依赖。Effect 提供类型与 Scope，Registry 补上撤回后的重新解析。
+title: 为什么用 Effect-TS 实现 Cordis 插件系统和 DSH 风格的 Agent
+description: 用一个 Agent 工具看清 Effect 的类型推导、Schema 和资源管理，再看这些机制怎样支撑 Cordis 的插件生命周期，以及模型流、重试和取消。
 ---
 
-# 为什么用 Effect 实现 Cordis
+写一个让模型把文本转成大写的工具，业务逻辑只有一行 `text.toUpperCase()`。真正要花心思的是这行代码的前后。模型传来了数字，谁来拦住它？写插件的人还得知道工具何时撤销注册，写 Agent 的人则得决定模型回复到一半被打断时，该保留什么。
 
-Cordis 把插件系统做成运行时的组合，而不是启动时拼好的模块图。施一凡、张伟、崔天一在论文 *A Programming Paradigm for Spatiotemporal Composability* 里把这件事分成两个方向：时间上，卸掉一个组件时，它写进环境的作用要能收回；空间上，组件声明自己依赖什么，提供者出现、消失或被替换时，运行时重新接线。论文把这两件事实现为 Cordis：作用追踪、依赖解析，以及带配置协调和热替换的声明式加载器。[arXiv:2608.25512](https://arxiv.org/abs/2608.25512)
+ETSC 选择 Effect-TS（下文简称 Effect），因为它为这些问题提供了一套可以一起使用的 TypeScript 工具。**一次操作需要什么服务、可能怎样失败，可以从代码里推导出来。校验输入、管理资源、消费模型流和中断任务，也沿用同一套类型和执行规则。** 于是，写插件的人可以把校验规则和释放资源的方法放在工具旁边。写 Agent 的人拿到这个工具，就可以专心处理模型什么时候调用它、拿到结果之后怎么继续。
 
-本仓库用 Effect v4 实现这套生命周期。原生插件写在 Effect 里；已经按 Cordis 写成的插件通过兼容层进入同一个运行时。
+## 从一份 Schema 推导出工具的类型
 
-## 论文里的 Effect
+下面把仓库中 `uppercase` 插件的注册部分提取为一个独立的 Effect。读代码时可以先看最后一行的 `text`，再往上看 TypeScript 从哪里知道它是字符串。[完整插件](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/test/agent/profile/Uppercase.ts)
 
-论文第 7.1 节把工业里常见的单子作用库放在 Cordis 旁边比较。Scala 的 ZIO 把一次计算写成 `ZIO[R, E, A]`。TypeScript 的 Effect 把一次计算写成 `Effect<A, E, R>`：结果、带类型的错误，以及上下文必须提供的服务。fp-ts 用 Reader 上的变换器编码同样的错误通道和需求通道。
+```ts
+import { Tools } from "@etsc/agent-runtime"
+import { Effect, Schema } from "effect"
 
-论文接着写了两处差别。
+const input = Schema.Struct({ text: Schema.String }).pipe(
+  Schema.toStandardSchemaV1,
+  Schema.toStandardJSONSchemaV1
+)
 
-追踪是用写进作用类型换来的。程序只有放在这个类型里，才会被追踪。Cordis 则是盖在普通宿主代码上的一层，不要求业务函数本身换成作用类型。
+const registerUppercase = Effect.gen(function*() {
+  const tools = yield* Tools
+  yield* tools.register({
+    name: "uppercase",
+    description: "Convert text to uppercase",
+    inputSchema: input,
+    run: ({ text }) => Effect.succeed(text.toUpperCase())
+  })
+})
+```
 
-需求靠装上去的服务来满足。服务撤走以后，这个服务的操作已经做下的修改还留在原地。Cordis 给每个作用配一个逆，并在提供者来去时重新解析依赖。
+这一份 Schema 有三个读者。TypeScript 据此推导出处理函数的参数类型，模型拿到由它导出的 JSON Schema，运行时用它校验模型实际传回的值。如果把 `text` 改成数字却保留 `toUpperCase()`，编译器会指出写错的位置。如果代码没变，是模型传来了数字，注册表会在执行工具之前返回参数错误。开发者和模型的错误各自在最早有足够信息的地方被发现。[工具校验测试](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/test/agent/tools.test.ts#L9-L72)
 
-这两句划出本仓库要接上的地方，也划出它接不上的地方。
+推导还会穿过函数调用。TypeScript 的 `Promise<string>` 能告诉你成功时会得到字符串。Effect 用 `Effect<A, E, R>` 把可预期的失败和所需的服务也纳入函数签名。在这段代码里，TypeScript 可以从两个 `yield*` 推出整个 `registerUppercase` 的契约，作者没有手写返回类型。[Effect v4 的类型说明](https://effect.website/docs/v4/getting-started/the-effect-type)
 
-## 接上的部分
+| 类型参数 | 这段代码推导出了什么 | 调用方由此知道什么 |
+| --- | --- | --- |
+| `A`，成功值 | `void` | 这是一次注册。真正执行工具时，处理函数才返回字符串。 |
+| `E`，可预期错误 | `ToolError` | 重复注册等失败可以按类型处理，也可以交给上层。 |
+| `R`，所需环境 | `Tools` 服务和 `Scope.Scope` | 要运行这段代码，需要工具注册表，还需要一个拥有这次注册的作用域。 |
 
-原生路径接受第一句。插件正文是 Effect，结果、错误和需求留在类型里。格子是空的，读取得到 `ServiceNotFound`。子插件初始化失败，启动得到 `ChildFailed`。漏掉的依赖会在类型或这次运行的错误里出现，而不是在调用点上靠断言补上。
+这对重构尤其有用。给 `registerUppercase` 包一层 `Effect.scoped`，就由这一层提供 Scope，类型中只剩下对 `Tools` 的需求。也正因此，插件要把注册放在**本轮激活**的 Scope 里。如果只给注册语句开一个短命的 Scope，语句一结束，刚装好的工具就会被撤下。[注册与释放的实现](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/packages/agent-runtime/src/Tools.ts#L302-L327)
 
-第二句不留成「服务一撤，作用还在」。`Registry` 撤销一格时，先把格子标成正在撤回，等登记在上面的依赖方卸载完成，再删掉格子。每一轮激活持有自己的 `Scope`。`Effect.acquireRelease` 和 `Effect.addFinalizer` 把逆登记在取得资源的同一次激活上，Scope 关闭时按登记的反序执行。提供者等依赖方卸完，再关闭自己的 Scope。服务再次出现，停在等待中的实例可以重新加载。
+## Cordis 的两个想法，正好能用上这些机制
 
-因此这几件事是同时成立的：
+Cordis 的论文描述了插件与宿主之间的两种关系。插件给宿主注册了哪些工具或监听器，卸载时就应能撤销这些注册，这是**可撤销作用**。插件需要哪些服务，这些服务的出现和消失应当决定插件何时运行，这是**响应式依赖**。拿刚才的工具来说，「加上或移除大写工具」属于前者，「等待工具注册表可用」属于后者。[Cordis 论文](https://arxiv.org/abs/2608.25512)
 
-- 依赖写在类型和插件图里。重构时少列的服务会在检查或启动时停住。
-- 逆的登记和按反序执行用 Effect 自带的 `Scope`。`addFinalizer` 把撤销函数收进这一轮激活，`Scope` 关闭时执行。运行时不再自己实现一条 `dispose` 链。什么时候关闭、依赖方卸完之前先等，仍由 `Registry` 和实例监督决定。
-- 父实例释放时，子实例跟着释放。级联由这次激活的边界带上。
-- 原生插件和 Cordis 插件读写同一张 `Registry`。兼容层负责 Cordis 的 API 形状和 Promise 边界。已有插件不必先改写成 Effect，才能使用这张表里的服务。
+**可撤销作用可以封装在库里。** ETSC 用 Effect 的 `acquireRelease` 实现 `tools.register`，成功注册时就把对应的移除动作交给 Scope。插件作者写一次注册，宿主卸载插件、关闭 Scope 时，Effect 会执行并等待已登记的清理。测试里的 `uppercase` 原本可以调用，卸载提供它的插件之后，工具列表就空了。打开连接、订阅事件也可以沿用这个办法，各自在获取资源的地方写好怎样释放。[Effect 的 Scope](https://effect.website/docs/v4/resource-management/scope) · [插件卸载测试](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/test/agent/tools.test.ts#L9-L30)
 
-## 仍然存在的不足
+**响应式依赖需要编译器和宿主各做一部分。** Effect 的 `Context` 给服务一个有类型的标识，`Layer` 可以把某个实现提供给使用它的程序。Cordis 还关心一个随时间变化的事实，即这个实现此刻是否可用。示例插件用 `Plugin.requires(Tools)` 把服务标识留给运行时。ETSC 的 Registry 跟踪服务的注册与撤回，让依赖它的插件等待、卸载或重新激活。同一个 `Tools`，写代码时决定能调用哪些方法，运行时决定该等哪项服务。[插件依赖与类型检查](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/test/engine/plugin-cover-types.ts#L24-L69) · [实例生命周期](/zh/docs/lifecycle)
 
-论文的第一句对原生 API 仍然成立。作用追踪要求正文写在 Effect 里。一段普通的 `async` 函数不会因为被调用就自动登记逆操作、自动参与依赖重解析。要跑现有 Cordis 插件，走兼容层。兼容层把回调和 Promise 接进 Scope，并且不提供 `fiber.getEffects()` 那种作用列表。可选的 `ctx.effect(execute, label)` 标签只为了源码能编过，诊断信息并不在门面上。
+## 用 Effect 写 Agent，一轮模型调用能复用什么
 
-`acquireRelease` 和 `addFinalizer` 交上去的释放函数，就是这个原子作用的逆。取得连接是正向作用，关掉连接是它的逆。多个逆登记之后，Scope 按反序执行，这就是论文说的「复合作用的逆由组合得到」。
+DeepSeek Harness（DSH）把模型适配器、工具、会话和驱动对话的 AgentLoop 都组织成 Cordis 插件。ETSC 可以通过兼容层加载已验证的 DSH 插件，也用 Effect 编写自己的原生 AgentLoop。沿着原生循环的一次请求走一遍，就能看到选择 Effect 对 Agent 作者有什么实际好处。[DSH 架构](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/docs/architecture.md) · [加载原版 DSH 循环的示例](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/examples/mixed-runtime/Dsh.ts)
 
-Scope 看不到没有登记的副作用。正文里直接写文件或 `setInterval`，又没有把对应的撤销函数放进 finalizer，卸载时没有可执行的逆。漏记的那一次不会被收回。原版 Cordis 同样看不到这次调用。
+**接入模型时，可以直接复用客户端。** 项目的 DeepSeek 示例用 `Config.Redacted` 读取密钥，用 `FetchHttpClient.layer` 提供 HTTP 实现，再用 `@effect/ai-openai` 对接 Responses 接口。原生 AgentLoop 通过 `Llm` 服务请求模型，底层使用 `effect/ai` 的 `LanguageModel` 接口。测试用 `LanguageModel.make` 换上本地模型，同一段循环就能稳定复现模型传对和传错参数的两种结果。输入 `"hello"` 的调用拿到 `HELLO`，输入数字的调用拿到校验错误，下一次模型请求能按调用 ID 分清两者。[DeepSeek 适配器](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/examples/chatbot/DeepSeek.ts) · [完整回合测试](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/test/agent/agent-loop.test.ts#L121-L172)
 
-两边的内建操作都把逆写在库里。这里的 `provide` 成功后，把按 generation 撤回登记成 finalizer；`on` 把摘掉监听器登记成 finalizer；`plugin` / `use` 挂上的实例随父级 Scope 释放。`set` 只改当前格子里的值，格子本身的撤回仍是那次 `provide` 的 finalizer。定时器和文件不在这些操作里，作者仍要把 `clearInterval` 或删除文件放进 `addFinalizer`，或交回 `ctx.effect`。论文第 5.1.1 节把「逆是否真的收回了伴随的那次作用」写成组件作者的义务，运行时不检查。
+同一个模型调用还可以按需加上超时和追踪。例如，给 `llm.generate(request)` 组合 `Effect.timeout("10 seconds")`，TypeScript 会把错误类型从 `LlmError` 扩大为 `LlmError | TimeoutError`。再加 `Effect.withSpan("agent.model")`，配置好的追踪器就能记录这次调用花了多久。两项策略都可以在调用处决定，模型适配器仍然只管发请求。
 
-内核在冲突处偏向 Effect，并把差异记进表，而不是为了逐条镜像 Cordis 去改 Scope 和结构化并发。[ADR 0001](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/adr/0001-effect-first-over-cordis-parity.md) 写的是这条取舍。已经落地的例子包括：这里的 `serial` 按顺序跑完监听器，Cordis 的 `serial` 会在异步结果上提前停止；同一个 owner 可以替换自己的绑定，固定对照版本里的 Cordis 连同一个 fiber 的第二次 provide 也会拒绝；profile 里的 `!!js` 在一次 `loadProfile` 中求值，不是每次挂载决定都重算。完整记录见[语义差异表](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/SEMANTIC-DIVERGENCES.md)。
+**模型开始输出后，重试需要看进度。** Effect 的 `Stream` 让循环逐项消费文本片段和工具调用。`Effect.catchTag` 能单独处理 `LlmError`，`Effect.timeout` 和 `Schedule` 则是可组合的超时与重试策略工具。ETSC 用流的进度决定何时可以重试。请求失败时，只要已经收到文本、推理内容或接纳了工具调用，本步就会传播错误。在此之前，错误处理钩子有机会请求重试。一旦用户已经看到半句回复，或者工具调用已经被接纳，重发整个请求就有重复输出或执行的风险。[模型流与重试条件](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/packages/agent-runtime/src/AgentLoop.ts#L156-L196)
 
-卸载收回的是这一轮激活，不把进程里的对象迁到下一次加载。要跨过卸载还在的状态，得放在活得更久的依赖里。论文比较 Cordis 和动态软件更新时也是这个结论：从收回后的环境重新施加作用，组件自己的内存状态不会自动迁过去。本仓库同样不做这种前向迁移。
+**用户按下「停止」时，可以只中断当前回合。** Effect 的 Fiber 是可以等待和中断的任务。驱动器按回合 ID 找到对应的 Fiber，中断它并等待收尾。原生循环在 `Effect.onExit` 里取得退出原因，把已经显示的文字连同中断标记写进会话。测试让模型输出 `Partial reply` 后暂停，提交下一条消息，然后取消仍在运行的这一轮。新请求仍能读到那段文字，迟到的旧取消请求也不会打断新的回复。[回合取消测试](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/test/agent/agent-loop.test.ts#L329-L409)
 
-类型通道也不止一条。插件服务写在图的依赖数组里；`Events`、`ServiceConfig` 和 `Scope` 从上下文里 `yield*`。两条都要接上。只接其中一条，会在类型检查或这一轮加载里停住。
+在仓库根目录可以验证工具的类型约束、运行时校验和回合中断。测试使用本地模型，无需 API 密钥。
 
-下一模块从这张表本身看起：[Registry](/zh/docs/registry)。
+```sh
+bun run check-types
+bun test test/agent/tools.test.ts test/agent/llm.test.ts test/agent/agent-loop.test.ts
+```
+
+对插件作者来说，选择 Effect 的收益是改一份工具定义，类型检查、参数描述和实际执行都跟着它走。对 Agent 作者来说，收益是可以用已有的客户端、流和并发机制，把设计精力留给真正影响用户的决定，比如一次调用能否重试，以及被打断的那句话要怎样留在对话里。
