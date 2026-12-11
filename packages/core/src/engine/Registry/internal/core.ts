@@ -146,7 +146,7 @@ export interface Registry {
     tag: Context.Key<I, S>,
     realm?: Realm.RealmLabel
   ) => Effect.Effect<Option.Option<Binding<S>>>
-  /** Whether this realm still holds the given generation and accepts consumers, checked during Active publication. */
+  /** Checks the binding's generation and retirement flag in the given realm. */
   readonly isCurrentGeneration?: (
     tag: Context.Key<any, any>,
     realm: Realm.RealmLabel,
