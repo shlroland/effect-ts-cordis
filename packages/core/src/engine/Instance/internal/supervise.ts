@@ -54,6 +54,7 @@ const waitReady = (
       return
     }
     yield* child.updateWaitReason(Option.some(`waiting for service ${initial.join(", ")}`))
+    yield* child.reload.complete(Exit.void)
     yield* registry.changes.pipe(
       Stream.mapEffect(() => missingKeys(registry, requirements, ctx)),
       Stream.tap((missing) =>
