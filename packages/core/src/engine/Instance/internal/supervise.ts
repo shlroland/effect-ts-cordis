@@ -10,6 +10,10 @@ import { load } from "./load.ts"
 
 type Requirements = PluginNode<any, any, any>["requirements"]
 
+// Capture a failure from the operation. Restoring interruptibility propagates cancellation of the supervisor itself.
+const attemptExit = <A, E, R>(operation: Effect.Effect<A, E, R>) =>
+  Effect.uninterruptibleMask((restore) => Effect.exit(restore(operation)))
+
 /**
  * Wait until requirements are all present (`ready: true`) or any is missing (`ready: false`).
  * Does not touch Instance / waitReason.
@@ -152,9 +156,8 @@ export const supervise = (
     Effect.gen(function*() {
       // Cordis `_reload` yields once before execute, so update() calls in the same turn land first.
       yield* Effect.promise(() => Promise.resolve())
-      const ready = yield* Effect.exit(awaitRequirements(registry, child, node, ctx))
+      const ready = yield* attemptExit(awaitRequirements(registry, child, node, ctx))
       if (Exit.isFailure(ready)) {
-        if (Cause.hasInterruptsOnly(ready.cause)) return yield* Effect.failCause(ready.cause)
         yield* clearWaitReason(child)
         if ((yield* child.status) === "Failed") yield* child.transition("Pending")
         yield* child.reload.begin
@@ -177,10 +180,9 @@ export const supervise = (
       // Tickets before fork(activeScope): LIFO close runs close(active) first.
       yield* registerDependents(registry, child, node.requirements, ctx).pipe(Scope.provide(lifetime))
       const activeScope = yield* Scope.fork(lifetime)
-      const view = yield* Effect.exit(Effect.option(snapshot(registry, node.requirements, ctx, child.id)))
+      const view = yield* attemptExit(Effect.option(snapshot(registry, node.requirements, ctx, child.id)))
       if (Exit.isFailure(view)) {
         yield* Scope.close(lifetime, view)
-        if (Cause.hasInterruptsOnly(view.cause)) return yield* Effect.failCause(view.cause)
         return yield* failAndWait(registry, child, view.cause)
       }
       if (Option.isNone(view.value)) {
@@ -191,11 +193,11 @@ export const supervise = (
       }
       const committed = view.value.value
 
-      let exit = yield* Effect.exit(
+      let exit = yield* attemptExit(
         load(registry, node, activeScope, committed, ctx, events, child)
       )
       if (Exit.isSuccess(exit)) {
-        exit = yield* Effect.exit(Effect.gen(function*() {
+        exit = yield* attemptExit(Effect.gen(function*() {
           // The load runs to the end. A dependency lost or replaced during it
           // never becomes Active; disposers run, then the loop loads again if ready.
           const superseded = yield* isStale(registry, committed, ctx)
@@ -207,7 +209,6 @@ export const supervise = (
             yield* Effect.raceFirst(waitUntilStale(registry, committed, ctx), child.reload.wait)
           }
         }))
-        if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause)
         yield* child.transition("Unloading")
       }
       // Nested instances own separate scopes. Close them before releasing this load's tickets.
