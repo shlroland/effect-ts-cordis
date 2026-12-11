@@ -1,4 +1,17 @@
-import { type Cause, Deferred, Effect, Exit, Option, Predicate, PubSub, Ref, Schema, Scope, Stream } from "effect"
+import {
+  type Cause,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Option,
+  Predicate,
+  PubSub,
+  Ref,
+  Schema,
+  Scope,
+  Stream
+} from "effect"
 import * as Registry from "../../Registry/internal/core.ts"
 import * as InstanceId from "./id.ts"
 import { makeReload } from "./reload.ts"
@@ -61,6 +74,9 @@ type StatusTap = (from: InstanceStatus, to: InstanceStatus) => void
 
 // The Cordis facade attaches its own Promise-based dispose to the same object.
 const lifecycleControls = Symbol("Instance.lifecycleControls")
+const ClosingScopes = Context.Reference<ReadonlySet<Scope.Scope>>("effect-ts-cordis/Instance/ClosingScopes", {
+  defaultValue: () => new Set()
+})
 
 export interface Instance {
   readonly id: InstanceId.InstanceId
@@ -206,19 +222,40 @@ export const make = Effect.fnUntraced(function*(
 
   const disposeEffect = Effect.uninterruptibleMask((restore) =>
     Effect.gen(function*() {
+      const chain = yield* ClosingScopes
+      const fromCleanup = chain.has(scope)
       disposeRequested = true
       // Disposed can be announced while Scope finalizers are still running.
       if (disposal !== undefined) {
+        if (fromCleanup) return
         return yield* restore(Deferred.await(disposal))
       }
       const completion = Deferred.makeUnsafe<void>()
       disposal = completion
-      yield* disposeInstance.pipe(Effect.onExit((exit) =>
-        Effect.gen(function*() {
-          disposal = undefined
-          yield* Deferred.done(completion, exit)
-        })
-      ))
+      const closing = fromCleanup ? new Set<Scope.Scope>() : new Set(chain)
+      // A separately started child can already be cleaning up when its parent joins.
+      for (
+        let owner: Scope.Scope | undefined = scope;
+        owner !== undefined && !closing.has(owner);
+        owner = owner.parent
+      ) {
+        closing.add(owner)
+      }
+      const run = disposeInstance.pipe(
+        Effect.provideService(ClosingScopes, closing),
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            disposal = undefined
+            Deferred.doneUnsafe(completion, exit)
+          })
+        )
+      )
+      // A child initiating its ancestor's disposal must return so the ancestor can join it.
+      if (fromCleanup) {
+        yield* Effect.forkDetach(run, { startImmediately: true, uninterruptible: true })
+      } else {
+        yield* run
+      }
     })
   )
 
