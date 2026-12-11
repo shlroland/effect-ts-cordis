@@ -56,9 +56,9 @@ for (const duringMount of [true, false]) {
         expect(yield* Deferred.isDone(lastStarted)).toBe(!duringMount)
         yield* Instance.dispose(instance)
         yield* Deferred.await(lastStarted)
-        yield* TestClock.adjust("1 second")
-        expect(launch.pollUnsafe()?._tag).toBe("Success")
-        expect(yield* Fiber.join(launch)).toMatchObject({ _tag: "ChildFailed", name: "other", status: "Disposed" })
+        // The launch timeout cannot expire while the test clock is paused.
+        const error = yield* Fiber.join(launch).pipe(Effect.timeout("2 seconds"), TestClock.withLive)
+        expect(error).toMatchObject({ _tag: "ChildFailed", name: "other", status: "Disposed" })
       }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
     )
   })
@@ -73,9 +73,9 @@ for (const restore of [false, true]) {
         const provider = Plugin.effect(db, function*() {
           return "original"
         })
-        const consumer = Plugin.effect(client, [db], function*() {
+        const consumer = Plugin.effect(client, Plugin.dependencies({ db }), function*($) {
           yield* Deferred.succeed(ready, { consumer: yield* Instance.Current, registry: yield* Registry.Registry })
-          return yield* db
+          return yield* $.db
         })
         const last = Plugin.gen(function*() {
           yield* Deferred.await(finish)

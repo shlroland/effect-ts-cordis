@@ -99,6 +99,7 @@ export interface Instance {
   readonly updateWaitReason: (reason: string | Option.Option<string>) => Effect.Effect<void>
   readonly [lifecycleControls]: {
     readonly dispose: Effect.Effect<void>
+    readonly statusUnsafe: () => InstanceStatus
     readonly isDisposing: () => boolean
     readonly requestDispose: () => void
     readonly isDisposeRequested: () => boolean
@@ -110,6 +111,8 @@ export interface Instance {
 
 /** Run `tap` synchronously inside status changes, before the current turn yields. */
 export const tapStatus = (instance: Instance, tap: StatusTap): () => void => instance[lifecycleControls].tapStatus(tap)
+
+export const statusUnsafe = (instance: Instance): InstanceStatus => instance[lifecycleControls].statusUnsafe()
 
 export const isDisposing = (instance: Instance): boolean => instance[lifecycleControls].isDisposing()
 
@@ -141,7 +144,8 @@ export const make = Effect.fnUntraced(function*(
   const disposeAnnounced = yield* Ref.make(false)
   const id = InstanceId.makeInstanceId()
   const hub = yield* PubSub.unbounded<InstanceLifecycleEvent>({ replay: 32 })
-  const status = SubscriptionRef.get(state).pipe(Effect.map((view) => view.status))
+  const readStatus = () => SubscriptionRef.getUnsafe(state).status
+  const status = Effect.sync(readStatus)
   const children = Ref.get(childrenRef)
 
   let statusTaps: Array<StatusTap> = []
@@ -241,6 +245,7 @@ export const make = Effect.fnUntraced(function*(
       })),
     [lifecycleControls]: {
       dispose: disposeEffect,
+      statusUnsafe: readStatus,
       isDisposing: () => disposal !== undefined,
       requestDispose: () => {
         disposeRequested = true
