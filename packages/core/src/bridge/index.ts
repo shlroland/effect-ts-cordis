@@ -22,11 +22,7 @@ export class Context {
     const scope = Effect.runSync(Scope.make())
     try {
       const ctx = Effect.runSync(make.pipe(Effect.provideService(Scope.Scope, scope)))
-      const dispose = ctx.fiber.dispose
-      let closing: Promise<void> | undefined
-      Object.defineProperty(ctx.fiber, "dispose", {
-        value: () => closing ??= dispose().finally(() => Effect.runPromise(Scope.close(scope, Exit.void)))
-      })
+      Effect.runSync(Scope.addFinalizer(ctx.fiber.scope, Scope.close(scope, Exit.void)))
       return ctx
     } catch (error) {
       Effect.runSync(Scope.close(scope, Exit.void))
