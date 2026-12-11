@@ -140,13 +140,15 @@ describe("Instance", () => {
     }))
   })
 
-  test("dispose parent disposes forked child and lists children", () => {
+  test("a parent with synchronous children can be disposed synchronously", () => {
     run(Effect.gen(function*() {
       const parent = yield* Instance.make({ name: "root" })
       const child = yield* Instance.make({ name: "child", parent })
-      expect((yield* parent.children).map((c) => c.name)).toEqual(["child"])
+      const sibling = yield* Instance.make({ name: "sibling", parent })
+      expect((yield* parent.children).map((c) => c.name)).toEqual(["child", "sibling"])
       yield* Instance.dispose(parent)
       expect(yield* child.status).toBe("Disposed")
+      expect(yield* sibling.status).toBe("Disposed")
     }))
   })
 })

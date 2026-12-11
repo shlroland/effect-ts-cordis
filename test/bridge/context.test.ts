@@ -64,6 +64,29 @@ describe("bridge Context", () => {
     expect(await Effect.runPromise(fiber!.status)).toBe("Disposed")
   })
 
+  test("Cordis disposal closes its root when a native child finalizer dies", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      let rootCleanups = 0
+      const failure = new Error("native cleanup failed")
+      ctx.effect(() => () => {
+        rootCleanups++
+      })
+      yield* mountNative(
+        ctx,
+        Plugin.gen(function*() {
+          yield* Effect.addFinalizer(() => Effect.die(failure))
+        }),
+        "native"
+      )
+
+      const error = yield* Effect.flip(Effect.tryPromise(() => ctx.fiber.dispose()))
+      expect(error.cause).toBe(failure)
+      expect(yield* ctx.fiber.status).toBe("Disposed")
+      expect(rootCleanups).toBe(1)
+    })))
+  })
+
   test("proxy exposes reserved props and provided services", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
