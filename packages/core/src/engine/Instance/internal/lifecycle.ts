@@ -330,7 +330,11 @@ export const make = Effect.fnUntraced(function*(
     lifecycle: Stream.fromPubSub(hub),
     transition,
     children,
-    registerChild: (child) => Ref.update(childrenRef, (children) => [...children, child]),
+    registerChild: (child) =>
+      Ref.modify(childrenRef, (children) =>
+        disposeRequested || scope.state._tag === "Closed"
+          ? [dispose(child), children]
+          : [Effect.void, [...children, child]]).pipe(Effect.flatten),
     removeChild: (child) => Ref.update(childrenRef, (children) => children.filter((entry) => entry !== child)),
     updateWaitReason: (reason) =>
       Effect.sync(() =>

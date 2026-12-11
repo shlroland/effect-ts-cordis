@@ -3,7 +3,7 @@ import * as EngineContext from "../../EngineContext.ts"
 import * as Events from "../../Events.ts"
 import type { PluginGraph, PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
-import { type CreateInstanceOptions, dispose, type Instance, make } from "./lifecycle.ts"
+import { type CreateInstanceOptions, dispose, type Instance, isDisposeRequested, make } from "./lifecycle.ts"
 import { supervise } from "./supervise.ts"
 
 export interface UseOptions {
@@ -73,6 +73,7 @@ export const use = Effect.fnUntraced(function*(
     name: options?.name ?? "app",
     parent: options?.parent
   })
+  if (isDisposeRequested(root)) return root
   yield* mountGraph(root, graph, ctx, events)
   return root
 })
