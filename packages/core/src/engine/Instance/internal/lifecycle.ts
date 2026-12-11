@@ -181,12 +181,15 @@ export const make = Effect.fnUntraced(function*(
       if ((yield* status) === "Active") {
         yield* transition("Unloading").pipe(Effect.ignore)
       }
-      yield* announceDispose
-      // Let lifecycle subscribers observe the status changes before Scope.close.
-      yield* Effect.yieldNow
-      yield* Effect.yieldNow
-      yield* Scope.close(scope, Exit.void)
-    })
+    }).pipe(
+      Effect.ensuring(announceDispose),
+      Effect.ensuring(Effect.gen(function*() {
+        // Let lifecycle subscribers observe the status changes before Scope.close.
+        yield* Effect.yieldNow
+        yield* Effect.yieldNow
+        yield* Scope.close(scope, Exit.void)
+      }))
+    )
     yield* Option.isSome(registry) ? registry.value.withOwnerDrain(id, close) : close
   })
 
@@ -252,7 +255,7 @@ export const make = Effect.fnUntraced(function*(
   // lifecycle subscribers can still drain the terminal StatusChanged.
   yield* Scope.addFinalizer(
     scope,
-    announceDispose.pipe(Effect.andThen(reload.close), Effect.andThen(PubSub.shutdown(hub)))
+    announceDispose.pipe(Effect.ensuring(reload.close), Effect.ensuring(PubSub.shutdown(hub)))
   )
 
   if (options.parent !== undefined) {
