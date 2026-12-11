@@ -147,8 +147,6 @@ export const make = Effect.fnUntraced(function*(
   const status = Effect.sync(() => state.status)
   const children = Ref.get(childrenRef)
 
-  let stateChanges: Stream.Stream<InstanceState> | undefined
-  let lifecycle: Stream.Stream<InstanceLifecycleEvent> | undefined
   let statusTaps: Array<StatusTap> = []
   let disposeRequested = false
   let holdRetry = options.holdRetry ?? false
@@ -190,9 +188,20 @@ export const make = Effect.fnUntraced(function*(
   const disposeInstance = Effect.gen(function*() {
     if ((yield* status) === "Disposed") return
     const siblings = yield* children
-    const exits = yield* Effect.forEach(siblings, (child) => Effect.exit(child[lifecycleControls].disposeAsChild), {
-      concurrency: siblings.length
-    })
+    const dispatcher = yield* Effect.withFiberSucceed((fiber) =>
+      siblings.length > 1 && fiber.cache.scheduler.executionMode === "sync"
+        ? fiber.currentDispatcher
+        : undefined
+    )
+    const exits = yield* Effect.forEach(siblings, (child) => {
+      const shutdown = Effect.exit(child[lifecycleControls].disposeAsChild)
+      if (dispatcher === undefined) return shutdown
+      return Effect.withFiber((worker) => {
+        // runSync drains only its caller's dispatcher. Let it drain this sibling's queued work too.
+        dispatcher.scheduleTask(() => worker.currentDispatcher.flush(), 0)
+        return shutdown
+      })
+    }, { concurrency: siblings.length })
     yield* Ref.update(childrenRef, (registered) => {
       if (registered.length === 0) return registered
       const disposed = new Set(siblings)
@@ -208,10 +217,8 @@ export const make = Effect.fnUntraced(function*(
       Effect.ensuring(announceDispose),
       Effect.ensuring(Effect.gen(function*() {
         // Give status observers a turn before closing their scopes.
-        if (stateChanges !== undefined || lifecycle !== undefined) {
-          yield* Effect.yieldNow
-          yield* Effect.yieldNow
-        }
+        yield* Effect.yieldNow
+        yield* Effect.yieldNow
         yield* Scope.close(scope, Exit.void)
       }))
     )
@@ -260,13 +267,9 @@ export const make = Effect.fnUntraced(function*(
     scope,
     status,
     waitReason: Effect.sync(() => state.waitReason),
-    get states() {
-      return stateChanges ??= Stream.fromPubSub(states)
-    },
+    states: Stream.fromPubSub(states),
     reload,
-    get lifecycle() {
-      return lifecycle ??= Stream.fromPubSub(hub)
-    },
+    lifecycle: Stream.fromPubSub(hub),
     transition,
     children,
     registerChild: (child) => Ref.update(childrenRef, (children) => [...children, child]),
