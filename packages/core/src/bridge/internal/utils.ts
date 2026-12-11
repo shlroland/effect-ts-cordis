@@ -1,4 +1,6 @@
 import { Cause, Effect, Exit, Fiber, Predicate } from "effect"
+import { AsyncLocalStorage } from "node:async_hooks"
+import { type Cleanup, CurrentCleanup } from "../../engine/Instance/internal/current.ts"
 
 const CordisArgsBrand = Symbol.for("effect-ts-cordis/CordisArgs")
 
@@ -111,11 +113,24 @@ export type CordisEffectResult =
   | Iterable<void | CordisDisposable | PromiseLike<void | CordisDisposable>>
   | AsyncIterable<void | CordisDisposable | PromiseLike<void | CordisDisposable>>
 
+interface CleanupCallback {
+  cleanup: Cleanup | undefined
+}
+
+const cleanupCallback = new AsyncLocalStorage<CleanupCallback>()
+
+export const currentCleanup = () => cleanupCallback.getStore()?.cleanup ?? Fiber.getCurrent()?.getRef(CurrentCleanup)
+
 /** Run a Cordis disposer to completion (sync or Promise). */
 export const runDisposable = (dispose: CordisDisposable): Effect.Effect<void> =>
-  Effect.suspend(() => {
-    const result = dispose()
-    return isThenable(result) ? Effect.promise(() => Promise.resolve(result)) : Effect.void
+  Effect.flatMap(CurrentCleanup, (cleanup) => {
+    const callback: CleanupCallback = { cleanup: cleanup ?? cleanupCallback.getStore()?.cleanup }
+    return Effect.suspend(() => {
+      const result = cleanupCallback.run(callback, dispose)
+      return isThenable(result) ? Effect.promise(() => Promise.resolve(result)) : Effect.void
+    }).pipe(Effect.ensuring(Effect.sync(() => {
+      callback.cleanup = undefined
+    })))
   })
 
 /**

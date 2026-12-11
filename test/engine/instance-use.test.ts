@@ -5,7 +5,7 @@
  * use returns immediately; readiness is observed via child status / Registry.get.
  */
 import { describe, expect, test } from "bun:test"
-import { type Duration, Effect, Exit, Option, Ref } from "effect"
+import { Cause, type Duration, Effect, Exit, Option, Ref, Scope } from "effect"
 import * as Instance from "../../packages/core/src/engine/Instance.ts"
 import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import * as Registry from "../../packages/core/src/engine/Registry.ts"
@@ -125,6 +125,33 @@ describe("Instance.use (cold path)", () => {
       for (const child of children) {
         expect(yield* child.status).toBe("Disposed")
       }
+    })))
+  })
+
+  test("dispose closes siblings and the parent when a plugin finalizer dies", async () => {
+    const failure = new Error("cleanup-boom")
+    const cleanups: Array<string> = []
+    const failing = Plugin.gen(function*() {
+      yield* Effect.addFinalizer(() => Effect.die(failure))
+    })
+    const sibling = Plugin.gen(function*() {
+      yield* Effect.addFinalizer(() => Effect.sync(() => cleanups.push("sibling")))
+    })
+
+    await Effect.runPromise(withRegistry(Effect.gen(function*() {
+      const root = yield* Instance.use(Plugin.merge(failing, sibling))
+      const children = yield* root.children
+      yield* awaitChildrenActive(root)
+      yield* Scope.addFinalizer(root.scope, Effect.sync(() => cleanups.push("parent")))
+
+      const exit = yield* Effect.exit(Instance.dispose(root))
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(failure)
+      expect(cleanups).toEqual(["sibling", "parent"])
+      expect(yield* Effect.forEach([root, ...children], (instance) => instance.status)).toEqual([
+        "Disposed",
+        "Disposed",
+        "Disposed"
+      ])
     })))
   })
 })
