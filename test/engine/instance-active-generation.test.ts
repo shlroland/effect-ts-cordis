@@ -24,7 +24,7 @@ for (const change of ["replacement", "withdrawal", "unrelated publication"] as c
             yield* Deferred.succeed(checking, undefined)
             yield* Deferred.await(release)
           })
-          const { isCurrentGeneration: _, ...legacy } = base
+          const { currentRevision: _, isCurrentGeneration: __, ...legacy } = base
           const registry: Registry.Registry = waitFor === "owner status" ? base : {
             ...legacy,
             lookupBinding: (tag, realm) =>
@@ -81,6 +81,7 @@ test("Active waits for a notified readiness change on an earlier dependency", as
       const second = Plugin.service<string>("second")
       const checking = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
+      const restored = yield* Deferred.make<void>()
       let ready = true
       let pauseAfterLoad = false
       const admissions: Array<boolean> = []
@@ -93,7 +94,10 @@ test("Active waits for a notified readiness change on an earlier dependency", as
       )
       const child = (yield* root.children)[0]!
       Instance.tapStatus(child, (_, to) => {
-        if (to === "Active") admissions.push(ready)
+        if (to === "Active") {
+          admissions.push(ready)
+          if (ready) Deferred.doneUnsafe(restored, Effect.void)
+        }
       })
       const owner = { id: root.id, name: root.name }
       yield* registry.provide(first, "first", undefined, {
@@ -119,7 +123,7 @@ test("Active waits for a notified readiness change on an earlier dependency", as
       expect(admissions).toEqual([])
       ready = true
       yield* registry.notify()
-      yield* child.states.pipe(Stream.filter((s) => s.status === "Active"), Stream.runHead)
+      yield* Deferred.await(restored)
       expect(admissions).toEqual([true])
     })).pipe(Effect.timeout("2 seconds"), Effect.provide(Registry.layer))
   )

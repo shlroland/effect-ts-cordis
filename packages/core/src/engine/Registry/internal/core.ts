@@ -121,6 +121,8 @@ export interface Registry {
     realm?: Realm.RealmLabel
   ) => Effect.Effect<void>
   readonly changes: Stream.Stream<number>
+  /** The latest revision published to changes, readable during a synchronous activation commit. */
+  readonly currentRevision?: () => number
   /** Defaults to {@link DefaultRealm} until isolate wiring passes realm through. */
   readonly isTearingDown: <I, S>(
     tag: Context.Key<I, S>,
@@ -390,6 +392,7 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
     withdrawAtGeneration: (tag, label, id) => withdraw(Realm.resolveRealm(label), tag.key, id),
     unregister: (tag, label) => withdraw(Realm.resolveRealm(label), tag.key),
     changes: changes.changes,
+    currentRevision: changes.currentRevision,
     isTearingDown: (tag, label) => Effect.sync(() => current(Realm.resolveRealm(label), tag.key)?.retiring === true),
     registerDependent: (tag, dependent, label) =>
       Effect.sync(() => {

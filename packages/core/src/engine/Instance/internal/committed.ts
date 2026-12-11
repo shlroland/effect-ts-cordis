@@ -74,23 +74,21 @@ export const isStale = (
     return false
   })
 
+export const readRevision = (registry: Registry) => {
+  const current = registry.currentRevision?.bind(registry)
+  return current === undefined
+    ? Stream.runHead(registry.changes).pipe(Effect.map(Option.getOrUndefined))
+    : Effect.sync(current)
+}
+
 export const activationGuard = Effect.fnUntraced(function*(
   registry: Registry,
   committed: CommittedView,
-  ctx: EngineContext.EngineContext
+  ctx: EngineContext.EngineContext,
+  revision: number | undefined
 ) {
   const current = registry.isCurrentGeneration?.bind(registry)
-  if (current !== undefined) {
-    return () =>
-      committed.every(({ tag, generation }) => current(tag, EngineContext.realmFor(ctx, tag.pluginKey), generation))
-  }
-  if (committed.length === 0) return () => true
-
-  // Older Registry implementations expose only effectful lookups and the replayed revision.
-  // A change during those lookups requires a fresh pass over the same load.
-  const revision = Stream.runHead(registry.changes)
-  let before = yield* revision
-  while (true) {
+  if (current === undefined) {
     for (const entry of committed) {
       const realm = EngineContext.realmFor(ctx, entry.tag.pluginKey)
       const binding = yield* registry.lookupBinding(entry.tag, realm)
@@ -99,9 +97,12 @@ export const activationGuard = Effect.fnUntraced(function*(
         (yield* registry.isTearingDown(entry.tag, realm))
       ) return () => false
     }
-    const after = yield* revision
-    if (Option.getOrUndefined(before) === Option.getOrUndefined(after)) return () => true
-    before = after
-    yield* Effect.yieldNow
   }
+
+  // Older registries expose the current revision only through their replayed stream.
+  if (registry.currentRevision === undefined && (yield* readRevision(registry)) !== revision) return () => false
+  return () =>
+    (registry.currentRevision === undefined || registry.currentRevision() === revision) &&
+    (current === undefined ||
+      committed.every(({ tag, generation }) => current(tag, EngineContext.realmFor(ctx, tag.pluginKey), generation)))
 })
