@@ -98,7 +98,6 @@ export interface Instance {
   readonly removeChild: (child: Instance) => Effect.Effect<void>
   readonly updateWaitReason: (reason: string | Option.Option<string>) => Effect.Effect<void>
   readonly [lifecycleControls]: {
-    readonly activateIf: (guard: Effect.Effect<() => boolean>) => Effect.Effect<boolean, IllegalInstanceTransition>
     readonly dispose: Effect.Effect<void>
     readonly isDisposing: () => boolean
     readonly requestDispose: () => void
@@ -106,6 +105,7 @@ export interface Instance {
     readonly setHoldRetry: (hold: boolean) => void
     readonly isHoldRetry: () => boolean
     readonly tapStatus: (tap: StatusTap) => () => void
+    readonly activateIf: (guard: Effect.Effect<() => boolean>) => Effect.Effect<boolean, IllegalInstanceTransition>
   }
 }
 
@@ -274,10 +274,6 @@ export const make = Effect.fnUntraced(function*(
         })
       ),
     [lifecycleControls]: {
-      activateIf: (guard) =>
-        transitionWhen("Active", undefined, guard).pipe(
-          Effect.provideService(Scheduler.PreventSchedulerYield, true)
-        ),
       dispose: disposeEffect,
       isDisposing: () => disposal !== undefined,
       requestDispose: () => {
@@ -293,7 +289,11 @@ export const make = Effect.fnUntraced(function*(
         return () => {
           statusTaps = statusTaps.filter((entry) => entry !== tap)
         }
-      }
+      },
+      activateIf: (guard) =>
+        transitionWhen("Active", undefined, guard).pipe(
+          Effect.provideService(Scheduler.PreventSchedulerYield, true)
+        )
     }
   }
 
