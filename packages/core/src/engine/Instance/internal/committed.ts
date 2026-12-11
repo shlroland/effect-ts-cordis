@@ -1,4 +1,4 @@
-import { Effect, Option } from "effect"
+import { Effect, Option, Stream } from "effect"
 import * as EngineContext from "../../EngineContext.ts"
 import type { PluginService } from "../../Plugin/internal/service.ts"
 import { type RealmLabel, type Registry, ServiceNotFound } from "../../Registry/internal/core.ts"
@@ -63,20 +63,46 @@ export const isStale = (
   Effect.gen(function*() {
     for (const entry of committed) {
       const realm = ctx === undefined ? entry.realm : EngineContext.realmFor(ctx, entry.tag.pluginKey)
-      const binding = yield* registry.lookupBinding(entry.tag, realm)
-      if (Option.isNone(binding)) {
-        return true
-      }
       const tearingDown = yield* registry.isTearingDown(entry.tag, realm)
-      if (tearingDown) {
-        return true
-      }
       if (
-        entry.generation !== binding.value.generation ||
-        !(yield* Effect.isSuccess(registry.get(entry.tag, realm, { strict: true })))
+        tearingDown ||
+        !(yield* Effect.isSuccess(registry.get(entry.tag, realm, { strict: true, generation: entry.generation })))
       ) {
         return true
       }
     }
     return false
   })
+
+export const readRevision = (registry: Registry) => {
+  const current = registry.currentRevision?.bind(registry)
+  return current === undefined
+    ? Stream.runHead(registry.changes).pipe(Effect.map(Option.getOrUndefined))
+    : Effect.sync(current)
+}
+
+export const activationGuard = Effect.fnUntraced(function*(
+  registry: Registry,
+  committed: CommittedView,
+  ctx: EngineContext.EngineContext,
+  revision: number | undefined
+) {
+  const current = registry.isCurrentGeneration?.bind(registry)
+  if (current === undefined) {
+    for (const entry of committed) {
+      const realm = EngineContext.realmFor(ctx, entry.tag.pluginKey)
+      const binding = yield* registry.lookupBinding(entry.tag, realm)
+      if (
+        Option.isNone(binding) || binding.value.generation !== entry.generation ||
+        (yield* registry.isTearingDown(entry.tag, realm))
+      ) return () => false
+    }
+  }
+
+  // Older registries expose the current revision only through their replayed stream.
+  if (registry.currentRevision === undefined && (yield* readRevision(registry)) !== revision) return () => false
+  return () =>
+    (registry.currentRevision === undefined || registry.currentRevision() === revision) &&
+    (current === undefined ||
+      committed.every(({ tag, generation }) => current(tag, EngineContext.realmFor(ctx, tag.pluginKey), generation)))
+})

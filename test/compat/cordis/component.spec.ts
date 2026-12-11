@@ -3,6 +3,7 @@
  * Compat C1 — component activation, registry, and disposal.
  */
 import { describe, expect, mock, test } from "bun:test"
+import { FiberState } from "../../../packages/core/src/bridge/FiberState.ts"
 import { Service } from "../../../packages/core/src/bridge/Service.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 import { event } from "./utils.ts"
@@ -123,6 +124,60 @@ describe("Component", () => {
       await (fiber as CompatFiber).dispose()
       root.emit(event)
       expect(callback.mock.calls).toHaveLength(1)
+    } finally {
+      await destroyRoot(root)
+    }
+  })
+
+  test("a failed parent rolls back a provider while its nested consumer is still starting", async () => {
+    const root = await createRoot()
+    const started = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const cleanup = mock(() => undefined)
+    try {
+      root.logger.error = () => undefined
+      const parent = root.plugin(async (ctx: CompatContext) => {
+        await ctx.plugin((provider: CompatContext) => {
+          provider.provide("nested-db", "live")
+        })
+        ctx.inject(["nested-db"], async (consumer) => {
+          consumer.effect(() => cleanup)
+          started.resolve()
+          await resume.promise
+        })
+        await started.promise
+        throw new Error("failed parent")
+      })
+      await expect(Promise.race([parent.await(), Bun.sleep(1000)])).rejects.toThrow("failed parent")
+      expect(cleanup).toHaveBeenCalledTimes(1)
+      expect(root.get("nested-db")).toBeUndefined()
+    } finally {
+      resume.resolve()
+      await destroyRoot(root)
+    }
+  })
+
+  test("a failed parent releases its nested component before await rejects", async () => {
+    const root = await createRoot()
+    const stopped = mock(() => undefined)
+    let child: CompatFiber | undefined
+    try {
+      root.logger.error = () => undefined
+      const parent = root.plugin(async (ctx: CompatContext) => {
+        child = await ctx.plugin((inner: CompatContext) => {
+          inner.provide("nested", "live")
+          return stopped
+        })
+        expect(root.get("nested")).toBe("live")
+        throw new Error("parent startup failed")
+      })
+      await expect(parent.await()).rejects.toThrow("parent startup failed")
+      expect(parent.state).toBe(FiberState.FAILED)
+      expect(child?.state).toBe(FiberState.DISPOSED)
+      expect(root.get("nested")).toBeUndefined()
+      expect(stopped).toHaveBeenCalledTimes(1)
+      await parent.dispose()
+      expect(stopped).toHaveBeenCalledTimes(1)
     } finally {
       await destroyRoot(root)
     }

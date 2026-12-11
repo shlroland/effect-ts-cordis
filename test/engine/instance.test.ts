@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Ref, Scope, Stream } from "effect"
+import { Effect, Option, Ref, Scope, Stream } from "effect"
 import * as Instance from "../../packages/core/src/engine/Instance.ts"
 import { run } from "../utils/run.ts"
 
@@ -140,13 +140,28 @@ describe("Instance", () => {
     }))
   })
 
-  test("dispose parent disposes forked child and lists children", () => {
+  test("a parent with synchronous children can be disposed synchronously", () => {
     run(Effect.gen(function*() {
       const parent = yield* Instance.make({ name: "root" })
       const child = yield* Instance.make({ name: "child", parent })
-      expect((yield* parent.children).map((c) => c.name)).toEqual(["child"])
+      const sibling = yield* Instance.make({ name: "sibling", parent })
+      const stateStreams = [child.states, sibling.states]
+      let finalized = false
+      yield* Effect.addFinalizer(() =>
+        Effect.yieldNow.pipe(Effect.andThen(Effect.sync(() => {
+          finalized = true
+        })))
+      ).pipe(Scope.provide(child.scope))
+      expect((yield* parent.children).map((c) => c.name)).toEqual(["child", "sibling"])
       yield* Instance.dispose(parent)
+      expect(finalized).toBe(true)
+      expect(yield* parent.status).toBe("Disposed")
       expect(yield* child.status).toBe("Disposed")
+      expect(yield* sibling.status).toBe("Disposed")
+      for (const states of stateStreams) {
+        const final = Option.getOrThrow(yield* Stream.runHead(states))
+        expect(final.status).toBe("Disposed")
+      }
     }))
   })
 })

@@ -2,6 +2,7 @@ import { Context, Effect, Layer, PubSub, Stream } from "effect"
 
 export interface Changes {
   readonly changes: Stream.Stream<number>
+  readonly currentRevision: () => number
   readonly notify: () => Effect.Effect<void>
 }
 
@@ -22,6 +23,7 @@ export const make: Effect.Effect<Changes> = Effect.gen(function*() {
 
   return {
     changes: Stream.fromPubSub(revisions),
+    currentRevision: () => revision,
     notify
   }
 })
