@@ -170,19 +170,7 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
   }
   let disposal: Promise<void> | undefined
   if (!("dispose" in fiber)) {
-    const dispose = Effect.uninterruptible(Effect.gen(function*() {
-      const children = yield* fiber.children
-      // Sibling plugins start together so one consumer's async disposer does not hold the others.
-      yield* Effect.forEach(
-        children,
-        (child) => Instance.dispose(child).pipe(Effect.provideService(Registry.Registry, registry)),
-        { concurrency: "unbounded", discard: true }
-      )
-      for (const child of children) {
-        yield* fiber.removeChild(child)
-      }
-      yield* Instance.dispose(fiber).pipe(Effect.provideService(Registry.Registry, registry))
-    }))
+    const dispose = Instance.dispose(fiber).pipe(Effect.provideService(Registry.Registry, registry))
     Object.defineProperty(fiber, "dispose", {
       configurable: true,
       value: () => {

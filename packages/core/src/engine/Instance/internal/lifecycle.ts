@@ -132,6 +132,8 @@ export const make = Effect.fnUntraced(function*(
   const status = Effect.sync(() => state.status)
   const children = Ref.get(childrenRef)
 
+  let stateChanges: Stream.Stream<InstanceState> | undefined
+  let lifecycle: Stream.Stream<InstanceLifecycleEvent> | undefined
   let statusTaps: Array<StatusTap> = []
   let disposeRequested = false
   let holdRetry = options.holdRetry ?? false
@@ -172,7 +174,10 @@ export const make = Effect.fnUntraced(function*(
   const ownerRegistry = yield* Effect.serviceOption(Registry.Registry)
   const disposeInstance = Effect.gen(function*() {
     if ((yield* status) === "Disposed") return
-    const exits = yield* Effect.forEach(yield* children, (child) => Effect.exit(dispose(child)))
+    const siblings = yield* children
+    const exits = yield* Effect.forEach(siblings, (child) => Effect.exit(dispose(child)), {
+      concurrency: siblings.length
+    })
     // Keep owned services available until consumers finish their cleanup.
     const registry = Option.isSome(ownerRegistry) ? ownerRegistry : yield* Effect.serviceOption(Registry.Registry)
     const close = Effect.gen(function*() {
@@ -182,9 +187,11 @@ export const make = Effect.fnUntraced(function*(
     }).pipe(
       Effect.ensuring(announceDispose),
       Effect.ensuring(Effect.gen(function*() {
-        // Let lifecycle subscribers observe the status changes before Scope.close.
-        yield* Effect.yieldNow
-        yield* Effect.yieldNow
+        // Give status observers a turn before closing their scopes.
+        if (stateChanges !== undefined || lifecycle !== undefined) {
+          yield* Effect.yieldNow
+          yield* Effect.yieldNow
+        }
         yield* Scope.close(scope, Exit.void)
       }))
     )
@@ -216,9 +223,13 @@ export const make = Effect.fnUntraced(function*(
     scope,
     status,
     waitReason: Effect.sync(() => state.waitReason),
-    states: Stream.fromPubSub(states),
+    get states() {
+      return stateChanges ??= Stream.fromPubSub(states)
+    },
     reload,
-    lifecycle: Stream.fromPubSub(hub),
+    get lifecycle() {
+      return lifecycle ??= Stream.fromPubSub(hub)
+    },
     transition,
     children,
     registerChild: (child) => Ref.update(childrenRef, (children) => [...children, child]),
