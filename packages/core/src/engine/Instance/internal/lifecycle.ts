@@ -99,6 +99,9 @@ export interface Instance {
   }
 }
 
+export const tapStatusGroup = (instance: Instance, group: StatusTapGroup): () => void =>
+  instance[lifecycleControls].tapStatus(group)
+
 /** Run `tap` synchronously inside status changes, before the current turn yields. */
 export const tapStatus = (instance: Instance, tap: StatusCallback): () => void =>
   instance[lifecycleControls].tapStatus(tap)
@@ -115,9 +118,6 @@ export const setHoldRetry = (instance: Instance, hold: boolean): void => instanc
 export const isHoldRetry = (instance: Instance): boolean => instance[lifecycleControls].isHoldRetry()
 
 export const dispose = (instance: Instance): Effect.Effect<void> => instance[lifecycleControls].dispose
-
-export const tapStatusGroup = (instance: Instance, group: StatusTapGroup): () => void =>
-  instance[lifecycleControls].tapStatus(group)
 
 export const make = Effect.fnUntraced(function*(
   options: CreateInstanceOptions
