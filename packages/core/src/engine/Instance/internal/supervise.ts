@@ -4,8 +4,8 @@ import type * as Events from "../../Events.ts"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
 import type { Registry as RegistryService } from "../../Registry/internal/core.ts"
-import { type CommittedView, isStale, missingKeys, snapshot } from "./committed.ts"
-import { dispose, type Instance, isDisposeRequested, isHoldRetry } from "./lifecycle.ts"
+import { activationGuard, type CommittedView, isStale, missingKeys, readRevision, snapshot } from "./committed.ts"
+import { activateIf, dispose, type Instance, isDisposeRequested, isHoldRetry } from "./lifecycle.ts"
 import { load } from "./load.ts"
 
 type Requirements = PluginNode<any, any, any>["requirements"]
@@ -43,6 +43,26 @@ const waitUntilStale = (
   })
 
 const clearWaitReason = (child: Instance) => child.updateWaitReason(Option.none())
+
+const activateWhenReady = Effect.fnUntraced(function*(
+  registry: RegistryService,
+  child: Instance,
+  committed: CommittedView,
+  ctx: EngineContext.EngineContext
+) {
+  if (committed.length === 0) return yield* Effect.as(child.transition("Active"), true)
+  const read = readRevision(registry)
+  let revision = yield* read
+  while (true) {
+    const stale = yield* isStale(registry, committed, ctx)
+    if (!stale && (yield* activateIf(child, activationGuard(registry, committed, ctx, revision)))) return true
+    const next = yield* read
+    if (next === revision) return false
+    revision = next
+    // Recheck strict owner status for this load when a change overlapped the previous pass.
+    yield* Effect.yieldNow
+  }
+})
 
 /** Pending: watch Registry, update waitReason, until deps are ready. */
 const waitReady = (
@@ -200,9 +220,7 @@ export const supervise = (
         exit = yield* attemptExit(Effect.gen(function*() {
           // The load runs to the end. A dependency lost or replaced during it
           // never becomes Active; disposers run, then the loop loads again if ready.
-          const superseded = yield* isStale(registry, committed, ctx)
-          if (!superseded) {
-            yield* child.transition("Active")
+          if (yield* activateWhenReady(registry, child, committed, ctx)) {
             // Strict inject waiters re-check after owner leaves Loading (Service.init done).
             yield* registry.notify()
             yield* child.reload.complete(Exit.void)

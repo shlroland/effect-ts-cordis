@@ -1,4 +1,17 @@
-import { type Cause, Deferred, Effect, Exit, Option, Predicate, PubSub, Ref, Schema, Scope, Stream } from "effect"
+import {
+  type Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Option,
+  Predicate,
+  PubSub,
+  Ref,
+  Scheduler,
+  Schema,
+  Scope,
+  Stream
+} from "effect"
 import * as Registry from "../../Registry/internal/core.ts"
 import { Cleanup, CurrentCleanup } from "./current.ts"
 import * as InstanceId from "./id.ts"
@@ -98,6 +111,7 @@ export interface Instance {
     readonly setHoldRetry: (hold: boolean) => void
     readonly isHoldRetry: () => boolean
     readonly tapStatus: (tap: StatusTap) => () => void
+    readonly activateIf: (guard: Effect.Effect<() => boolean>) => Effect.Effect<boolean, IllegalInstanceTransition>
   }
 }
 
@@ -107,6 +121,9 @@ export const tapStatusGroup = (instance: Instance, group: StatusTapGroup): () =>
 /** Run `tap` synchronously inside status changes, before the current turn yields. */
 export const tapStatus = (instance: Instance, tap: StatusCallback): () => void =>
   instance[lifecycleControls].tapStatus(tap)
+
+export const activateIf = (instance: Instance, guard: Effect.Effect<() => boolean>) =>
+  instance[lifecycleControls].activateIf(guard)
 
 export const isDisposing = (instance: Instance): boolean => instance[lifecycleControls].isDisposing()
 
@@ -193,8 +210,16 @@ export const make = Effect.fnUntraced(function*(
     }
   }
 
-  const transition = Effect.fnUntraced(function*(to: InstanceStatus, failure?: Cause.Cause<unknown>) {
+  const transitionWhen = Effect.fnUntraced(function*(
+    to: InstanceStatus,
+    failure?: Cause.Cause<unknown>,
+    activationGuard?: Effect.Effect<() => boolean>
+  ) {
     finishNotifications()
+    if (activationGuard !== undefined) {
+      const current = yield* activationGuard
+      if (!current()) return false
+    }
     if (!canTransition(state.status, to)) {
       return yield* new IllegalInstanceTransition({
         name: options.name,
@@ -207,7 +232,10 @@ export const make = Effect.fnUntraced(function*(
       status: to,
       failure: to === "Failed" ? Option.fromUndefinedOr(failure) : Option.none()
     })
+    return true
   })
+
+  const transition = (to: InstanceStatus, failure?: Cause.Cause<unknown>) => Effect.asVoid(transitionWhen(to, failure))
 
   const announceDispose = Effect.sync(() => {
     finishNotifications()
@@ -328,7 +356,11 @@ export const make = Effect.fnUntraced(function*(
         return () => {
           statusTaps = statusTaps.filter((entry) => entry !== tap)
         }
-      }
+      },
+      activateIf: (guard) =>
+        transitionWhen("Active", undefined, guard).pipe(
+          Effect.provideService(Scheduler.PreventSchedulerYield, true)
+        )
     }
   }
 
