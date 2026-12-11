@@ -1,7 +1,8 @@
 import { Cause, Effect, Exit, Scope } from "effect"
 import type * as Instance from "../../../engine/Instance.ts"
+import { Cleanup, CurrentCleanup } from "../../../engine/Instance/internal/current.ts"
 import { collectEffectResult, type CordisDisposable, runDisposable, runImmediate } from "../utils.ts"
-import { detachDisposer, ownDisposer } from "./disposerOwnership.ts"
+import { detachDisposer, ownDisposer, ownsDisposer } from "./disposerOwnership.ts"
 import type { Context } from "./types.ts"
 import { contextRoot } from "./types.ts"
 
@@ -33,12 +34,19 @@ export const createEffectApi =
         Effect.uninterruptible
       )
     ))
+    const closeOwned = Effect.flatMap(CurrentCleanup, (caller) => {
+      const cleanup = new Cleanup(fiber.scope, caller)
+      return close.pipe(
+        Effect.provideService(CurrentCleanup, cleanup),
+        Effect.ensuring(Effect.sync(() => cleanup.finish()))
+      )
+    })
     const dispose = () => {
       aborted = true
-      return finished ? undefined : runImmediate(close)
+      return finished ? undefined : runImmediate(ownsDisposer(fiber, dispose) ? closeOwned : close)
     }
     // A leaked disposer stays callable, but this fiber's unload skips it.
-    const release = Effect.suspend(() => (detachDisposer(fiber, dispose) ? close : Effect.void))
+    const release = Effect.suspend(() => (detachDisposer(fiber, dispose) ? closeOwned : Effect.void))
     Effect.runSync(Scope.addFinalizer(scope, release))
 
     const settle = () => {

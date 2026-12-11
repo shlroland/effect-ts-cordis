@@ -51,6 +51,7 @@ export const makeReload = (name: string) => {
         return
       }
       const latest = queued.at(-1)!
+      if (running !== undefined) carried.push(running)
       carried.push(...queued.slice(0, -1))
       queued.length = 0
       wake = Deferred.makeUnsafe<void>()

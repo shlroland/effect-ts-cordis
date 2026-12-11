@@ -4,11 +4,15 @@ import type * as Events from "../../Events.ts"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
 import type { Registry as RegistryService } from "../../Registry/internal/core.ts"
-import { type CommittedView, isStale, missingKeys, snapshot } from "./committed.ts"
-import { dispose, type Instance, isDisposeRequested, isHoldRetry } from "./lifecycle.ts"
+import { activationGuard, type CommittedView, isStale, missingKeys, readRevision, snapshot } from "./committed.ts"
+import { activateIf, dispose, type Instance, isDisposeRequested, isHoldRetry } from "./lifecycle.ts"
 import { load } from "./load.ts"
 
 type Requirements = PluginNode<any, any, any>["requirements"]
+
+// Capture a failure from the operation. Restoring interruptibility propagates cancellation of the supervisor itself.
+const attemptExit = <A, E, R>(operation: Effect.Effect<A, E, R>) =>
+  Effect.uninterruptibleMask((restore) => Effect.exit(restore(operation)))
 
 /**
  * Wait until requirements are all present (`ready: true`) or any is missing (`ready: false`).
@@ -40,6 +44,26 @@ const waitUntilStale = (
 
 const clearWaitReason = (child: Instance) => child.updateWaitReason(Option.none())
 
+const activateWhenReady = Effect.fnUntraced(function*(
+  registry: RegistryService,
+  child: Instance,
+  committed: CommittedView,
+  ctx: EngineContext.EngineContext
+) {
+  if (committed.length === 0) return yield* Effect.as(child.transition("Active"), true)
+  const read = readRevision(registry)
+  let revision = yield* read
+  while (true) {
+    const stale = yield* isStale(registry, committed, ctx)
+    if (!stale && (yield* activateIf(child, activationGuard(registry, committed, ctx, revision)))) return true
+    const next = yield* read
+    if (next === revision) return false
+    revision = next
+    // Recheck strict owner status for this load when a change overlapped the previous pass.
+    yield* Effect.yieldNow
+  }
+})
+
 /** Pending: watch Registry, update waitReason, until deps are ready. */
 const waitReady = (
   registry: RegistryService,
@@ -54,6 +78,7 @@ const waitReady = (
       return
     }
     yield* child.updateWaitReason(Option.some(`waiting for service ${initial.join(", ")}`))
+    yield* child.reload.complete(Exit.void)
     yield* registry.changes.pipe(
       Stream.mapEffect(() => missingKeys(registry, requirements, ctx)),
       Stream.tap((missing) =>
@@ -151,9 +176,8 @@ export const supervise = (
     Effect.gen(function*() {
       // Cordis `_reload` yields once before execute, so update() calls in the same turn land first.
       yield* Effect.promise(() => Promise.resolve())
-      const ready = yield* Effect.exit(awaitRequirements(registry, child, node, ctx))
+      const ready = yield* attemptExit(awaitRequirements(registry, child, node, ctx))
       if (Exit.isFailure(ready)) {
-        if (Cause.hasInterruptsOnly(ready.cause)) return yield* Effect.failCause(ready.cause)
         yield* clearWaitReason(child)
         if ((yield* child.status) === "Failed") yield* child.transition("Pending")
         yield* child.reload.begin
@@ -176,10 +200,9 @@ export const supervise = (
       // Tickets before fork(activeScope): LIFO close runs close(active) first.
       yield* registerDependents(registry, child, node.requirements, ctx).pipe(Scope.provide(lifetime))
       const activeScope = yield* Scope.fork(lifetime)
-      const view = yield* Effect.exit(Effect.option(snapshot(registry, node.requirements, ctx, child.id)))
+      const view = yield* attemptExit(Effect.option(snapshot(registry, node.requirements, ctx, child.id)))
       if (Exit.isFailure(view)) {
         yield* Scope.close(lifetime, view)
-        if (Cause.hasInterruptsOnly(view.cause)) return yield* Effect.failCause(view.cause)
         return yield* failAndWait(registry, child, view.cause)
       }
       if (Option.isNone(view.value)) {
@@ -190,44 +213,39 @@ export const supervise = (
       }
       const committed = view.value.value
 
-      let exit = yield* Effect.exit(
+      let exit = yield* attemptExit(
         load(registry, node, activeScope, committed, ctx, events, child)
       )
       if (Exit.isSuccess(exit)) {
-        exit = yield* Effect.exit(Effect.gen(function*() {
+        exit = yield* attemptExit(Effect.gen(function*() {
           // The load runs to the end. A dependency lost or replaced during it
           // never becomes Active; disposers run, then the loop loads again if ready.
-          const superseded = yield* isStale(registry, committed, ctx)
-          if (!superseded) {
-            yield* child.transition("Active")
+          if (yield* activateWhenReady(registry, child, committed, ctx)) {
             // Strict inject waiters re-check after owner leaves Loading (Service.init done).
             yield* registry.notify()
             yield* child.reload.complete(Exit.void)
             yield* Effect.raceFirst(waitUntilStale(registry, committed, ctx), child.reload.wait)
           }
         }))
-        if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause)
         yield* child.transition("Unloading")
-        // Cordis `_unload`: wait owned-slot dependents before own effect disposers.
-        const closed = yield* registry.withOwnerDrain(
-          child.id,
-          Effect.gen(function*() {
-            // Nested `ctx.use` children are Instance forks, not lifetime effects — dispose
-            // them before completing inject tickets so ancestor L-Unload retains services.
-            const nested = yield* child.children
-            for (const kid of nested) {
-              yield* dispose(kid).pipe(Effect.provideService(Registry.Registry, registry as RegistryService))
-            }
-            return yield* Effect.exit(Scope.close(lifetime, exit))
-          })
-        )
-        if (Exit.isFailure(closed)) yield* Effect.logError(closed.cause)
-        if (Exit.isSuccess(exit)) {
-          yield* child.transition("Pending")
-          return
-        }
-      } else {
-        yield* Effect.exit(Scope.close(lifetime, exit))
+      }
+      // Nested instances own separate scopes. Close them before releasing this load's tickets.
+      const closed = yield* registry.withOwnerDrain(
+        child.id,
+        Effect.gen(function*() {
+          const exits = yield* Effect.forEach(
+            yield* child.children,
+            (kid) => Effect.exit(dispose(kid).pipe(Effect.provideService(Registry.Registry, registry))),
+            { concurrency: "unbounded" }
+          )
+          exits.push(yield* Effect.exit(Scope.close(lifetime, exit)))
+          return Exit.asVoidAll(exits)
+        })
+      )
+      if (Exit.isFailure(closed)) yield* Effect.logError(closed.cause)
+      if (Exit.isSuccess(exit)) {
+        yield* child.transition("Pending")
+        return
       }
       // A newer update is already queued. This load's error is logged and does not fail that update.
       if (child.reload.hasQueued) {
