@@ -3,7 +3,7 @@ import * as EngineContext from "../../EngineContext.ts"
 import * as Events from "../../Events.ts"
 import type { PluginGraph, PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
-import { type CreateInstanceOptions, type Instance, make } from "./lifecycle.ts"
+import { type CreateInstanceOptions, dispose, type Instance, make } from "./lifecycle.ts"
 import { supervise } from "./supervise.ts"
 
 export interface UseOptions {
@@ -39,6 +39,23 @@ export const mountNode = Effect.fnUntraced(function*<A>(
   return result
 })
 
+export const mountGraph = Effect.fnUntraced(function*(
+  root: Instance,
+  graph: PluginGraph<any, any, any>,
+  context: EngineContext.EngineContext,
+  events: Events.Events
+) {
+  for (let index = 0; index < graph.nodes.length; index++) {
+    const node = graph.nodes[index]!
+    yield* mountNode(node, {
+      name: nodeName(node, index),
+      parent: root,
+      context,
+      events
+    }, () => Effect.void)
+  }
+}, (mount, root) => Effect.onError(mount, () => dispose(root)))
+
 /**
  * Install a PluginGraph: one child Instance per node, each supervised in a fork.
  * Returns the root immediately (children may still be Pending).
@@ -47,22 +64,12 @@ export const use = Effect.fnUntraced(function*(
   graph: PluginGraph<any, any, any>,
   options?: UseOptions
 ) {
+  const ctx = options?.context ?? EngineContext.make()
+  const events = options?.events ?? (yield* Events.make())
   const root = yield* make({
     name: options?.name ?? "app",
     parent: options?.parent
   })
-  const ctx = options?.context ?? EngineContext.make()
-  const events = options?.events ?? (yield* Events.make())
-
-  for (let index = 0; index < graph.nodes.length; index++) {
-    const node = graph.nodes[index]!
-    yield* mountNode(node, {
-      name: nodeName(node, index),
-      parent: root,
-      context: ctx,
-      events
-    }, () => Effect.void)
-  }
-
+  yield* mountGraph(root, graph, ctx, events)
   return root
 })
