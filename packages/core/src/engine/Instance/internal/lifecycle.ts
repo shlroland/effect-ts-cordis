@@ -142,15 +142,31 @@ export const make = Effect.fnUntraced(function*(
     PubSub.publishUnsafe(states, next)
   }
 
-  // Commit and notify in one turn. A Cordis tap can synchronously read or change this instance.
+  // A PubSub subscriber or Cordis tap can synchronously request the next transition.
+  // Finish notifying the current change before validating the nested request.
+  let notifications: IterableIterator<() => void> | undefined
+  const finishNotifications = () => {
+    if (notifications !== undefined) {
+      for (const notify of notifications) notify()
+    }
+  }
+
   const publishStatus = (next: InstanceState) => {
     const from = state.status
-    publishState(next)
-    PubSub.publishUnsafe(hub, { _tag: "StatusChanged", from, to: next.status })
-    for (const tap of statusTaps) tap(from, next.status)
+    notifications = [
+      () => PubSub.publishUnsafe(hub, { _tag: "StatusChanged", from, to: next.status }),
+      ...statusTaps.map((tap) => () => tap(from, next.status))
+    ].values()
+    try {
+      publishState(next)
+      finishNotifications()
+    } finally {
+      notifications = undefined
+    }
   }
 
   const transition = Effect.fnUntraced(function*(to: InstanceStatus, failure?: Cause.Cause<unknown>) {
+    finishNotifications()
     if (!canTransition(state.status, to)) {
       return yield* new IllegalInstanceTransition({
         name: options.name,
@@ -166,6 +182,7 @@ export const make = Effect.fnUntraced(function*(
   })
 
   const announceDispose = Effect.sync(() => {
+    finishNotifications()
     if (state.status !== "Disposed") publishStatus({ ...state, status: "Disposed" })
   })
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Effect, Fiber, Scheduler, Stream } from "effect"
+import { Deferred, Effect, Fiber, Scheduler, Stream } from "effect"
 import * as Instance from "../../packages/core/src/engine/Instance.ts"
 
 test("competing transitions to Loading publish one change", async () => {
@@ -75,5 +75,42 @@ test("a synchronous status tap can transition the same instance", async () => {
       { _tag: "StatusChanged", from: "Pending", to: "Loading" },
       { _tag: "StatusChanged", from: "Loading", to: "Active" }
     ])
+  }))
+})
+
+test("a state subscriber can transition again after every tap has seen the current status", async () => {
+  await Effect.runPromise(Effect.gen(function*() {
+    const instance = yield* Instance.make({ name: "bot" })
+    const listening = yield* Deferred.make<void>()
+    const taps: Array<string> = []
+    Instance.tapStatus(instance, (from, to) => taps.push(`${from}->${to}:${Effect.runSync(instance.status)}`))
+    yield* Effect.forkChild(instance.states.pipe(Stream.runForEach(({ status }) => {
+      if (status === "Pending") return Deferred.succeed(listening, undefined)
+      if (status === "Loading") return instance.transition("Active")
+      return Effect.void
+    })))
+    yield* Deferred.await(listening)
+    yield* Effect.yieldNow
+    yield* instance.transition("Loading")
+
+    expect(yield* instance.lifecycle.pipe(Stream.take(3), Stream.runCollect)).toEqual([
+      { _tag: "Created" },
+      { _tag: "StatusChanged", from: "Pending", to: "Loading" },
+      { _tag: "StatusChanged", from: "Loading", to: "Active" }
+    ])
+    expect(taps).toEqual(["Pending->Loading:Loading", "Loading->Active:Active"])
+  }))
+})
+
+test("a second tap observes the current state before a reentrant transition takes effect", async () => {
+  await Effect.runPromise(Effect.gen(function*() {
+    const instance = yield* Instance.make({ name: "bot" })
+    const changes: Array<string> = []
+    Instance.tapStatus(instance, (_from, to) => {
+      if (to === "Loading") Effect.runSync(instance.transition("Active"))
+    })
+    Instance.tapStatus(instance, (from, to) => changes.push(`${from}->${to}:${Effect.runSync(instance.status)}`))
+    yield* instance.transition("Loading")
+    expect(changes).toEqual(["Pending->Loading:Loading", "Loading->Active:Active"])
   }))
 })
