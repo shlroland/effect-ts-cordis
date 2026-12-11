@@ -3,7 +3,7 @@ import { mountNative } from "../utils/run.ts"
  * bridge Context — Cordis-shaped shell over one L1 runtime.
  */
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Scope } from "effect"
 import * as Context from "../../packages/core/src/bridge/Context.ts"
 import { getCordisUid } from "../../packages/core/src/bridge/internal/lifecycleEvents.ts"
 import * as Instance from "../../packages/core/src/engine/Instance.ts"
@@ -84,6 +84,24 @@ describe("bridge Context", () => {
       expect(error.cause).toBe(failure)
       expect(yield* ctx.fiber.status).toBe("Disposed")
       expect(rootCleanups).toBe(1)
+    })))
+  })
+
+  test("Cordis disposal removes explicitly registered children after their cleanup", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const ctx = yield* Context.make
+      const child = yield* Instance.make({ name: "registered" })
+      yield* ctx.fiber.registerChild(child)
+      yield* Scope.addFinalizer(
+        child.scope,
+        Effect.gen(function*() {
+          expect(yield* ctx.fiber.children).toContain(child)
+        })
+      )
+
+      yield* Effect.promise(() => ctx.fiber.dispose())
+      expect(yield* child.status).toBe("Disposed")
+      expect((yield* ctx.fiber.children).map((entry) => entry.name)).toEqual([])
     })))
   })
 
