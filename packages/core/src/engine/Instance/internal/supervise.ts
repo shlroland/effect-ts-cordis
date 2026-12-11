@@ -209,26 +209,24 @@ export const supervise = (
         }))
         if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause)
         yield* child.transition("Unloading")
-        // Cordis `_unload`: wait owned-slot dependents before own effect disposers.
-        const closed = yield* registry.withOwnerDrain(
-          child.id,
-          Effect.gen(function*() {
-            // Nested `ctx.use` children are Instance forks, not lifetime effects — dispose
-            // them before completing inject tickets so ancestor L-Unload retains services.
-            const nested = yield* child.children
-            for (const kid of nested) {
-              yield* dispose(kid).pipe(Effect.provideService(Registry.Registry, registry as RegistryService))
-            }
-            return yield* Effect.exit(Scope.close(lifetime, exit))
-          })
-        )
-        if (Exit.isFailure(closed)) yield* Effect.logError(closed.cause)
-        if (Exit.isSuccess(exit)) {
-          yield* child.transition("Pending")
-          return
-        }
-      } else {
-        yield* Effect.exit(Scope.close(lifetime, exit))
+      }
+      // Nested instances own separate scopes. Close them before releasing this load's tickets.
+      const closed = yield* registry.withOwnerDrain(
+        child.id,
+        Effect.gen(function*() {
+          const exits = yield* Effect.forEach(
+            yield* child.children,
+            (kid) => Effect.exit(dispose(kid).pipe(Effect.provideService(Registry.Registry, registry))),
+            { concurrency: "unbounded" }
+          )
+          exits.push(yield* Effect.exit(Scope.close(lifetime, exit)))
+          return Exit.asVoidAll(exits)
+        })
+      )
+      if (Exit.isFailure(closed)) yield* Effect.logError(closed.cause)
+      if (Exit.isSuccess(exit)) {
+        yield* child.transition("Pending")
+        return
       }
       // A newer update is already queued. This load's error is logged and does not fail that update.
       if (child.reload.hasQueued) {
