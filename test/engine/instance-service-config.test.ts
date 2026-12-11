@@ -13,7 +13,7 @@ interface Probe {
   readonly config: EngineContext.InterceptFragment
 }
 
-const ProbeTag = Plugin.service<Probe>("probe")
+const ProbeTag = Plugin.service("probe")<Probe>()
 
 const ProbeLive = Plugin.effect(ProbeTag, function*() {
   const cfg = yield* ServiceConfig.ServiceConfig

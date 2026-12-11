@@ -21,12 +21,12 @@ import { pathToFileURL } from "node:url"
 import { deepSeek } from "../chatbot/DeepSeek.ts"
 import { webAgentFactory } from "./WebAgent.ts"
 
-const DshAgents = Plugin.service<DshAgentModule.AgentRegistry>("agents")
-const DshLlm = Plugin.service<DshLlmModule.LlmRuntime>("llm")
-const DshProjections = Plugin.service<SessionProjectionRegistry>("sessionProjections")
-const DshSessions = Plugin.service<SessionStore>("sessions")
-const DshSessionData = Plugin.service<SessionDataService>("sessionData")
-const WebAgentReady = Plugin.service<boolean>("etscWebAgent")
+const DshAgents = Plugin.service("agents")<DshAgentModule.AgentRegistry>()
+const DshLlm = Plugin.service("llm")<DshLlmModule.LlmRuntime>()
+const DshProjections = Plugin.service("sessionProjections")<SessionProjectionRegistry>()
+const DshSessions = Plugin.service("sessions")<SessionStore>()
+const DshSessionData = Plugin.service("sessionData")<SessionDataService>()
+const WebAgentReady = Plugin.service("etscWebAgent")<boolean>()
 
 export const nativeWebRuntime = (installAnchor: string) => {
   const resolve = createRequire(installAnchor).resolve

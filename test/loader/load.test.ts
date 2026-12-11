@@ -28,7 +28,7 @@ describe("loadProfile", () => {
         `import { Cordis } from "@etsc/core"
 export function apply(ctx) { ctx.provide("probeRoot", ctx[Cordis.Context.root].fiber) }`
       )
-      const probeRoot = Plugin.service<Cordis.Context["fiber"]>("probeRoot")
+      const probeRoot = Plugin.service("probeRoot")<Cordis.Context["fiber"]>()
       const disposed: Array<string> = []
       const sibling = Plugin.gen(function*() {
         yield* Effect.addFinalizer(() => Effect.sync(() => disposed.push("sibling")))

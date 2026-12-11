@@ -6,8 +6,8 @@ import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import * as Registry from "../../packages/core/src/engine/Registry.ts"
 import * as App from "../../packages/core/src/runtime/App.ts"
 
-const db = Plugin.service<string>("db")
-const client = Plugin.service<string>("client")
+const db = Plugin.service("db")<string>()
+const client = Plugin.service("client")<string>()
 
 test("a failed provider interrupts the wait for an earlier dependent", async () => {
   await Effect.runPromise(
@@ -38,7 +38,7 @@ for (const duringMount of [true, false]) {
         const waiting = Plugin.effect(client, [db], function*() {
           return yield* db
         })
-        const other = Plugin.effect(Plugin.service<number>("other"), function*() {
+        const other = Plugin.effect(Plugin.service("other")<number>(), function*() {
           yield* Deferred.succeed(started, yield* Instance.Current)
           return 1
         })

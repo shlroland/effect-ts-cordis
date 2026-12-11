@@ -104,7 +104,7 @@ export const assemble = (options: AssembleOptions): Context => {
 
   function get(this: Context, name: string): unknown {
     const site = locateFiberCtx(this)
-    const tag = Plugin.service(name)
+    const tag = Plugin.service(name)()
     const realm = realmForContext(site, name)
     const owner = Effect.runSync(registry.ownerOf(tag, realm))
     const strict = Option.isNone(owner) || owner.value.id !== fiber.id
@@ -117,7 +117,7 @@ export const assemble = (options: AssembleOptions): Context => {
       return true
     }
     const site = locateFiberCtx(this)
-    const tag = Plugin.service(name)
+    const tag = Plugin.service(name)()
     const realm = realmForContext(site, name)
     return Exit.isSuccess(Effect.runSync(Effect.exit(registry.get(tag, realm))))
   }

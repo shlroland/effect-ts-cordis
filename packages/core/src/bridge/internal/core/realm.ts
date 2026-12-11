@@ -50,7 +50,7 @@ export const createRealmStore = (
       if (typeof symbol !== "symbol") return undefined
       const name = defaultName(symbol)
       const realm = name === undefined ? symbol : Registry.DefaultRealm
-      const tag = name === undefined ? undefined : Plugin.service(name)
+      const tag = name === undefined ? undefined : Plugin.service(name)()
       const entry = tag === undefined
         ? Effect.runSync(registry.bindingInRealm(realm))
         : Effect.runSync(

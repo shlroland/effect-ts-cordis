@@ -7,7 +7,7 @@ import * as Registry from "../../packages/core/src/engine/Registry.ts"
 test("a missing dependency can become faulty, report its cause, and recover", async () => {
   await Effect.runPromise(
     Effect.scoped(Effect.gen(function*() {
-      const db = Plugin.service<string>("db")
+      const db = Plugin.service("db")<string>()
       const registry = yield* Registry.Registry
       const root = yield* Effect.acquireRelease(
         Instance.use(Plugin.gen([db], function*() {
@@ -47,7 +47,7 @@ test("a missing dependency can become faulty, report its cause, and recover", as
 test("snapshot admission reports an owner status defect before running the plugin", async () => {
   await Effect.runPromise(
     Effect.scoped(Effect.gen(function*() {
-      const db = Plugin.service<string>("snapshot-db")
+      const db = Plugin.service("snapshot-db")<string>()
       const registry = yield* Registry.Registry
       let loads = 0
       const root = yield* Effect.acquireRelease(

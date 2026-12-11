@@ -2,11 +2,11 @@ import { Plugin } from "@etsc/core"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-export const HotRoom = Plugin.service<{ readonly version: string }>("hot-room")
+export const HotRoom = Plugin.service("hot-room")<{ readonly version: string }>()
 
 const header = [
   "import { Plugin } from \"@etsc/core\"",
-  "const HotRoom = Plugin.service(\"hot-room\")"
+  "const HotRoom = Plugin.service(\"hot-room\")()"
 ]
 
 const source = (...lines: ReadonlyArray<string>) => [...header, ...lines].join("\n") + "\n"

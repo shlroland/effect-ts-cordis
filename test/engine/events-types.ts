@@ -71,10 +71,14 @@ type StringOkForBoom = StringFail extends BoomHandler ? true : false
 const _stringNotOk: false = false as StringOkForBoom
 void _stringNotOk
 
-// parallel / serial / bail default AE = EventError<M, K>
+// Dispatch errors come from the event map.
 const _p0: Effect.Effect<void, Boom> = strict.parallel("local", "x")
 const _s0: Effect.Effect<void, Boom> = strict.serial("local", "x")
 const _b0: Effect.Effect<Option.Option<unknown>, Boom> = strict.bail("local", "x")
+// @ts-expect-error a caller cannot erase a listener's error
+void strict.parallel<"local", never>("local", "x")
+// @ts-expect-error a listener can return a value unrelated to the inner result
+const _w0: Effect.Effect<number, Boom> = strict.waterfall("local", "x", () => Effect.succeed(42))
 
 declare const openService: Events.Events
 const _madeLocal: Effect.Effect<Events.Events<LocalEvents>> = Events.make<LocalEvents>()
@@ -105,6 +109,7 @@ void _onStrict
 void _p0
 void _s0
 void _b0
+void _w0
 void _madeLocal
 void _asLocal
 void _madeOpen

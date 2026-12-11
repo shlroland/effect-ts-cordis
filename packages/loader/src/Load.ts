@@ -41,7 +41,7 @@ export interface ResolvedEntry {
   readonly config?: unknown
 }
 
-export type PluginFactory = (entry: ResolvedEntry) => Plugin.PluginGraph<any, any, any>
+export type PluginFactory = (entry: ResolvedEntry) => Plugin.PluginGraph<any, any, any, any>
 
 export type UnknownPlugin = {
   readonly _tag: "UnknownPlugin"
@@ -166,9 +166,9 @@ const deriveContext = (parent: EngineContext.EngineContext, entry: Entry): Engin
   )
 
 const gateInject = (
-  graph: Plugin.PluginGraph<any, any, any>,
+  graph: Plugin.PluginGraph<any, any, any, any>,
   names: ReadonlyArray<string>
-): Plugin.PluginGraph<any, any, any> => {
+): Plugin.PluginGraph<any, any, any, any> => {
   const node = graph.nodes[0]
   if (names.length === 0 || graph.nodes.length !== 1 || node === undefined) {
     return graph
@@ -177,7 +177,7 @@ const gateInject = (
     ...node.requirements.map((tag) => tag.pluginKey),
     ...node.provides.map((tag) => tag.pluginKey)
   ])
-  const extra = names.filter((name) => !covered.has(name)).map((name) => Plugin.service<unknown>(name))
+  const extra = names.filter((name) => !covered.has(name)).map((name) => Plugin.service(name)<unknown>())
   return extra.length === 0 ? graph : Plugin.requires(graph, extra)
 }
 
@@ -786,7 +786,7 @@ const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
  * facade mounts under the profile root with the slot's isolate map.
  */
 export type Mount =
-  | { readonly _tag: "Graph"; readonly graph: Plugin.PluginGraph<any, any, any> }
+  | { readonly _tag: "Graph"; readonly graph: Plugin.PluginGraph<any, any, any, any> }
   | {
     readonly _tag: "Component"
     readonly component: Cordis.CordisComponent

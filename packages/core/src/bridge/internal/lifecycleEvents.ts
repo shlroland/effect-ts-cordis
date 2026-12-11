@@ -1,5 +1,5 @@
 import { Effect, Stream } from "effect"
-import type * as Events from "../../engine/Events.ts"
+import * as Events from "../../engine/Events.ts"
 import type * as Instance from "../../engine/Instance.ts"
 import { tapStatusGroup } from "../../engine/Instance/internal/lifecycle.ts"
 import { fromInstanceStatus } from "../FiberState.ts"
@@ -60,6 +60,10 @@ export const bindCordisStatus = (fiber: Instance.Instance, events: Events.Events
   })
 }
 
+interface CordisLifecycleEvents {
+  readonly "internal/plugin": Events.EventSpec<Instance.Instance, never>
+}
+
 /**
  * Subscribe to L1 `instance.lifecycle` and map to Cordis `internal/plugin`.
  * Safe to attach after the fact: PubSub replay catches `Created` + recent status.
@@ -67,21 +71,23 @@ export const bindCordisStatus = (fiber: Instance.Instance, events: Events.Events
 export const attachCordisLifecycle = (
   fiber: Instance.Instance,
   events: Events.Events
-): Effect.Effect<void> =>
-  fiber.lifecycle.pipe(
+): Effect.Effect<void> => {
+  const lifecycle = Events.typed<CordisLifecycleEvents>(events)
+  return fiber.lifecycle.pipe(
     Stream.runForEach((event) => {
       switch (event._tag) {
         case "Created": {
           setCordisUid(fiber, fiber.id)
-          return events.emit("internal/plugin" as any, fiber)
+          return lifecycle.emit("internal/plugin", fiber)
         }
         case "StatusChanged": {
           if (event.to === "Disposed") {
             setCordisUid(fiber, null)
-            return events.emit("internal/plugin" as any, fiber)
+            return lifecycle.emit("internal/plugin", fiber)
           }
           return Effect.void
         }
       }
     })
   )
+}

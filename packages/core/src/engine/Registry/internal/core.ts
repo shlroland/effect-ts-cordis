@@ -90,8 +90,8 @@ export interface Registry {
    * Same owner → replace the binding and return its new generation.
    * Cross-owner replace = `unregister` then `provide`.
    */
-  readonly provide: <I, S>(
-    tag: Context.Key<I, S>,
+  readonly provide: <S>(
+    tag: Context.Key<unknown, S>,
     value: S,
     realm?: Realm.RealmLabel,
     owner?: ServiceOwner
@@ -100,8 +100,8 @@ export interface Registry {
    * Cordis `provide` withdraw: generation from {@link provide}'s return value.
    * Superseded generations only await dependents snapshotted at replace time.
    */
-  readonly withdrawAtGeneration: <I, S>(
-    tag: Context.Key<I, S>,
+  readonly withdrawAtGeneration: <S>(
+    tag: Context.Key<unknown, S>,
     realm: Realm.RealmLabel | undefined,
     generation: number
   ) => Effect.Effect<void>
@@ -111,21 +111,21 @@ export interface Registry {
    * During unload a binding stays readable for cleanup. Admission also checks whether the slot is retiring.
    * Passing a generation restricts the read to that exact binding.
    */
-  readonly get: <I, S>(
-    tag: Context.Key<I, S>,
+  readonly get: <S>(
+    tag: Context.Key<unknown, S>,
     realm?: Realm.RealmLabel,
     options?: { readonly strict?: boolean; readonly generation?: number }
   ) => Effect.Effect<S, ServiceNotFound>
-  readonly unregister: <I, S>(
-    tag: Context.Key<I, S>,
+  readonly unregister: <S>(
+    tag: Context.Key<unknown, S>,
     realm?: Realm.RealmLabel
   ) => Effect.Effect<void>
   readonly changes: Stream.Stream<number>
   /** The latest revision published to changes, readable during a synchronous activation commit. */
   readonly currentRevision?: () => number
   /** Defaults to {@link DefaultRealm} until isolate wiring passes realm through. */
-  readonly isTearingDown: <I, S>(
-    tag: Context.Key<I, S>,
+  readonly isTearingDown: <S>(
+    tag: Context.Key<unknown, S>,
     realm?: Realm.RealmLabel
   ) => Effect.Effect<boolean>
   readonly registerDependent: (
@@ -142,8 +142,8 @@ export interface Registry {
     tag: Context.Key<any, any>,
     realm?: Realm.RealmLabel
   ) => Effect.Effect<Option.Option<ServiceOwner>>
-  readonly lookupBinding: <I, S>(
-    tag: Context.Key<I, S>,
+  readonly lookupBinding: <S>(
+    tag: Context.Key<unknown, S>,
     realm?: Realm.RealmLabel
   ) => Effect.Effect<Option.Option<Binding<S>>>
   /** Checks the binding's generation and retirement flag in the given realm. */
@@ -159,14 +159,14 @@ export interface Registry {
     to: Realm.RealmLabel,
     generation: number
   ) => Effect.Effect<void>
-  readonly set: <I, S>(
-    tag: Context.Key<I, S>,
+  readonly set: <S>(
+    tag: Context.Key<unknown, S>,
     realm: Realm.RealmLabel,
     ownerId: InstanceId.InstanceId,
     value: S
   ) => Effect.Effect<void, ServiceNotFound | ServiceOwnerMismatch>
-  readonly bindingForDependent: <I, S>(
-    tag: Context.Key<I, S>,
+  readonly bindingForDependent: <S>(
+    tag: Context.Key<unknown, S>,
     realm: Realm.RealmLabel,
     id: InstanceId.InstanceId
   ) => Effect.Effect<Option.Option<Binding<S>>>
@@ -249,7 +249,7 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
       return id
     }).pipe(Effect.uninterruptible)
 
-  const lookupBinding: Registry["lookupBinding"] = <I, S>(tag: Context.Key<I, S>, label?: Realm.RealmLabel) =>
+  const lookupBinding: Registry["lookupBinding"] = <S>(tag: Context.Key<unknown, S>, label?: Realm.RealmLabel) =>
     Effect.sync(() => binding<S>(current(Realm.resolveRealm(label), tag.key)))
 
   const get: Registry["get"] = (tag, label, options) =>
@@ -419,7 +419,7 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
       }),
     ownerOf: (tag, label) =>
       Effect.sync(() => Option.fromUndefinedOr(current(Realm.resolveRealm(label), tag.key)?.owner)),
-    bindingForDependent: <I, S>(tag: Context.Key<I, S>, realm: Realm.RealmLabel, id: InstanceId.InstanceId) =>
+    bindingForDependent: <S>(tag: Context.Key<unknown, S>, realm: Realm.RealmLabel, id: InstanceId.InstanceId) =>
       Effect.sync(() => {
         const slot = current(realm, tag.key)
         if (slot?.dependents.has(id)) return binding<S>(slot)

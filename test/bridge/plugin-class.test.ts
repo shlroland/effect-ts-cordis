@@ -19,8 +19,8 @@ interface Greeter {
   readonly greet: (who: string) => string
 }
 
-const Database = Plugin.service<Db>("database")
-const GreeterTag = Plugin.service<Greeter>("greeter")
+const Database = Plugin.service("database")<Db>()
+const GreeterTag = Plugin.service("greeter")<Greeter>()
 
 const DatabaseLive = Plugin.effect(Database, function*() {
   return { query: (sql: string) => `ok:${sql}` } satisfies Db
@@ -114,12 +114,12 @@ describe("ctx.plugin(Class) (S6.R2)", () => {
 
       expect((ctx as any).counter).toBeInstanceOf(StandaloneCounter)
       expect((ctx as any).rootCounter[symbols.original]).toBe(rootOnly)
-      expect(Exit.isSuccess(yield* Effect.exit(ctx.serviceRegistry.get(Plugin.service("counter"))))).toBe(true)
+      expect(Exit.isSuccess(yield* Effect.exit(ctx.serviceRegistry.get(Plugin.service("counter")())))).toBe(true)
 
       yield* Instance.dispose(mount)
 
       expect((ctx as any).counter).toBeUndefined()
-      expect(Exit.isFailure(yield* Effect.exit(ctx.serviceRegistry.get(Plugin.service("counter"))))).toBe(true)
+      expect(Exit.isFailure(yield* Effect.exit(ctx.serviceRegistry.get(Plugin.service("counter")())))).toBe(true)
       // Standalone Service on root stays until fiber dispose.
       expect((ctx as any).rootCounter[symbols.original]).toBe(rootOnly)
     })))

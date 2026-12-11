@@ -19,8 +19,8 @@ interface Log {
   readonly info: (msg: string) => void
 }
 
-const Database = Plugin.service<Db>("database")
-const Logger = Plugin.service<Log>("logger")
+const Database = Plugin.service("database")<Db>()
+const Logger = Plugin.service("logger")<Log>()
 
 // Status-only probe: no Registry provides — two trees would otherwise collide on
 // DefaultRealm `bot` now that duplicate provide is rejected (Cordis parity).

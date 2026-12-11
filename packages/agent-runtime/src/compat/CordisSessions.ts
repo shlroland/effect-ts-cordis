@@ -73,7 +73,7 @@ interface DshSessionStore {
   readonly list: () => ReadonlyArray<DshSession>
 }
 
-const DshSessionStore = Plugin.service<DshSessionStore>("sessions")
+const DshSessionStore = Plugin.service("sessions")<DshSessionStore>()
 const decodeDshRecordData = Schema.decodeUnknownSync(Schema.Json)
 
 export interface DshSessionsOptions {

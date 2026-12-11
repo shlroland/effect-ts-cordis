@@ -135,7 +135,7 @@ export const componentRuntimeParts = (
 ) => {
   const body = componentBody(component)
   const names = [...new Set([...componentInject(component), ...extraInject])]
-  const requirements = names.map((name) => Plugin.service(name))
+  const requirements = names.map((name) => Plugin.service(name)())
   const effect = Effect.gen(function*() {
     const scope = yield* Scope.Scope
     const fiber = yield* Instance.Current

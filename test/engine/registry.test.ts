@@ -9,7 +9,7 @@ interface Db {
   readonly query: (sql: string) => string
 }
 
-const Database = Plugin.service<Db>("database")
+const Database = Plugin.service("database")<Db>()
 const BareDatabase = Context.Service<Db>("database")
 
 describe("Registry", () => {
@@ -244,7 +244,7 @@ describe("Registry", () => {
   test("a subscriber can synchronously provide another service on a change", async () => {
     await Effect.runPromise(Effect.gen(function*() {
       const registry = yield* Registry.make
-      const derived = Plugin.service<string>("derived")
+      const derived = Plugin.service("derived")<string>()
       const subscriber = yield* registry.changes.pipe(
         Stream.drop(1),
         Stream.take(1),

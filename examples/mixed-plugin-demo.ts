@@ -8,7 +8,7 @@ import * as App from "../packages/core/src/runtime/App.ts"
 import { awaitStatus } from "./AwaitStatus.ts"
 import { Bot, BotLive, Database } from "./NativePlugins.ts"
 
-const BotStatus = Plugin.service<{ readonly reply: string }>("bot-status")
+const BotStatus = Plugin.service("bot-status")<{ readonly reply: string }>()
 const BotStatusLive = Plugin.effect(BotStatus, [Bot], function*() {
   const bot = yield* Bot
   return { reply: yield* bot.ping() }

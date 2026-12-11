@@ -7,13 +7,13 @@ export class DatabaseError extends Schema.TaggedError<DatabaseError>()("Database
   cause: Schema.Defect()
 }) {}
 
-export const Database = Plugin.service<{
+export const Database = Plugin.service("database")<{
   readonly query: (sql: string) => Effect.Effect<string, DatabaseError>
-}>("database")
+}>()
 
-export const Bot = Plugin.service<{
+export const Bot = Plugin.service("bot")<{
   readonly ping: () => Effect.Effect<string, DatabaseError>
-}>("bot")
+}>()
 
 const decodeRow = Schema.decodeUnknownSync(Schema.Struct({ value: Schema.String }))
 

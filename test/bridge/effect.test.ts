@@ -23,7 +23,7 @@ class EffectProbe extends Service {
   }
 }
 
-const Database = Plugin.service<{ readonly ok: true }>("database")
+const Database = Plugin.service("database")<{ readonly ok: true }>()
 const DatabaseLive = Plugin.effect(Database, function*() {
   return { ok: true as const }
 })

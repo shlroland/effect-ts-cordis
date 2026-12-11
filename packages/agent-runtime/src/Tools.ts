@@ -154,12 +154,12 @@ function makeToolBatch<E>(parallelSafe: (name: string) => boolean): Effect.Effec
   })
 }
 
-export const Tools = Plugin.service<{
+export const Tools = Plugin.service("@etsc/agent-runtime/Tools")<{
   readonly register: <A>(tool: Tool<A>) => Registration
   readonly list: Effect.Effect<ReadonlyArray<ToolDefinition>>
   readonly execute: (name: string, input: Schema.Json) => Effect.Effect<Schema.Json, ToolError>
   readonly snapshot: Effect.Effect<ToolSnapshot>
-}>("@etsc/agent-runtime/Tools")
+}>()
 
 function describeTools(entries: Iterable<ToolDefinition>): ReadonlyArray<ToolDefinition> {
   return Array.from(entries, ({ name, description, inputSchema }) => ({

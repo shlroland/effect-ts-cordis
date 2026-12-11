@@ -2,7 +2,7 @@
  * App.launch — Registry.layer + Instance.use + await children Active.
  */
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Context, Effect } from "effect"
 import type * as Instance from "../../packages/core/src/engine/Instance.ts"
 import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import * as App from "../../packages/core/src/runtime/App.ts"
@@ -20,9 +20,9 @@ interface Bot {
   readonly ping: () => string
 }
 
-const Database = Plugin.service<Db>("database")
-const Logger = Plugin.service<Log>("logger")
-const BotTag = Plugin.service<Bot>("bot")
+const Database = Plugin.service("database")<Db>()
+const Logger = Plugin.service("logger")<Log>()
+const BotTag = Plugin.service("bot")<Bot>()
 
 const DatabaseLive = Plugin.effect(Database, function*() {
   return { query: (sql: string) => `ok:${sql}` } satisfies Db
@@ -48,6 +48,23 @@ const AppLive = BotLive.pipe(
 )
 
 describe("App.launch", () => {
+  test("passes a host service to supervised plugin bodies", async () => {
+    const Host = Context.Service<{ readonly prefix: string }>("test/host")
+    const hostConfigured = Plugin.effect(Database, function*() {
+      const host = yield* Host
+      return { query: (sql: string) => host.prefix + sql }
+    })
+
+    const value = await Effect.runPromise(
+      Effect.scoped(Effect.gen(function*() {
+        const launched = yield* App.launch(hostConfigured)
+        return (yield* launched.registry.get(Database)).query("ping")
+      })).pipe(Effect.provideService(Host, { prefix: "host:" }))
+    )
+
+    expect(value).toBe("host:ping")
+  })
+
   test("mounts a composed graph, awaits Active, and disposes when Scope closes", async () => {
     let root: Instance.Instance | undefined
     let children: ReadonlyArray<Instance.Instance> = []
@@ -111,7 +128,7 @@ describe("App.launch", () => {
   })
 
   test("fails with ChildFailed when a child lands in Failed", async () => {
-    const Boom = Plugin.service<{ ok: true }>("boom")
+    const Boom = Plugin.service("boom")<{ ok: true }>()
     const BoomLive = Plugin.effect(Boom, function*() {
       return yield* Effect.fail({ _tag: "BootFailed" as const })
     })

@@ -117,12 +117,12 @@ export interface Session {
   readonly turns: Semaphore.Semaphore
 }
 
-export const SessionManager = Plugin.service<{
+export const SessionManager = Plugin.service("@etsc/agent-runtime/SessionManager")<{
   readonly create: Effect.Effect<Session, SessionError>
   readonly resume: (id: string) => Effect.Effect<Session, SessionError>
   readonly get: (id: string) => Effect.Effect<Session | undefined, SessionError>
   readonly list: Effect.Effect<ReadonlyArray<Session>, SessionError>
-}>("@etsc/agent-runtime/SessionManager")
+}>()
 
 export const nativeEventRecord = "plugin:etsc/session-event"
 

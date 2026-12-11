@@ -1,6 +1,6 @@
 import { type Effect, Schema, type Types } from "effect"
 import { type Pipeable, Prototype as PipeablePrototype } from "effect/Pipeable"
-import type { PluginService } from "./service.ts"
+import type { PluginId, PluginService } from "./service.ts"
 
 /**
  * Two different nodes provide the same service identity in one graph.
@@ -20,35 +20,42 @@ export class CircularDependency extends Schema.TaggedError<CircularDependency>()
  * the author-facing `Plugin.*` namespace without a type/value export clash.
  */
 export interface PluginNode<A, E = never, R = never> {
-  readonly requirements: ReadonlyArray<PluginService<any>>
-  readonly provides: ReadonlyArray<PluginService<any>>
+  readonly requirements: ReadonlyArray<PluginService<any, any>>
+  readonly provides: ReadonlyArray<PluginService<any, any>>
   readonly effect: Effect.Effect<A, E, R>
 }
 
 /**
  * Layer-like graph of plugin nodes.
  *
- * - `Provides` — services this graph registers into the Registry (union after merge/provide)
+ * - `Provides` — service identities this graph registers into the Registry
  * - `E` — error channel
- * - `R` — residual Effect context (Plugin tags ∪ ambient). Hot-load waits stay value-level
- *   on `node.requirements`; there is no separate Listed type param.
+ * - `R` — residual Effect context (Plugin identities and ambient services)
+ * - `Unlisted` — identities read by a body without a corresponding runtime wait
  */
-export interface PluginGraph<out Provides = unknown, out E = never, out R = never> extends Pipeable {
+export interface PluginGraph<
+  out Provides = unknown,
+  out E = never,
+  out R = never,
+  out Unlisted = Extract<R, PluginId<any>>
+> extends Pipeable {
   readonly nodes: ReadonlyArray<PluginNode<any, any, any>>
   readonly _Provides: Types.Covariant<Provides>
   readonly _E: Types.Covariant<E>
   readonly _R: Types.Covariant<R>
+  readonly _Unlisted: Types.Covariant<Unlisted>
 }
 
-export const makeGraph = <Provides = unknown, E = never, R = never>(
+export const makeGraph = <Provides = never, E = never, R = never, Unlisted = Extract<R, PluginId<any>>>(
   nodes: ReadonlyArray<PluginNode<any, any, any>>
-): PluginGraph<Provides, E, R> =>
+): PluginGraph<Provides, E, R, Unlisted> =>
   Object.assign(Object.create(PipeablePrototype), {
     nodes,
     _Provides: (_: never) => _,
     _E: (_: never) => _,
-    _R: (_: never) => _
-  }) as PluginGraph<Provides, E, R>
+    _R: (_: never) => _,
+    _Unlisted: (_: never) => _
+  }) as PluginGraph<Provides, E, R, Unlisted>
 
 const nodeLabel = (node: PluginNode<any, any, any>, index: number): string => {
   if (node.provides.length > 0) {
@@ -59,7 +66,7 @@ const nodeLabel = (node: PluginNode<any, any, any>, index: number): string => {
 
 const providesRequirement = (
   node: PluginNode<any, any, any>,
-  requirement: PluginService<any>
+  requirement: PluginService<any, any>
 ): boolean => node.provides.some((tag) => tag === requirement || tag.pluginKey === requirement.pluginKey)
 
 /** Edge: node → provider of one of its requirements (wait-for graph). */
@@ -126,8 +133,8 @@ export const concatNodes = (
 ): Array<PluginNode<any, any, any>> => {
   const out: Array<PluginNode<any, any, any>> = []
   const seenNodes = new Set<PluginNode<any, any, any>>()
-  const tagOwner = new Map<PluginService<any>, PluginNode<any, any, any>>()
-  const keyOwner = new Map<string, PluginService<any>>()
+  const tagOwner = new Map<PluginService<any, any>, PluginNode<any, any, any>>()
+  const keyOwner = new Map<string, PluginService<any, any>>()
 
   for (const group of groups) {
     for (const node of group) {

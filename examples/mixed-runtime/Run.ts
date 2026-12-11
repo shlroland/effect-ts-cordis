@@ -13,8 +13,8 @@ import { z } from "zod"
 import { withMixedRuntimeProfile } from "./Profile.ts"
 import { prepareSession } from "./runtime/Sessions.ts"
 
-const DshSessions = Plugin.service<SessionStore>("sessions")
-const SessionProjections = Plugin.service<SessionProjectionRegistry>("sessionProjections")
+const DshSessions = Plugin.service("sessions")<SessionStore>()
+const SessionProjections = Plugin.service("sessionProjections")<SessionProjectionRegistry>()
 
 export function verifyMixedRuntime(format: "toml" | "dsh") {
   return withMixedRuntimeProfile(format, (profile, paths) =>

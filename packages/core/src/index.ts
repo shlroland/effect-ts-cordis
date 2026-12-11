@@ -4,7 +4,7 @@
  * ```ts
  * import { App, EngineContext, Events, Instance, Plugin, Registry, ServiceConfig } from "@etsc/core"
  *
- * const Database = Plugin.service<Db>("database")
+ * const Database = Plugin.service("database")<Db>()
  * const ctx = EngineContext.intercept(
  *   EngineContext.isolate(EngineContext.make(), "database"),
  *   "database",

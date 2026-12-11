@@ -15,8 +15,8 @@ test("native publication cannot add or replace a binding while its owner's depen
     Effect.gen(function*() {
       const registry = yield* Registry.make
       const provider = owner()
-      const db = Plugin.service<string>("db")
-      const fresh = Plugin.service<string>("fresh")
+      const db = Plugin.service("db")<string>()
+      const fresh = Plugin.service("fresh")<string>()
       const generation = yield* registry.provide(db, "original", undefined, provider)
       const unloaded = yield* Deferred.make<void>()
       yield* registry.registerDependent(db, { id: InstanceId.makeInstanceId(), unloaded })
@@ -40,7 +40,7 @@ test("an owner can publish again after every overlapping cleanup finishes", asyn
     Effect.gen(function*() {
       const registry = yield* Registry.make
       const provider = owner()
-      const fresh = Plugin.service<string>("fresh")
+      const fresh = Plugin.service("fresh")<string>()
       const entered = yield* Deferred.make<void>()
       const finish = yield* Deferred.make<void>()
       const first = yield* Effect.forkChild(registry.withOwnerDrain(

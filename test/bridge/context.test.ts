@@ -22,9 +22,9 @@ interface Bot {
   readonly ping: () => string
 }
 
-const Database = Plugin.service<Db>("database")
-const Logger = Plugin.service<Log>("logger")
-const BotTag = Plugin.service<Bot>("bot")
+const Database = Plugin.service("database")<Db>()
+const Logger = Plugin.service("logger")<Log>()
+const BotTag = Plugin.service("bot")<Bot>()
 
 const DatabaseLive = Plugin.effect(Database, function*() {
   return { query: (sql: string) => `ok:${sql}` } satisfies Db

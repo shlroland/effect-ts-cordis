@@ -7,7 +7,7 @@ import * as Instance from "../../packages/core/src/engine/Instance.ts"
 import type * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import * as Registry from "../../packages/core/src/engine/Registry.ts"
 
-export const mountNative = (ctx: Context, graph: Plugin.PluginGraph<any, any, any>, name: string) =>
+export const mountNative = (ctx: Context, graph: Plugin.PluginGraph<any, any, any, any>, name: string) =>
   Effect.gen(function*() {
     const root = yield* Instance.use(graph, {
       name,

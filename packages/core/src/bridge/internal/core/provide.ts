@@ -24,7 +24,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
 
   return {
     set(name, value) {
-      const tag = Plugin.service(name)
+      const tag = Plugin.service(name)()
       const realm = EngineContext.realmFor(engineContext, name)
       Effect.runSync(
         registry.set(tag, realm, fiber.id, value).pipe(
@@ -42,7 +42,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
       ) {
         throw new Error("cannot create effect on inactive context")
       }
-      const tag = Plugin.service(name)
+      const tag = Plugin.service(name)()
       const realm = EngineContext.realmFor(engineContext, name)
       const defaults = options.getContext()[contextRoot][contextIsolate]
       defaults[name] ??= Symbol(name)

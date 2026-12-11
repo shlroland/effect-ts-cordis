@@ -8,7 +8,7 @@ import * as App from "../../packages/core/src/runtime/App.ts"
 function run(dispose: (owner: Instance.Instance, registry: Registry.Registry) => Effect.Effect<void>) {
   return Effect.scoped(Effect.gen(function*() {
     const events: Array<string> = []
-    const db = Plugin.service<{ connect: Effect.Effect<void>; isOpen: () => boolean }>("db")
+    const db = Plugin.service("db")<{ connect: Effect.Effect<void>; isOpen: () => boolean }>()
     const provider = Plugin.effect(db, function*() {
       const scope = yield* Effect.scope
       let open = true
@@ -69,7 +69,7 @@ test("registering a live provider during parent cleanup drains its outside consu
 
 test("mounting from cleanup returns a disposed handle before the plugin starts", async () => {
   let starts = 0
-  const provider = Plugin.effect(Plugin.service<string>("late"), function*() {
+  const provider = Plugin.effect(Plugin.service("late")<string>(), function*() {
     starts++
     return "late"
   })

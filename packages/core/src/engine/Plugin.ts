@@ -15,6 +15,7 @@ export {
   type IdentifiersOfInput,
   InvalidRequirement,
   isPluginService,
+  type PluginId,
   type PluginService,
   PluginServiceBrand
 } from "./Plugin/internal/service.ts"

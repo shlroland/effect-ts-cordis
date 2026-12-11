@@ -8,7 +8,7 @@
 
 | 位置        | 作者写什么                                                                                                                                                           |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 服务契约    | 声明服务接口与 `Plugin.service<T>(name)` 标识。提供者与消费者导入同一个标识。涉及 I/O 的方法返回 Effect，由调用者执行。                                              |
+| 服务契约    | 声明服务接口与 `Plugin.service(name)<T>()` 标识。提供者与消费者导入同一个标识。涉及 I/O 的方法返回 Effect，由调用者执行。                                            |
 | 提供者      | 用 `Plugin.effect` 注册服务。用 `Effect.acquireRelease` 获取和释放资源。初始化失败通过 Effect 的错误通道返回。                                                       |
 | 消费者      | 把 `[Database]` 传给 `Plugin.effect` 或 `Plugin.gen`，声明运行时要等待的服务。在生成器中用 `yield* Database` 读取。                                                  |
 | 应用入口    | 用 `Plugin.provide` 或 `Plugin.mergeAll` 组图。在应用 Scope 中用 `App.launch` 启动整图。需要独立挂载或卸载时，宿主用 `Instance.use` 和 `Instance.dispose` 管理实例。 |

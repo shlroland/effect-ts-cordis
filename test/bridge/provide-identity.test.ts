@@ -25,9 +25,9 @@ interface Bot {
   readonly ping: () => string
 }
 
-const Database = Plugin.service<Db>("database")
-const Logger = Plugin.service<Log>("logger")
-const BotTag = Plugin.service<Bot>("bot")
+const Database = Plugin.service("database")<Db>()
+const Logger = Plugin.service("logger")<Log>()
+const BotTag = Plugin.service("bot")<Bot>()
 
 /** Native consumer only — stays Pending until facade provides deps. */
 const BotLive = Plugin.effect(BotTag, function*() {
@@ -44,7 +44,7 @@ describe("provide identity (S6.R1)", () => {
   test("set retains the binding and closing the root withdraws it from Registry", async () => {
     const ctx = await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
-      const tag = Plugin.service<number>("counter")
+      const tag = Plugin.service("counter")<number>()
       const withdraw = ctx.provide("counter")
       ctx.set("counter", 1)
       expect(ctx.get("counter")).toBe(1)

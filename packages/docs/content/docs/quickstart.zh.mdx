@@ -24,9 +24,9 @@ bun examples/plugin-gen-demo.ts
 import { Effect } from 'effect'
 import { Plugin } from '@etsc/core'
 
-export const Database = Plugin.service<{
+export const Database = Plugin.service('database')<{
   readonly query: (sql: string) => Effect.Effect<string>
-}>('database')
+}>()
 ```
 
 ## 提供服务并声明依赖
@@ -40,9 +40,9 @@ const DatabaseLive = Plugin.effect(Database, function*() {
   })
 })
 
-const Bot = Plugin.service<{
+const Bot = Plugin.service('bot')<{
   readonly ping: () => Effect.Effect<string>
-}>('bot')
+}>()
 
 const BotLive = Plugin.effect(Bot, [Database], function*() {
   const database = yield* Database

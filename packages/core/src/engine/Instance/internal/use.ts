@@ -41,7 +41,7 @@ export const mountNode = Effect.fnUntraced(function*<A>(
 
 export const mountGraph = Effect.fnUntraced(function*(
   root: Instance,
-  graph: PluginGraph<any, any, any>,
+  graph: PluginGraph<any, any, any, any>,
   context: EngineContext.EngineContext,
   events: Events.Events
 ) {
@@ -64,7 +64,7 @@ export const mountGraph = Effect.fnUntraced(function*(
  * Returns the root immediately (children may still be Pending).
  */
 export const use = Effect.fnUntraced(function*(
-  graph: PluginGraph<any, any, any>,
+  graph: PluginGraph<any, any, any, any>,
   options?: UseOptions
 ) {
   const ctx = options?.context ?? EngineContext.make()

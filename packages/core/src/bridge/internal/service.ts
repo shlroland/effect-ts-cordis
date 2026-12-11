@@ -177,7 +177,7 @@ Object.defineProperty(Service.prototype, symbols.resolveIntercept, {
     const fragments: Array<Record<string, unknown>> = []
 
     const realm = realmForContext(useCtx, name)
-    const owner = Effect.runSync(useCtx.serviceRegistry.ownerOf(Plugin.service(name), realm))
+    const owner = Effect.runSync(useCtx.serviceRegistry.ownerOf(Plugin.service(name)(), realm))
     const ownOnFiber = Option.isSome(owner) && owner.value.id === locateCtx.fiber.id
     const shadowed = entryRealm(useCtx, name) !== undefined || HashMap.has(useCtx.engineContext.isolateMap, name)
 

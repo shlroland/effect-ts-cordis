@@ -8,7 +8,7 @@ test("a defect while rechecking an active consumer releases its dependencies and
   await Effect.runPromise(
     Effect.scoped(Effect.gen(function*() {
       const registry = yield* Registry.Registry
-      const db = Plugin.service<string>("db")
+      const db = Plugin.service("db")<string>()
       const defect = new Error("owner status failed")
       let broken = false
       let cleanups = 0
@@ -44,7 +44,7 @@ test("a self-interrupted readiness check releases the active consumer and can re
   await Effect.runPromise(
     Effect.scoped(Effect.gen(function*() {
       const registry = yield* Registry.Registry
-      const db = Plugin.service<string>("db")
+      const db = Plugin.service("db")<string>()
       const loads: Array<string> = []
       let cleanups = 0
       const root = yield* Effect.acquireRelease(
@@ -88,7 +88,7 @@ test("disposal interrupts a suspended readiness check and releases the active co
   await Effect.runPromise(
     Effect.scoped(Effect.gen(function*() {
       const registry = yield* Registry.Registry
-      const db = Plugin.service<string>("db")
+      const db = Plugin.service("db")<string>()
       const checking = yield* Deferred.make<void>()
       let suspend = false
       let cleanups = 0

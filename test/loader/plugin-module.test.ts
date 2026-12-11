@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { join } from "node:path"
 
-const Room = Plugin.service<{ readonly id: string }>("room")
+const Room = Plugin.service("room")<{ readonly id: string }>()
 const pluginDir = join(import.meta.dir, "fixtures/room-plugin")
 
 describe("loadProfile from a package", () => {
