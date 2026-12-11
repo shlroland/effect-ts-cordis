@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Deferred, Effect, Fiber } from "effect"
+import { Deferred, Effect, Fiber, Stream } from "effect"
 import * as Instance from "../../packages/core/src/engine/Instance.ts"
 import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import * as Registry from "../../packages/core/src/engine/Registry.ts"
@@ -72,3 +72,55 @@ for (const change of ["replacement", "withdrawal", "unrelated publication"] as c
     })
   }
 }
+
+test("Active waits for a notified readiness change on an earlier dependency", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const registry = yield* Registry.Registry
+      const first = Plugin.service<string>("first")
+      const second = Plugin.service<string>("second")
+      const checking = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      let ready = true
+      let pauseAfterLoad = false
+      const admissions: Array<boolean> = []
+      const root = yield* Effect.acquireRelease(
+        Instance.use(Plugin.gen([first, second], function*() {
+          yield* first
+          pauseAfterLoad = true
+        })),
+        Instance.dispose
+      )
+      const child = (yield* root.children)[0]!
+      Instance.tapStatus(child, (_, to) => {
+        if (to === "Active") admissions.push(ready)
+      })
+      const owner = { id: root.id, name: root.name }
+      yield* registry.provide(first, "first", undefined, {
+        ...owner,
+        status: Effect.sync(() => ready ? "Active" as const : "Pending" as const)
+      })
+      yield* registry.provide(second, "second", undefined, {
+        ...owner,
+        status: Effect.gen(function*() {
+          if (pauseAfterLoad) {
+            pauseAfterLoad = false
+            yield* Deferred.succeed(checking, undefined)
+            yield* Deferred.await(release)
+          }
+          return "Active" as const
+        })
+      })
+      yield* Deferred.await(checking)
+      ready = false
+      yield* registry.notify()
+      yield* Deferred.succeed(release, undefined)
+      yield* child.states.pipe(Stream.filter((s) => s.status === "Pending"), Stream.runHead)
+      expect(admissions).toEqual([])
+      ready = true
+      yield* registry.notify()
+      yield* child.states.pipe(Stream.filter((s) => s.status === "Active"), Stream.runHead)
+      expect(admissions).toEqual([true])
+    })).pipe(Effect.timeout("2 seconds"), Effect.provide(Registry.layer))
+  )
+})
