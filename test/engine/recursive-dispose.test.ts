@@ -1,10 +1,18 @@
 import { expect, test } from "bun:test"
-import { Cause, Deferred, Effect, Exit, Fiber, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect"
 import * as Instance from "../../packages/core/src/engine/Instance.ts"
 import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import * as Registry from "../../packages/core/src/engine/Registry.ts"
 
-for (const order of ["root first", "child first", "cleanup starts ancestor"] as const) {
+for (
+  const order of [
+    "root first",
+    "child first",
+    "registered child first",
+    "cleanup starts ancestor",
+    "cleanup starts registered parent"
+  ] as const
+) {
   test(`a recursive cleanup releases its ancestor while outside waiters join (${order})`, async () => {
     await Effect.runPromise(
       Effect.gen(function*() {
@@ -30,13 +38,16 @@ for (const order of ["root first", "child first", "cleanup starts ancestor"] as 
             })
           )
         })
-        const mount = yield* Instance.use(plugin, { parent: root })
+        const registered = order === "registered child first" || order === "cleanup starts registered parent"
+        const mount = yield* Instance.use(plugin, registered ? undefined : { parent: root })
+        if (registered) yield* root.registerChild(mount)
         const child = (yield* mount.children)[0]!
         yield* child.states.pipe(Stream.filter(({ status }) => status === "Active"), Stream.runHead)
 
-        const initial = yield* Effect.forkChild(Instance.dispose(order === "root first" ? root : child))
+        const first = registered ? mount : order === "root first" ? root : child
+        const initial = yield* Effect.forkChild(Instance.dispose(first))
         yield* Deferred.await(entered)
-        if (order === "cleanup starts ancestor") {
+        if (order === "cleanup starts ancestor" || order === "cleanup starts registered parent") {
           yield* Deferred.succeed(recurse, undefined)
           yield* Deferred.await(returned)
         }
@@ -60,3 +71,46 @@ for (const order of ["root first", "child first", "cleanup starts ancestor"] as 
     )
   })
 }
+
+test("a detached fiber from a finished child cleanup joins a still-closing parent", async () => {
+  await Effect.runPromise(Effect.gen(function*() {
+    const parent = yield* Instance.make({ name: "parent" })
+    const child = yield* Instance.make({ name: "child", parent })
+    const start = yield* Deferred.make<void>()
+    const spawned = yield* Deferred.make<Fiber.Fiber<void>>()
+    const parentCleanup = yield* Deferred.make<void>()
+    const requested = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const failure = new Error("parent cleanup failed")
+    yield* Scope.addFinalizer(
+      parent.scope,
+      Effect.gen(function*() {
+        yield* Deferred.succeed(parentCleanup, undefined)
+        yield* Deferred.await(release)
+        return yield* Effect.die(failure)
+      })
+    )
+    yield* Scope.addFinalizer(
+      child.scope,
+      Effect.gen(function*() {
+        const detached = yield* Effect.forkDetach(Effect.gen(function*() {
+          yield* Deferred.await(start)
+          const wait = yield* Effect.forkChild(Instance.dispose(parent), { startImmediately: true })
+          yield* Deferred.succeed(requested, undefined)
+          yield* Fiber.join(wait)
+        }))
+        yield* Deferred.succeed(spawned, detached)
+      })
+    )
+
+    const outer = yield* Effect.forkChild(Instance.dispose(parent))
+    const detached = yield* Deferred.await(spawned)
+    yield* Deferred.await(parentCleanup)
+    yield* Deferred.succeed(start, undefined)
+    yield* Deferred.await(requested)
+    yield* Deferred.succeed(release, undefined)
+    for (const exit of yield* Fiber.awaitAll([outer, detached])) {
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(failure)
+    }
+  }))
+})
