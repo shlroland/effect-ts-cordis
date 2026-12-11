@@ -1,6 +1,7 @@
 import { Effect, Stream } from "effect"
 import type * as Events from "../../engine/Events.ts"
-import * as Instance from "../../engine/Instance.ts"
+import type * as Instance from "../../engine/Instance.ts"
+import { tapStatusGroup } from "../../engine/Instance/internal/lifecycle.ts"
 import { fromInstanceStatus } from "../FiberState.ts"
 
 export const getCordisUid = (fiber: Instance.Instance): number | null => {
@@ -49,11 +50,13 @@ export const addSyncStatusListener = (
  * before that sibling's body runs. The lifecycle stream stays for `internal/plugin`.
  */
 export const bindCordisStatus = (fiber: Instance.Instance, events: Events.Events): void => {
-  Instance.tapStatus(fiber, (from, to) => {
-    if (to === "Disposed") setCordisUid(fiber, null)
-    const oldState = fromInstanceStatus(from)
-    const listeners = syncStatusListeners.get(events) ?? []
-    for (const listener of listeners.slice()) listener(fiber, oldState)
+  tapStatusGroup(fiber, {
+    snapshot(from, to) {
+      if (to === "Disposed") setCordisUid(fiber, null)
+      const oldState = fromInstanceStatus(from)
+      const listeners = syncStatusListeners.get(events) ?? []
+      return listeners.map((listener) => () => listener(fiber, oldState))
+    }
   })
 }
 

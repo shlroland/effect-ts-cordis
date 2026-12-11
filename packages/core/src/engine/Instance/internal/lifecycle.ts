@@ -58,7 +58,11 @@ interface InstanceState {
   readonly failure: Option.Option<Cause.Cause<unknown>>
 }
 
-type StatusTap = (from: InstanceStatus, to: InstanceStatus) => void
+type StatusCallback = (from: InstanceStatus, to: InstanceStatus) => void
+type StatusTapGroup = {
+  readonly snapshot: (from: InstanceStatus, to: InstanceStatus) => ReadonlyArray<() => void>
+}
+type StatusTap = StatusCallback | StatusTapGroup
 
 // The Cordis facade attaches its own Promise-based dispose to the same object.
 const lifecycleControls = Symbol("Instance.lifecycleControls")
@@ -97,8 +101,12 @@ export interface Instance {
   }
 }
 
+export const tapStatusGroup = (instance: Instance, group: StatusTapGroup): () => void =>
+  instance[lifecycleControls].tapStatus(group)
+
 /** Run `tap` synchronously inside status changes, before the current turn yields. */
-export const tapStatus = (instance: Instance, tap: StatusTap): () => void => instance[lifecycleControls].tapStatus(tap)
+export const tapStatus = (instance: Instance, tap: StatusCallback): () => void =>
+  instance[lifecycleControls].tapStatus(tap)
 
 export const isDisposing = (instance: Instance): boolean => instance[lifecycleControls].isDisposing()
 
@@ -157,15 +165,36 @@ export const make = Effect.fnUntraced(function*(
     PubSub.publishUnsafe(states, next)
   }
 
-  // Commit and notify in one turn. A Cordis tap can synchronously read or change this instance.
+  // A PubSub subscriber or status tap can synchronously request the next transition.
+  // Finish notifying the current change before validating the nested request.
+  let notifications: Iterator<() => void> | undefined
+  const finishNotifications = () => {
+    const pending = notifications
+    if (pending === undefined) return
+    // A tap can catch an error from a nested flush. Keep the iterator open for its caller.
+    for (let step = pending.next(); !step.done; step = pending.next()) step.value()
+  }
+
+  function* statusNotifications(from: InstanceStatus, to: InstanceStatus, taps: ReadonlyArray<StatusTap>) {
+    yield () => PubSub.publishUnsafe(hub, { _tag: "StatusChanged", from, to })
+    for (const tap of taps) {
+      if (typeof tap === "function") yield () => tap(from, to)
+      else yield* tap.snapshot(from, to)
+    }
+  }
+
   const publishStatus = (next: InstanceState) => {
-    const from = state.status
-    publishState(next)
-    PubSub.publishUnsafe(hub, { _tag: "StatusChanged", from, to: next.status })
-    for (const tap of statusTaps) tap(from, next.status)
+    notifications = statusNotifications(state.status, next.status, statusTaps.slice())
+    try {
+      publishState(next)
+      finishNotifications()
+    } finally {
+      notifications = undefined
+    }
   }
 
   const transition = Effect.fnUntraced(function*(to: InstanceStatus, failure?: Cause.Cause<unknown>) {
+    finishNotifications()
     if (!canTransition(state.status, to)) {
       return yield* new IllegalInstanceTransition({
         name: options.name,
@@ -181,6 +210,7 @@ export const make = Effect.fnUntraced(function*(
   })
 
   const announceDispose = Effect.sync(() => {
+    finishNotifications()
     if (state.status !== "Disposed") publishStatus({ ...state, status: "Disposed" })
   })
 
