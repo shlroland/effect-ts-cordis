@@ -1,4 +1,4 @@
-import { Cause, type Duration, Effect, Schema, Stream } from "effect"
+import { type Duration, Effect, Scheduler, Schema, Stream } from "effect"
 import * as EngineContext from "../../engine/EngineContext.ts"
 import * as Events from "../../engine/Events.ts"
 import * as Instance from "../../engine/Instance.ts"
@@ -25,33 +25,43 @@ export class ChildFailed extends Schema.TaggedError<ChildFailed>()("ChildFailed"
   status: Instance.InstanceStatus
 }) {}
 
-const awaitStatus = (
-  instance: Instance.Instance,
-  within: Duration.Input
-) =>
-  Effect.gen(function*() {
-    const settled = yield* Stream.runHead(instance.states.pipe(
-      Stream.filter(({ status }) => status === "Active" || status === "Failed" || status === "Disposed")
-    ))
-    if (settled._tag === "Some" && settled.value.status !== "Active") {
-      return yield* new ChildFailed({ name: instance.name, status: settled.value.status })
-    }
-  }).pipe(
-    Effect.timeout(within),
-    Effect.mapError((e) =>
-      Cause.isTimeoutError(e) ? new LaunchTimeout({ name: instance.name, within: String(within) }) : e
-    )
-  )
+const childFailure = (child: Instance.Instance, status: Instance.InstanceStatus) =>
+  status === "Failed" || status === "Disposed" ? new ChildFailed({ name: child.name, status }) : undefined
 
-const awaitActive = (instance: Instance.Instance, within: Duration.Input) => awaitStatus(instance, within)
-
-const awaitChildrenActive = (root: Instance.Instance, within: Duration.Input) =>
-  Effect.gen(function*() {
-    const children = yield* root.children
+const awaitChildrenActive = (children: ReadonlyArray<Instance.Instance>, within: Duration.Input) => {
+  // Child status reads are synchronous. Keep just the scan in one scheduler turn.
+  const firstWaiting = Effect.gen(function*() {
+    let waiting: Instance.Instance | undefined
     for (const child of children) {
-      yield* awaitActive(child, within)
+      const status = yield* child.status
+      const failure = childFailure(child, status)
+      if (failure !== undefined) return yield* failure
+      if (status !== "Active") waiting ??= child
+    }
+    return waiting
+  }).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true))
+
+  const awaitReady = Effect.gen(function*() {
+    for (;;) {
+      const waiting = yield* firstWaiting
+      if (waiting === undefined) return
+      yield* waiting.states.pipe(
+        Stream.filter(({ status }) => status === "Active"),
+        Stream.runHead,
+        Effect.timeoutOrElse({
+          duration: within,
+          orElse: () => Effect.fail(new LaunchTimeout({ name: waiting.name, within: String(within) }))
+        })
+      )
     }
   })
+  const watchFailures = Effect.forEach(children, (child) =>
+    child.states.pipe(Stream.runForEach(({ status }) => {
+      const failure = childFailure(child, status)
+      return failure === undefined ? Effect.void : Effect.fail(failure)
+    })), { concurrency: "unbounded", discard: true })
+  return Effect.raceFirst(awaitReady, watchFailures)
+}
 
 /**
  * Result of {@link launch}: one L1 runtime handle.
@@ -93,7 +103,7 @@ export const launch = (
     const events = options?.events ?? (yield* Events.make())
     const logger = options?.logger ?? (yield* Logger.make())
     const root = yield* Effect.acquireRelease(Instance.make({ name: options?.name ?? "app" }), Instance.dispose)
-    yield* mountGraph(root, graph, engineContext, events)
-    yield* awaitChildrenActive(root, within)
+    const children = yield* mountGraph(root, graph, engineContext, events)
+    yield* awaitChildrenActive(children, within)
     return { root, registry, events, logger, engineContext } satisfies Launched
   }).pipe(Effect.provide(Registry.layer))
