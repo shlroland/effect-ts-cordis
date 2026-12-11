@@ -11,8 +11,8 @@ interface Log {
   readonly info: (msg: string) => void
 }
 
-const Database = Plugin.service<Db>("database")
-const Logger = Plugin.service<Log>("logger")
+const Database = Plugin.service("database")<Db>()
+const Logger = Plugin.service("logger")<Log>()
 
 const onlyNode = <P, E, R>(graph: Plugin.PluginGraph<P, E, R>): Plugin.PluginNode<any, any, any> => {
   expect(graph.nodes).toHaveLength(1)
@@ -191,7 +191,7 @@ describe("Plugin.merge / provide", () => {
   const LoggerLive = Plugin.effect(Logger, function*() {
     return { info: (_msg: string) => undefined } satisfies Log
   })
-  const Bot = Plugin.service<{ ready: true }>("bot")
+  const Bot = Plugin.service("bot")<{ ready: true }>()
   const BotLive = Plugin.effect(Bot, function*() {
     yield* Database
     yield* Logger
@@ -269,7 +269,7 @@ describe("Plugin.merge / provide", () => {
   })
 
   test("different tags with the same pluginKey still conflict (strict)", () => {
-    const DatabaseB = Plugin.service<Db>("database")
+    const DatabaseB = Plugin.service("database")<Db>()
     const DatabaseLiveB = Plugin.effect(DatabaseB, function*() {
       return { query: (sql: string) => sql } satisfies Db
     })
@@ -288,8 +288,8 @@ describe("Plugin.merge / provide", () => {
   })
 
   test("circular requirements throw CircularDependency", () => {
-    const Ping = Plugin.service<{ ping: true }>("ping")
-    const Pong = Plugin.service<{ pong: true }>("pong")
+    const Ping = Plugin.service("ping")<{ ping: true }>()
+    const Pong = Plugin.service("pong")<{ pong: true }>()
     const PingLive = Plugin.effect(Ping, function*() {
       yield* Pong
       return { ping: true as const }

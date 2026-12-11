@@ -10,19 +10,19 @@ const StorageJsonConfig = Schema.Struct({
   backend: Schema.String
 })
 
-export const Timer = Plugin.service<{
+export const Timer = Plugin.service("timer")<{
   readonly ready: true
-}>("timer")
+}>()
 
-export const Storage = Plugin.service<{
+export const Storage = Plugin.service("storage")<{
   readonly root: string
   readonly put: (key: string, value: string) => Effect.Effect<void>
   readonly get: (key: string) => Effect.Effect<Option.Option<string>>
-}>("storage")
+}>()
 
-export const StorageJson = Plugin.service<{
+export const StorageJson = Plugin.service("storage-json")<{
   readonly write: (key: string, value: string) => Effect.Effect<string>
-}>("storage-json")
+}>()
 
 export const timerLive = () =>
   Plugin.effect(Timer, function*() {

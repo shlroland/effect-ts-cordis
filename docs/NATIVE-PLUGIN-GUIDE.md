@@ -10,7 +10,7 @@ bun examples/mixed-plugin-demo.ts
 
 ## 声明服务和依赖
 
-1. 用 `Plugin.service<T>(name)` 定义服务标识和接口。提供者和消费者从同一个模块导入标识。
+1. 用 `Plugin.service(name)<T>()` 定义服务标识和接口。提供者和消费者从同一个模块导入标识。
 2. 用 `Plugin.effect(Bot, [Database], setup)` 提供服务。数组声明运行时要等待的服务。在 `setup` 中直接用 `yield* Database` 读取服务，并返回 `Bot` 的实现。只有初始化行为的插件用 `Plugin.gen`。
 3. 在应用入口用 `BotLive.pipe(Plugin.provide(DatabaseLive))` 接入提供者。启动之后用 `registry.get(Bot)` 取得服务，再用 `yield* bot.ping()` 执行查询。基础示例用 Bun 的内存 SQLite，输出 `pong` 并验证 Scope 关闭后连接无法继续查询。[服务与插件实现](../examples/NativePlugins.ts) · [启动示例](../examples/plugin-gen-demo.ts)
 

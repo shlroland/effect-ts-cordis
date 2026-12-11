@@ -87,23 +87,28 @@ export const make = Effect.fnUntraced(function*(): Effect.fn.Return<Logger> {
       bufferSize = next
     },
     exporters,
-    write: (input) =>
-      Effect.sync(() => {
-        const entry: Entry = {
-          sn: ++sn,
-          ts: Date.now(),
-          name: input.name,
-          type: input.type,
-          level: input.level,
-          args: input.args,
-          ...(input.fiber !== undefined ? { fiber: input.fiber } : {})
-        }
-        for (const exporter of exporters.values()) {
+    write: Effect.fnUntraced(function*(input: Write) {
+      const entry: Entry = {
+        sn: ++sn,
+        ts: Date.now(),
+        name: input.name,
+        type: input.type,
+        level: input.level,
+        args: input.args,
+        ...(input.fiber !== undefined ? { fiber: input.fiber } : {})
+      }
+      for (const [exporterId, exporter] of exporters) {
+        try {
           const target = exporter.levels?.[input.name] ?? exporter.levels?.default ?? input.minimum ?? rank.info
           if (target < input.level) continue
           exporter.export(entry)
+        } catch (error) {
+          yield* Effect.logWarning("Logger exporter failed", { exporterId, name: entry.name, error }).pipe(
+            Effect.ignoreCause
+          )
         }
-      }),
+      }
+    }),
     addExporter: (exporter) =>
       Effect.sync(() => {
         const id = ++exporterId

@@ -10,8 +10,8 @@ for (const change of ["replacement", "withdrawal", "unrelated publication"] as c
       await Effect.runPromise(
         Effect.scoped(Effect.gen(function*() {
           const base = yield* Registry.Registry
-          const first = Plugin.service<string>("first")
-          const second = Plugin.service<string>("second")
+          const first = Plugin.service("first")<string>()
+          const second = Plugin.service("second")<string>()
           const checking = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
           const active = yield* Deferred.make<void>()
@@ -60,7 +60,7 @@ for (const change of ["replacement", "withdrawal", "unrelated publication"] as c
             yield* Fiber.join(withdrawal)
             yield* registry.provide(first, "new", undefined, owner)
           } else {
-            const changed = change === "replacement" ? first : Plugin.service<string>("other")
+            const changed = change === "replacement" ? first : Plugin.service("other")<string>()
             yield* registry.provide(changed, "new", undefined, owner)
             yield* Deferred.succeed(release, undefined)
           }
@@ -77,8 +77,8 @@ test("Active waits for a notified readiness change on an earlier dependency", as
   await Effect.runPromise(
     Effect.scoped(Effect.gen(function*() {
       const registry = yield* Registry.Registry
-      const first = Plugin.service<string>("first")
-      const second = Plugin.service<string>("second")
+      const first = Plugin.service("first")<string>()
+      const second = Plugin.service("second")<string>()
       const checking = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
       const restored = yield* Deferred.make<void>()

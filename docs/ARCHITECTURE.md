@@ -163,9 +163,9 @@ LoggerLive   ──provides Logger────┘
 ```
 
 ```ts
-const Database = Plugin.service<Db>("database")
-const Logger = Plugin.service<Log>("logger")
-const Bot = Plugin.service<BotService>("bot")
+const Database = Plugin.service("database")<Db>()
+const Logger = Plugin.service("logger")<Log>()
+const Bot = Plugin.service("bot")<BotService>()
 
 const DatabaseLive = Plugin.effect(Database, function*() {
   return { query: (sql) => `ok:${sql}` }
@@ -246,14 +246,15 @@ yield * Instance.use(AppLive).pipe(
 1. **热加载等待清单必须是 `Plugin.service` 品牌 Tag**（不得靠裸 `Context.Service` 充当 hot-load 依赖）。
 2. **`Plugin.service` 产标识；`Plugin.effect` / `Plugin.gen` / `Plugin.layer` 产实现（节点）**。标识不必是 gen 的返回值。
 3. **`requires` 显式声明**（可立即或后置）。**不探测**；热插拔只认节点值级 `requirements`。
-4. **图类型** `PluginGraph<Provides, E, R>`：
-   - `Provides` — 装进 Registry 的服务并集（`provide` / `merge` 会加宽）
-   - `R` — 正文残留 Effect Context（Plugin Tag ∪ ambient）；**不再单独有 Listed**
+4. **图类型** `PluginGraph<Provides, E, R, Unlisted>`
+   - `Provides` 是图写入 Registry 的服务标识。两个 key 不同的服务可以有相同的值类型。
+   - `R` 是正文剩余的 Effect Context 需求。
+   - `Unlisted` 是正文读取、但未声明运行时等待的插件服务标识。
 5. **原生插件的依赖写法**
    - 依赖都来自插件服务时，用 `gen([Database], fn)` 或 `effect(tag, [Database], fn)`。正文直接 `yield* Database`，数组形式检查 `R ⊆ IdentifiersOf<Requires>`。
-   - 正文还需要宿主服务时，先用 `gen(fn)` 或 `effect(tag, fn)` 生成单节点图，再用 `.pipe(Plugin.requires(Database))` 声明运行时等待的插件服务。该操作只合并节点的 `requirements`，图的 `R` 继续由正文推导。[原生插件指南](NATIVE-PLUGIN-GUIDE.md#声明服务和依赖)
-6. **`Plugin.provide`**：`Provides = P \| P2`，`R = R2 \| Exclude<R, P2>`。`Effect.provide(Layer)` 只消节点 effect 上的 ambient `R`。
-7. Instance Loading：按值级 `requirements` 等待 → `provideService` → 跑正文；剩余图级 `R` 由宿主补齐。
+   - 正文还需要宿主服务时，先用 `gen(fn)` 或 `effect(tag, fn)` 生成单节点图，再用 `.pipe(Plugin.requires(Database))` 声明运行时等待的插件服务。该操作更新节点的 `requirements` 与 `Unlisted`，图的 `R` 继续由正文推导。[原生插件指南](NATIVE-PLUGIN-GUIDE.md#声明服务和依赖)
+6. **`Plugin.provide`** 合并提供者与消费者的服务标识，只消除 key 匹配且已声明等待的依赖。
+7. Instance 加载时等待 `requirements`，把 Registry 值注入正文，再执行正文。`App.launch` 的 Effect 类型保留由宿主提供的需求。
 
 边角约定：
 

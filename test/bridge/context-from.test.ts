@@ -11,7 +11,7 @@ interface Db {
   readonly query: (sql: string) => string
 }
 
-const Database = Plugin.service<Db>("database")
+const Database = Plugin.service("database")<Db>()
 
 const DatabaseLive = Plugin.effect(Database, function*() {
   return { query: (sql: string) => `ok:${sql}` } satisfies Db

@@ -5,6 +5,17 @@ import * as ServiceConfig from "../../packages/core/src/engine/ServiceConfig.ts"
 import { run } from "../utils/run.ts"
 
 describe("ServiceConfig", () => {
+  test("get reads a fresh merge of the registered fragment snapshot", () => {
+    const fragment = { timeout: 5 }
+    const context = EngineContext.intercept(EngineContext.make(), "database", fragment)
+    const read = ServiceConfig.make(context).get("database")
+    fragment.timeout = 10
+
+    const first = run(read)
+    expect(first).toEqual({ timeout: 5 })
+    expect(run(read)).not.toBe(first)
+  })
+
   test("get returns empty object when context has no intercepts", () => {
     run(
       Effect.gen(function*() {

@@ -76,13 +76,13 @@ const stream = (model: LanguageModel.LanguageModel, request: LlmRequest) => mode
 
 export type LlmResponse = Effect.Success<ReturnType<typeof generate>>
 
-export const Llm = Plugin.service<{
+export const Llm = Plugin.service("@etsc/agent-runtime/Llm")<{
   readonly registerProvider: (name: string, provider: LlmProvider) => Effect.Effect<void, LlmError, Scope.Scope>
   readonly generate: (request: LlmRequest) => Effect.Effect<LlmResponse, LlmError>
   readonly stream: (
     request: LlmRequest
   ) => Stream.Stream<Exclude<Stream.Success<ReturnType<typeof stream>>, Response.ErrorPart>, LlmError>
-}>("@etsc/agent-runtime/Llm")
+}>()
 
 export const llmPlugin = () =>
   Plugin.effect(Llm, function*() {

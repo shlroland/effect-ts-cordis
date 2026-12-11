@@ -4,14 +4,18 @@ import { type Pipeable, Prototype as PipeablePrototype } from "effect/Pipeable"
 export const PluginServiceBrand: unique symbol = Symbol.for("effect-ts-cordis/PluginService")
 
 const DependenciesBrand: unique symbol = Symbol.for("effect-ts-cordis/Dependencies")
+declare const PluginIdBrand: unique symbol
 
-export type PluginService<Shape> = Context.Service<Shape, Shape> & {
-  readonly [PluginServiceBrand]: true
-  /** Display / Effect Context key. Identity for dedup is the tag reference itself. */
-  readonly pluginKey: string
+export type PluginId<Key extends string> = {
+  readonly [PluginIdBrand]: (key: Key) => Key
 }
 
-type NamedTags = Readonly<Record<string, PluginService<any>>>
+export type PluginService<Key extends string, Shape> = Context.Service<PluginId<Key>, Shape> & {
+  readonly [PluginServiceBrand]: true
+  readonly pluginKey: Key
+}
+
+type NamedTags = Readonly<Record<string, PluginService<any, any>>>
 
 export type Dependencies<Tags extends NamedTags = Record<never, never>> = Readonly<Tags> & Pipeable & {
   readonly [DependenciesBrand]: true
@@ -30,7 +34,7 @@ export const dependencies = <const Tags extends NamedTags>(
 
 export const isDependencies = (input: RequiresInput): input is Dependencies => DependenciesBrand in input
 
-export type RequiresInput = PluginService<any> | ReadonlyArray<PluginService<any>> | Dependencies
+export type RequiresInput = PluginService<any, any> | ReadonlyArray<PluginService<any, any>> | Dependencies
 
 /**
  * Effect `R` identifiers covered by an explicit `requires` list.
@@ -67,7 +71,7 @@ export type CoverFn<
 > = [Effect.Services<Eff>] extends [IdentifiersOf<Requires>] ? () => Generator<Eff, AEff, never>
   : CoverMismatch<IdentifiersOf<Requires>, Effect.Services<Eff>>
 
-export const isPluginService = <Shape>(service: unknown): service is PluginService<Shape> =>
+export const isPluginService = (service: unknown): service is PluginService<any, any> =>
   (typeof service === "object" || typeof service === "function")
   && service !== null
   && PluginServiceBrand in service
@@ -78,25 +82,25 @@ export class InvalidRequirement extends Schema.TaggedError<InvalidRequirement>()
 }) {}
 
 export const normalizeRequires = (
-  requires: ReadonlyArray<PluginService<any>>,
-  exclude?: ReadonlyArray<PluginService<any>>
-): Array<PluginService<any>> => {
-  const excluded = exclude === undefined ? undefined : new Set(exclude)
-  const out: Array<PluginService<any>> = []
-  const seen = new Set<PluginService<any>>()
+  requires: ReadonlyArray<PluginService<any, any>>,
+  exclude?: ReadonlyArray<PluginService<any, any>>
+): Array<PluginService<any, any>> => {
+  const excluded = new Set(exclude?.map((tag) => tag.pluginKey))
+  const out: Array<PluginService<any, any>> = []
+  const seen = new Set<string>()
   for (const tag of requires) {
     if (!isPluginService(tag)) {
       throw new InvalidRequirement({
         description: `Plugin requires entries must be Plugin.service tags. Got: ${String(tag)}`
       })
     }
-    if (excluded !== undefined && excluded.has(tag)) {
+    if (excluded.has(tag.pluginKey)) {
       continue
     }
-    if (seen.has(tag)) {
+    if (seen.has(tag.pluginKey)) {
       continue
     }
-    seen.add(tag)
+    seen.add(tag.pluginKey)
     out.push(tag)
   }
   return out
@@ -104,7 +108,7 @@ export const normalizeRequires = (
 
 export const tagsFromInput = (
   input: RequiresInput
-): ReadonlyArray<PluginService<any>> => {
+): ReadonlyArray<PluginService<any, any>> => {
   if (isPluginService(input)) return [input]
   if (isDependencies(input)) return Object.values(input)
   return input

@@ -18,7 +18,7 @@ export interface Agent extends AgentDriver {
   readonly dispose: Effect.Effect<void>
 }
 
-export const Agents = Plugin.service<{
+export const Agents = Plugin.service("@etsc/agent-runtime/Agents")<{
   readonly create: (options: CreateAgentOptions) => Effect.Effect<
     Agent,
     AgentError | Effect.Error<typeof SessionManager.Service.create>,
@@ -26,7 +26,7 @@ export const Agents = Plugin.service<{
   >
   readonly get: (id: Agent["id"]) => Effect.Effect<Agent | undefined>
   readonly list: Effect.Effect<ReadonlyArray<Agent>>
-}>("@etsc/agent-runtime/Agents")
+}>()
 
 export const agentsPlugin = () =>
   Plugin.effect(Agents, function*() {

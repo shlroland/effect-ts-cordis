@@ -5,13 +5,13 @@ import { type RealmLabel, type Registry, ServiceNotFound } from "../../Registry/
 import type { InstanceId } from "./id.ts"
 
 export interface CommittedEntry {
-  readonly tag: PluginService<any>
+  readonly tag: PluginService<any, any>
   readonly value: unknown
   readonly generation: number
   readonly realm: RealmLabel
 }
 
-export type Requirements = ReadonlyArray<PluginService<any>>
+export type Requirements = ReadonlyArray<PluginService<any, any>>
 
 export type CommittedView = ReadonlyArray<CommittedEntry>
 

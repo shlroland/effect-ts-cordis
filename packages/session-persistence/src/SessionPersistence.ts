@@ -39,8 +39,8 @@ export interface SessionLog {
   readonly flush: Effect.Effect<void, SessionPersistenceError>
 }
 
-export const SessionPersistence = Plugin.service<{
+export const SessionPersistence = Plugin.service("@etsc/agent-runtime/SessionPersistence")<{
   readonly create: (header: SessionLogHeader) => Effect.Effect<SessionLog, SessionPersistenceError, Scope.Scope>
   readonly open: (id: SessionId) => Effect.Effect<SessionLog, SessionPersistenceError, Scope.Scope>
   readonly list: Effect.Effect<ReadonlyArray<SessionId>, SessionPersistenceError>
-}>("@etsc/agent-runtime/SessionPersistence")
+}>()

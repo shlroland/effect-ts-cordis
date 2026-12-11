@@ -20,7 +20,7 @@ test("a failed startup releases resources before returning the error to a still-
 import { Effect } from "effect"
 import { writeFileSync } from "node:fs"
 
-const Ready = Plugin.service("boot-probe/ready")
+const Ready = Plugin.service("boot-probe/ready")()
 export const plugin = () => Plugin.mergeAll(
   Plugin.effect(Ready, function*() {
     yield* Effect.acquireRelease(

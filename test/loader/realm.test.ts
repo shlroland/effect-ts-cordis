@@ -3,8 +3,8 @@ import { decodePatches, loadProfile, type PluginFactory } from "@etsc/loader"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 
-const Room = Plugin.service<{ readonly id: string }>("room")
-const Seen = Plugin.service<{ readonly seen: string }>("seen")
+const Room = Plugin.service("room")<{ readonly id: string }>()
+const Seen = Plugin.service("seen")<{ readonly seen: string }>()
 
 const patches = (input: unknown) => Effect.runSync(decodePatches(input))
 

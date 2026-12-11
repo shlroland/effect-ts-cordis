@@ -37,7 +37,6 @@ export const isolate = (
 
 /**
  * Append one plain-object fragment for `name`.
- * TODO(S4): append onto existing fragments (current stub replaces — chained merge red).
  */
 export const intercept = (
   ctx: EngineContext,
@@ -47,7 +46,7 @@ export const intercept = (
   const prev = Option.getOrElse(HashMap.get(ctx.interceptMap, name), () => [])
   return {
     isolateMap: ctx.isolateMap,
-    interceptMap: HashMap.set(ctx.interceptMap, name, [...prev, fragment])
+    interceptMap: HashMap.set(ctx.interceptMap, name, [...prev, Object.freeze({ ...fragment })])
   }
 }
 

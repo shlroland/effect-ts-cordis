@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Deferred, Effect, Option, Ref } from "effect"
+import { Deferred, Effect, Exit, Option, Ref, Scope } from "effect"
 import * as Events from "../../packages/core/src/engine/Events.ts"
 
 interface AppEvents {
@@ -19,6 +19,35 @@ interface AppEvents {
 }
 
 describe("Events", () => {
+  test("serial skips a queued listener after its scope closes", () => {
+    Effect.runSync(Effect.scoped(Effect.gen(function*() {
+      const ev = yield* Events.make<AppEvents>()
+      const scope = yield* Scope.make()
+      const hits = yield* Ref.make(0)
+      yield* ev.on("tick", () => Scope.close(scope, Exit.void))
+      yield* ev.on("tick", () => Ref.update(hits, (n) => n + 1)).pipe(Effect.provideService(Scope.Scope, scope))
+
+      yield* ev.serial("tick", undefined)
+      expect(yield* Ref.get(hits)).toBe(0)
+    })))
+  })
+
+  test("executing the same continuation twice cannot bypass a veto", () => {
+    Effect.runSync(Effect.scoped(Effect.gen(function*() {
+      const ev = yield* Events.make<AppEvents>()
+      const innerHits = yield* Ref.make(0)
+      yield* ev.on("transform", (_, next) => {
+        const downstream = next!()
+        return Effect.andThen(downstream, downstream)
+      })
+      yield* ev.on("transform", () => Effect.succeed("blocked"))
+      const exit = yield* Effect.exit(ev.waterfall("transform", "x", () => Ref.update(innerHits, (n) => n + 1)))
+
+      expect(exit._tag).toBe("Failure")
+      expect(yield* Ref.get(innerHits)).toBe(0)
+    })))
+  })
+
   test("on + emit delivers payload", async () => {
     await Effect.runPromise(Effect.gen(function*() {
       const events = yield* Events.make()

@@ -56,9 +56,6 @@ type ListenerMap = HashMap.HashMap<string | symbol, ReadonlyArray<Entry>>
  *   {@link OpenEventsMap}
  * - Per-event payload / error come from {@link EventPayload} / {@link EventError}
  *
- * Call-site: `parallel<K, AE>` etc. default `AE` to that event's error so humans/agents
- * see the declared failure type. Runtime storage still erases handler `E`.
- *
  * `bail` stops on the first {@link isBailed} success value (Effect async; Cordis sync → S6).
  * `waterfall` reuses the same `on` table; optional `next`; omit `next` to veto `inner`.
  */
@@ -79,36 +76,23 @@ export interface Events<M extends EventsMap = EventMap> {
     name: K,
     payload: EventPayload<M, K>
   ) => Effect.Effect<void>
-  readonly parallel: <
-    K extends keyof M & (string | symbol),
-    AE extends EventError<M, K> = EventError<M, K>
-  >(
+  readonly parallel: <K extends keyof M & (string | symbol)>(
     name: K,
     payload: EventPayload<M, K>
-  ) => Effect.Effect<void, AE>
-  readonly serial: <
-    K extends keyof M & (string | symbol),
-    AE extends EventError<M, K> = EventError<M, K>
-  >(
+  ) => Effect.Effect<void, EventError<M, K>>
+  readonly serial: <K extends keyof M & (string | symbol)>(
     name: K,
     payload: EventPayload<M, K>
-  ) => Effect.Effect<void, AE>
-  readonly bail: <
-    K extends keyof M & (string | symbol),
-    AE extends EventError<M, K> = EventError<M, K>
-  >(
+  ) => Effect.Effect<void, EventError<M, K>>
+  readonly bail: <K extends keyof M & (string | symbol)>(
     name: K,
     payload: EventPayload<M, K>
-  ) => Effect.Effect<Option.Option<unknown>, AE>
-  readonly waterfall: <
-    K extends keyof M & (string | symbol),
-    A = unknown,
-    AE extends EventError<M, K> = EventError<M, K>
-  >(
+  ) => Effect.Effect<Option.Option<unknown>, EventError<M, K>>
+  readonly waterfall: <K extends keyof M & (string | symbol)>(
     name: K,
     payload: EventPayload<M, K>,
-    inner: () => Effect.Effect<A, AE>
-  ) => Effect.Effect<A, AE>
+    inner: () => Effect.Effect<unknown, EventError<M, K>>
+  ) => Effect.Effect<unknown, EventError<M, K>>
 }
 
 /**
@@ -154,6 +138,8 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
             ? `events:${name}`
             : "events"
         )
+        let active = true
+        let called = false
         const remove = Ref.update(listeners, (map) => {
           const prev = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
           const next = prev.filter((entry) =>
@@ -162,23 +148,29 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
           return next.length === 0 ? HashMap.remove(map, name) : HashMap.set(map, name, next)
         })
         const handlerEffect = handler as Handler
-        let called = false
-        const accepts = (payload: unknown) => !called && options?.filter?.(payload) !== false
-        const run: Handler = options?.once
-          ? (payload, next) =>
-            Effect.suspend(() => {
-              if (called) return next?.() ?? Effect.void
-              called = true
-              return remove.pipe(Effect.andThen(Effect.suspend(() => handlerEffect(payload, next))))
-            })
-          : handlerEffect
+        const accepts = (payload: unknown) => active && !called && options?.filter?.(payload) !== false
+        const run: Handler = (payload, next) =>
+          Effect.suspend(() => {
+            if (!active || called) return next?.() ?? Effect.void
+            if (!options?.once) return handlerEffect(payload, next)
+            called = true
+            return remove.pipe(Effect.andThen(Effect.suspend(() =>
+              active ? handlerEffect(payload, next) : next?.() ?? Effect.void
+            )))
+          })
+        yield* Scope.addFinalizer(
+          scope,
+          Effect.sync(() => {
+            active = false
+          }).pipe(Effect.andThen(remove))
+        )
         yield* Ref.update(listeners, (map) => {
+          if (!active) return map
           const prev = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
           const entry = { id, run, accepts }
           return HashMap.set(map, name, options?.prepend ? [entry, ...prev] : [...prev, entry])
         })
-        yield* Scope.addFinalizer(scope, remove)
-      })
+      }).pipe(Effect.uninterruptible)
 
     const emit = <K extends keyof M & (string | symbol)>(
       name: K,
@@ -191,13 +183,7 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
         }
       })
 
-    const parallel = <
-      K extends keyof M & (string | symbol),
-      AE extends EventError<M, K> = EventError<M, K>
-    >(
-      name: K,
-      payload: EventPayload<M, K>
-    ): Effect.Effect<void, AE> =>
+    const parallel = (name: string | symbol, payload: unknown) =>
       Effect.gen(function*() {
         const entries = yield* matching(name, payload)
         yield* Effect.forEach(
@@ -205,15 +191,9 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
           (entry) => entry.run(payload),
           { concurrency: "unbounded" }
         )
-      }) as Effect.Effect<void, AE>
+      })
 
-    const serial = <
-      K extends keyof M & (string | symbol),
-      AE extends EventError<M, K> = EventError<M, K>
-    >(
-      name: K,
-      payload: EventPayload<M, K>
-    ): Effect.Effect<void, AE> =>
+    const serial = (name: string | symbol, payload: unknown) =>
       Effect.gen(function*() {
         const entries = yield* matching(name, payload)
         yield* Effect.forEach(
@@ -221,15 +201,9 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
           (entry) => entry.run(payload),
           { concurrency: 1 }
         )
-      }) as Effect.Effect<void, AE>
+      })
 
-    const bail = <
-      K extends keyof M & (string | symbol),
-      AE extends EventError<M, K> = EventError<M, K>
-    >(
-      name: K,
-      payload: EventPayload<M, K>
-    ): Effect.Effect<Option.Option<unknown>, AE> =>
+    const bail = (name: string | symbol, payload: unknown) =>
       Effect.gen(function*() {
         const entries = yield* matching(name, payload)
         for (const entry of entries) {
@@ -239,37 +213,32 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
           }
         }
         return Option.none()
-      }) as Effect.Effect<Option.Option<unknown>, AE>
+      })
 
-    const waterfall = <
-      K extends keyof M & (string | symbol),
-      A = unknown,
-      AE extends EventError<M, K> = EventError<M, K>
-    >(
-      name: K,
-      payload: EventPayload<M, K>,
-      inner: () => Effect.Effect<A, AE>
-    ): Effect.Effect<A, AE> =>
+    const waterfall = (name: string | symbol, payload: unknown, inner: () => Effect.Effect<unknown, unknown>) =>
       Effect.gen(function*() {
         const entries = yield* matching(name, payload)
-        let index = 0
-
-        const dispatch = (): Effect.Effect<A, AE> =>
+        const dispatch = (index: number): Effect.Effect<unknown, unknown> =>
           Effect.suspend(() => {
-            const entry = entries[index++]
+            const entry = entries[index]
             if (!entry) return inner()
             let called = false
-            const next = (): Effect.Effect<A, AE> => {
+            let started = false
+            const next = (): Effect.Effect<unknown, unknown> => {
               if (called) {
                 return Effect.die(new Error("next() called multiple times"))
               }
               called = true
-              return dispatch()
+              return Effect.suspend(() => {
+                if (started) return Effect.die(new Error("waterfall continuation executed multiple times"))
+                started = true
+                return dispatch(index + 1)
+              })
             }
-            return entry.run(payload, next) as Effect.Effect<A, AE>
+            return entry.run(payload, next)
           })
 
-        return yield* dispatch()
+        return yield* dispatch(0)
       })
 
     return {

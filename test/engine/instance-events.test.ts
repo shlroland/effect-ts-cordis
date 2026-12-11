@@ -16,8 +16,8 @@ interface Emitter {
   readonly ok: true
 }
 
-const BusProbeTag = Plugin.service<BusProbe>("bus-probe")
-const EmitterTag = Plugin.service<Emitter>("emitter")
+const BusProbeTag = Plugin.service("bus-probe")<BusProbe>()
+const EmitterTag = Plugin.service("emitter")<Emitter>()
 
 interface AppEvents {
   readonly ready: {

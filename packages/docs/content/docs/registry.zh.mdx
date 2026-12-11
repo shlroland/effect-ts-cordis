@@ -19,9 +19,9 @@ description: 服务绑定只存在于 Registry。先学会提供、读取和撤�
 import { Effect } from 'effect'
 import { Plugin, Registry } from '@etsc/core'
 
-const Database = Plugin.service<{
+const Database = Plugin.service('database')<{
   readonly query: (sql: string) => string
-}>('database')
+}>()
 
 const program = Effect.gen(function*() {
   const registry = yield* Registry.make

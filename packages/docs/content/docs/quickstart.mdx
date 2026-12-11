@@ -22,9 +22,9 @@ The example starts an in-memory SQLite database and a Bot plugin. `Bot.ping()` r
 import { Effect } from 'effect'
 import { Plugin } from '@etsc/core'
 
-export const Database = Plugin.service<{
+export const Database = Plugin.service('database')<{
   readonly query: (sql: string) => Effect.Effect<string>
-}>('database')
+}>()
 ```
 
 ## Provide services and declare dependencies
@@ -38,9 +38,9 @@ const DatabaseLive = Plugin.effect(Database, function*() {
   })
 })
 
-const Bot = Plugin.service<{
+const Bot = Plugin.service('bot')<{
   readonly ping: () => Effect.Effect<string>
-}>('bot')
+}>()
 
 const BotLive = Plugin.effect(Bot, [Database], function*() {
   const database = yield* Database

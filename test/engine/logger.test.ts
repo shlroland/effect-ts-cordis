@@ -3,6 +3,26 @@ import { Effect } from "effect"
 import * as Logger from "../../packages/core/src/engine/Logger.ts"
 
 describe("Logger", () => {
+  test("a failing exporter does not stop other exporters", () => {
+    Effect.runSync(Effect.gen(function*() {
+      const logger = yield* Logger.make()
+      const entries: Array<Logger.Entry> = []
+      yield* logger.addExporter({
+        export: () => {
+          throw new Error("sink offline")
+        }
+      })
+      yield* logger.addExporter({
+        export: (entry) => {
+          entries.push(entry)
+        }
+      })
+
+      yield* logger.write({ name: "app", type: "info", level: Logger.rank.info, args: ["message"] })
+      expect(entries.map((entry) => entry.args)).toEqual([["message"]])
+    }))
+  })
+
   test("keeps the newest records and drops debug at the default threshold", async () => {
     await Effect.runPromise(Effect.gen(function*() {
       const logger = yield* Logger.make()

@@ -19,9 +19,9 @@ A slot is keyed by realm and `tag.key`. Omitting the realm uses `Registry.Defaul
 import { Effect } from 'effect'
 import { Plugin, Registry } from '@etsc/core'
 
-const Database = Plugin.service<{
+const Database = Plugin.service('database')<{
   readonly query: (sql: string) => string
-}>('database')
+}>()
 
 const program = Effect.gen(function*() {
   const registry = yield* Registry.make

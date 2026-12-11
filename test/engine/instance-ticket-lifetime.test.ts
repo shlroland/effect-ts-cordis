@@ -7,7 +7,7 @@ import * as Registry from "../../packages/core/src/engine/Registry.ts"
 test("disposing during dependency registration releases every service before the plugin starts", async () => {
   await Effect.runPromise(Effect.gen(function*() {
     const registry = yield* Registry.make
-    const tags = Array.from({ length: 4 }, (_, i) => Plugin.service<string>(`ticket-lifetime-${i}`))
+    const tags = Array.from({ length: 4 }, (_, i) => Plugin.service(`ticket-lifetime-${i}`)<string>())
     for (const tag of tags) yield* registry.provide(tag, "provided")
 
     let started = false

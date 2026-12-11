@@ -17,10 +17,10 @@ export interface PromptSection {
   readonly text: string | ((context: PromptContext) => Effect.Effect<string, SystemPromptError>)
 }
 
-export const SystemPrompt = Plugin.service<{
+export const SystemPrompt = Plugin.service("@etsc/agent-runtime/SystemPrompt")<{
   readonly register: (section: PromptSection) => Effect.Effect<void, SystemPromptError, Scope.Scope>
   readonly assemble: (context?: PromptContext) => Effect.Effect<string, SystemPromptError>
-}>("@etsc/agent-runtime/SystemPrompt")
+}>()
 
 const Config = Schema.Struct({
   systemPrompt: Schema.optional(Schema.String),

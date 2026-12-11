@@ -8,7 +8,7 @@ import * as Instance from "../../packages/core/src/engine/Instance.ts"
 import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import * as App from "../../packages/core/src/runtime/App.ts"
 
-const Database = Plugin.service<{ readonly query: (s: string) => string }>("database")
+const Database = Plugin.service("database")<{ readonly query: (s: string) => string }>()
 const DatabaseLive = Plugin.effect(Database, function*() {
   return { query: (s: string) => `ok:${s}` }
 })
@@ -95,7 +95,7 @@ describe("ctx.plugin(fn | { apply })", () => {
       expect(mount.name).toBe("db-consumer")
       expect(ran).toBe(true)
       expect((ctx as any).marker.ok).toBe(true)
-      expect(Exit.isSuccess(yield* Effect.exit(ctx.serviceRegistry.get(Plugin.service("marker"))))).toBe(
+      expect(Exit.isSuccess(yield* Effect.exit(ctx.serviceRegistry.get(Plugin.service("marker")())))).toBe(
         true
       )
     })))

@@ -9,7 +9,7 @@ interface Db {
   readonly query: () => string
 }
 
-const Database = Plugin.service<Db>("database")
+const Database = Plugin.service("database")<Db>()
 
 describe("EngineContext.isolate", () => {
   test("make resolves every name to DefaultRealm", () => {

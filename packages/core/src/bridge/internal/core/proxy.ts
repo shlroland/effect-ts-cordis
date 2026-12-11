@@ -60,7 +60,7 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
       return true
     }
     const site = locateFiberCtx(accessCtx)
-    const tag = Plugin.service(prop)
+    const tag = Plugin.service(prop)()
     const realm = realmForContext(site, prop)
     const exit = Effect.runSync(Effect.exit(registry.get(tag, realm)))
     return Exit.isSuccess(exit)
@@ -79,7 +79,7 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
     if (origin === undefined || origin.isRoot) return start.fiber
 
     const realm = realmForContext(start, name)
-    const owner = Option.getOrUndefined(Effect.runSync(registry.ownerOf(Plugin.service(name), realm)))
+    const owner = Option.getOrUndefined(Effect.runSync(registry.ownerOf(Plugin.service(name)(), realm)))
     let table: object | null = start[contextIsolate]
     let current: Instance.Instance | undefined = start.fiber
     while (current !== undefined) {
@@ -109,7 +109,7 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
     if (fiber === undefined) {
       throw new Error(`cannot get property "${prop}" without inject`)
     }
-    const tag = Plugin.service(prop)
+    const tag = Plugin.service(prop)()
     const realm = realmForContext(site, prop)
     const meta = getFiberInjectMeta(fiber)
     const injected = meta !== undefined && !meta.isRoot && Object.hasOwn(meta.inject, prop)

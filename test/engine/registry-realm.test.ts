@@ -10,14 +10,14 @@ interface Db {
   readonly query: (sql: string) => string
 }
 
-const Database = Plugin.service<Db>("database")
+const Database = Plugin.service("database")<Db>()
 
 describe("Registry realms", () => {
   test("moving a service wakes the destination and unloads the source consumer", async () => {
     await Effect.runPromise(
       Effect.scoped(Effect.gen(function*() {
         const registry = yield* Registry.Registry
-        const db = Plugin.service<string>("moved-db")
+        const db = Plugin.service("moved-db")<string>()
         const graph = Plugin.gen([db], function*() {
           yield* db
         })

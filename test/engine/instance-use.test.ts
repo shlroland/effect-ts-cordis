@@ -23,9 +23,9 @@ interface Bot {
   readonly ping: () => string
 }
 
-const Database = Plugin.service<Db>("database")
-const Logger = Plugin.service<Log>("logger")
-const BotTag = Plugin.service<Bot>("bot")
+const Database = Plugin.service("database")<Db>()
+const Logger = Plugin.service("logger")<Log>()
+const BotTag = Plugin.service("bot")<Bot>()
 
 const DatabaseLive = Plugin.effect(Database, function*() {
   return { query: (sql: string) => `ok:${sql}` } satisfies Db
@@ -215,7 +215,7 @@ describe("Instance.use (hot path)", () => {
   })
 
   test("Loading failure lands in Failed without registering provides", async () => {
-    const Boom = Plugin.service<{ ok: true }>("boom")
+    const Boom = Plugin.service("boom")<{ ok: true }>()
     const BoomLive = Plugin.effect(Boom, function*() {
       yield* Database
       return yield* Effect.fail({ _tag: "BootFailed" as const })
@@ -262,7 +262,7 @@ describe("Instance.use (hot path)", () => {
       // True iff Database vanished while Bot was still not Pending (violates L-Unload).
       const dbGoneWhileBotNotPending = yield* Ref.make(false)
 
-      const ProbeBot = Plugin.service<{ ready: true }>("probe-bot")
+      const ProbeBot = Plugin.service("probe-bot")<{ ready: true }>()
       const ProbeBotLive = Plugin.effect(ProbeBot, function*() {
         const db = yield* Database
         return { ready: true as const, ping: () => db.query("ping") }
@@ -303,7 +303,7 @@ describe("Instance.use (hot path)", () => {
       const registry = yield* Registry.Registry
       const finalized = yield* Ref.make(false)
 
-      const Probe = Plugin.service<{ ready: true }>("scoped-probe")
+      const Probe = Plugin.service("scoped-probe")<{ ready: true }>()
       const ProbeLive = Plugin.effect(Probe, function*() {
         yield* Database
         yield* Effect.addFinalizer(() => Ref.set(finalized, true))
@@ -357,7 +357,7 @@ describe("Instance.use (committed view / inertia)", () => {
       const registry = yield* Registry.Registry
       const boots = yield* Ref.make(0)
 
-      const Flaky = Plugin.service<{ ok: true }>("flaky")
+      const Flaky = Plugin.service("flaky")<{ ok: true }>()
       const FlakyLive = Plugin.effect(Flaky, function*() {
         yield* Database
         const n = yield* Ref.updateAndGet(boots, (x) => x + 1)

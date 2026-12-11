@@ -58,8 +58,8 @@ interface Options {
 }
 
 interface MutableNode {
-  requirements: Array<Plugin.PluginService<any>>
-  readonly provides: ReadonlyArray<Plugin.PluginService<any>>
+  requirements: Array<Plugin.PluginService<any, any>>
+  readonly provides: ReadonlyArray<Plugin.PluginService<any, any>>
   effect: Effect.Effect<unknown, unknown, any>
 }
 
@@ -164,7 +164,7 @@ export const createComponentRegistry = (
           yield* Effect.forkIn(attachCordisLifecycle(instance, events), instance.scope, { startImmediately: true })
           const known = new Set(requirements.map((tag) => tag.pluginKey))
           for (const key of Object.keys(handle.instance.inject)) {
-            if (!known.has(key)) requirements.push(Plugin.service(key))
+            if (!known.has(key)) requirements.push(Plugin.service(key)())
           }
           return handle.wrapped
         })).pipe(Effect.provideService(Registry.Registry, registry), withCheckContext(() => consumerContext))

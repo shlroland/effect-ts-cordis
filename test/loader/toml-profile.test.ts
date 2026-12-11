@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { eventually } from "./fixtures/eventually.ts"
 
-const Room = Plugin.service<{ readonly id: string }>("room")
+const Room = Plugin.service("room")<{ readonly id: string }>()
 const pluginRow = "[[plugins]]\nid = \"desk\"\nname = \"room-plugin\"\n"
 
 test("loads installed packages from TOML bundles and applies profile overrides", async () => {

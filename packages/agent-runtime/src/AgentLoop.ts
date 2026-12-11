@@ -51,9 +51,9 @@ type RunTurnError =
   | Effect.Error<ReturnType<typeof SystemPrompt.Service.assemble>>
   | Effect.Error<ReturnType<Session["append"]>>
 
-export const AgentLoop = Plugin.service<{
+export const AgentLoop = Plugin.service("@etsc/agent-runtime/AgentLoop")<{
   readonly runTurn: (options: RunTurnOptions) => Effect.Effect<string, RunTurnError>
-}>("@etsc/agent-runtime/AgentLoop")
+}>()
 
 export const agentLoopPlugin = () =>
   Plugin.effect(AgentLoop, function*() {

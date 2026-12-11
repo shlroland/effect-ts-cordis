@@ -10,5 +10,5 @@ export const ServiceConfig: Context.Service<ServiceConfig, ServiceConfig> = Cont
 )
 
 export const make = (ctx: EC.EngineContext): ServiceConfig => ({
-  get: (name) => Effect.succeed(EC.resolveConfig(ctx, name))
+  get: (name) => Effect.sync(() => EC.resolveConfig(ctx, name))
 })

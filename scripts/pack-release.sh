@@ -26,7 +26,8 @@ done
 consumer_dir="$(mktemp -d)"
 trap 'rm -rf "$consumer_dir"' EXIT
 effect_version="$(bun -p 'require("./node_modules/effect/package.json").version')"
-cp "${tarballs[@]}" scripts/verify-release.ts scripts/verify-agent-runtime-release.ts "$consumer_dir/"
+cp "${tarballs[@]}" scripts/verify-release.ts scripts/verify-agent-runtime-release.ts \
+  scripts/verify-core-standalone.ts "$consumer_dir/"
 cd "$consumer_dir"
 
 bun -e '
@@ -46,6 +47,9 @@ bun -e '
 bun install --ignore-scripts
 bun verify-release.ts "$version"
 bun verify-agent-runtime-release.ts
+"$repo_dir/node_modules/.bin/tsc" --ignoreConfig --noEmit --strict --skipLibCheck \
+  --module preserve --moduleResolution bundler --allowImportingTsExtensions --lib ESNext \
+  --typeRoots "$repo_dir/node_modules/@types" --types bun verify-core-standalone.ts
 "$repo_dir/node_modules/.bin/tsc" --ignoreConfig --noEmit --strict --skipLibCheck \
   --module preserve --moduleResolution bundler --allowImportingTsExtensions --lib ESNext \
   --typeRoots "$repo_dir/node_modules/@types" --types bun verify-release.ts verify-agent-runtime-release.ts
