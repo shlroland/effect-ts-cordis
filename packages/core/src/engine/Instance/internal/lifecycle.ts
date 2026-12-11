@@ -1,17 +1,4 @@
-import {
-  type Cause,
-  Deferred,
-  Effect,
-  Exit,
-  Option,
-  Predicate,
-  PubSub,
-  Ref,
-  Schema,
-  Scope,
-  Stream,
-  SubscriptionRef
-} from "effect"
+import { type Cause, Deferred, Effect, Exit, Option, Predicate, PubSub, Ref, Schema, Scope, Stream } from "effect"
 import * as Registry from "../../Registry/internal/core.ts"
 import * as InstanceId from "./id.ts"
 import { makeReload } from "./reload.ts"
@@ -70,7 +57,11 @@ interface InstanceState {
   readonly failure: Option.Option<Cause.Cause<unknown>>
 }
 
-type StatusTap = (from: InstanceStatus, to: InstanceStatus) => void
+type StatusCallback = (from: InstanceStatus, to: InstanceStatus) => void
+type StatusTapGroup = {
+  readonly snapshot: (from: InstanceStatus, to: InstanceStatus) => ReadonlyArray<() => void>
+}
+type StatusTap = StatusCallback | StatusTapGroup
 
 // The Cordis facade attaches its own Promise-based dispose to the same object.
 const lifecycleControls = Symbol("Instance.lifecycleControls")
@@ -108,8 +99,12 @@ export interface Instance {
   }
 }
 
+export const tapStatusGroup = (instance: Instance, group: StatusTapGroup): () => void =>
+  instance[lifecycleControls].tapStatus(group)
+
 /** Run `tap` synchronously inside status changes, before the current turn yields. */
-export const tapStatus = (instance: Instance, tap: StatusTap): () => void => instance[lifecycleControls].tapStatus(tap)
+export const tapStatus = (instance: Instance, tap: StatusCallback): () => void =>
+  instance[lifecycleControls].tapStatus(tap)
 
 export const isDisposing = (instance: Instance): boolean => instance[lifecycleControls].isDisposing()
 
@@ -131,17 +126,18 @@ export const make = Effect.fnUntraced(function*(
     onNone: () => Scope.make("sequential"),
     onSome: (parent) => Scope.fork(parent.scope)
   })
-  const state = yield* SubscriptionRef.make<InstanceState>({
+  let state: InstanceState = {
     status: "Pending",
     waitReason: Option.none(),
     failure: Option.none()
-  })
+  }
+  const states = yield* PubSub.unbounded<InstanceState>({ replay: 1 })
+  yield* PubSub.publish(states, state)
   const reload = makeReload(options.name)
   const childrenRef = yield* Ref.make<ReadonlyArray<Instance>>([])
-  const disposeAnnounced = yield* Ref.make(false)
   const id = InstanceId.makeInstanceId()
   const hub = yield* PubSub.unbounded<InstanceLifecycleEvent>({ replay: 32 })
-  const status = SubscriptionRef.get(state).pipe(Effect.map((view) => view.status))
+  const status = Effect.sync(() => state.status)
   const children = Ref.get(childrenRef)
 
   let statusTaps: Array<StatusTap> = []
@@ -149,37 +145,58 @@ export const make = Effect.fnUntraced(function*(
   let holdRetry = options.holdRetry ?? false
   let disposal: Deferred.Deferred<void> | undefined
 
-  const runStatusTaps = (from: InstanceStatus, to: InstanceStatus) => {
-    for (const tap of statusTaps) tap(from, to)
+  const publishState = (next: InstanceState) => {
+    state = next
+    PubSub.publishUnsafe(states, next)
+  }
+
+  // A PubSub subscriber or status tap can synchronously request the next transition.
+  // Finish notifying the current change before validating the nested request.
+  let notifications: Iterator<() => void> | undefined
+  const finishNotifications = () => {
+    const pending = notifications
+    if (pending === undefined) return
+    // A tap can catch an error from a nested flush. Keep the iterator open for its caller.
+    for (let step = pending.next(); !step.done; step = pending.next()) step.value()
+  }
+
+  function* statusNotifications(from: InstanceStatus, to: InstanceStatus, taps: ReadonlyArray<StatusTap>) {
+    yield () => PubSub.publishUnsafe(hub, { _tag: "StatusChanged", from, to })
+    for (const tap of taps) {
+      if (typeof tap === "function") yield () => tap(from, to)
+      else yield* tap.snapshot(from, to)
+    }
+  }
+
+  const publishStatus = (next: InstanceState) => {
+    notifications = statusNotifications(state.status, next.status, statusTaps.slice())
+    try {
+      publishState(next)
+      finishNotifications()
+    } finally {
+      notifications = undefined
+    }
   }
 
   const transition = Effect.fnUntraced(function*(to: InstanceStatus, failure?: Cause.Cause<unknown>) {
-    const current = (yield* SubscriptionRef.get(state)).status
-    if (!canTransition(current, to)) {
+    finishNotifications()
+    if (!canTransition(state.status, to)) {
       return yield* new IllegalInstanceTransition({
         name: options.name,
-        from: current,
+        from: state.status,
         to
       })
     }
-    yield* SubscriptionRef.update(state, (view) => ({
-      ...view,
+    publishStatus({
+      ...state,
       status: to,
       failure: to === "Failed" ? Option.fromUndefinedOr(failure) : Option.none()
-    }))
-    yield* PubSub.publish(hub, { _tag: "StatusChanged", from: current, to })
-    runStatusTaps(current, to)
+    })
   })
 
-  const announceDispose = Effect.gen(function*() {
-    if (yield* Ref.get(disposeAnnounced)) {
-      return
-    }
-    yield* Ref.set(disposeAnnounced, true)
-    const from = (yield* SubscriptionRef.get(state)).status
-    yield* SubscriptionRef.update(state, (view) => ({ ...view, status: "Disposed" as const }))
-    yield* PubSub.publish(hub, { _tag: "StatusChanged", from, to: "Disposed" })
-    runStatusTaps(from, "Disposed")
+  const announceDispose = Effect.sync(() => {
+    finishNotifications()
+    if (state.status !== "Disposed") publishStatus({ ...state, status: "Disposed" })
   })
 
   const ownerRegistry = yield* Effect.serviceOption(Registry.Registry)
@@ -226,8 +243,8 @@ export const make = Effect.fnUntraced(function*(
     name: options.name,
     scope,
     status,
-    waitReason: SubscriptionRef.get(state).pipe(Effect.map((view) => view.waitReason)),
-    states: SubscriptionRef.changes(state),
+    waitReason: Effect.sync(() => state.waitReason),
+    states: Stream.fromPubSub(states),
     reload,
     lifecycle: Stream.fromPubSub(hub),
     transition,
@@ -235,10 +252,12 @@ export const make = Effect.fnUntraced(function*(
     registerChild: (child) => Ref.update(childrenRef, (children) => [...children, child]),
     removeChild: (child) => Ref.update(childrenRef, (children) => children.filter((entry) => entry !== child)),
     updateWaitReason: (reason) =>
-      SubscriptionRef.update(state, (view) => ({
-        ...view,
-        waitReason: Predicate.isString(reason) ? Option.some(reason) : reason
-      })),
+      Effect.sync(() =>
+        publishState({
+          ...state,
+          waitReason: Predicate.isString(reason) ? Option.some(reason) : reason
+        })
+      ),
     [lifecycleControls]: {
       dispose: disposeEffect,
       isDisposing: () => disposal !== undefined,
