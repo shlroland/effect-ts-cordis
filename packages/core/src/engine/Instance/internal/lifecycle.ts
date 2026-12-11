@@ -178,6 +178,11 @@ export const make = Effect.fnUntraced(function*(
     const exits = yield* Effect.forEach(siblings, (child) => Effect.exit(dispose(child)), {
       concurrency: siblings.length
     })
+    yield* Ref.update(childrenRef, (registered) => {
+      if (registered.length === 0) return registered
+      const disposed = new Set(siblings)
+      return registered.filter((child) => !disposed.has(child))
+    })
     // Keep owned services available until consumers finish their cleanup.
     const registry = Option.isSome(ownerRegistry) ? ownerRegistry : yield* Effect.serviceOption(Registry.Registry)
     const close = Effect.gen(function*() {
