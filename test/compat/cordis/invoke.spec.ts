@@ -1,6 +1,6 @@
 /**
  * Upstream: cordiverse/cordis@bea04de packages/core/tests/invoke.spec.ts
- * Compat C1 — callable Service + intercept via getTraceable + EngineContext.resolveConfig.
+ * Compat C1 — callable Service + intercept via getTraceable + MountSettings.resolveConfig.
  *
  * Uses Effect.scoped Context.make (not asCompat) so getTraceable is not wrapped by an
  * extra harness Proxy — use-site ctx rebind stays intact.
@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import * as Context from "../../../packages/core/src/bridge/Context.ts"
 import { Service } from "../../../packages/core/src/bridge/Service.ts"
-import * as EngineContext from "../../../packages/core/src/engine/EngineContext.ts"
+import * as MountSettings from "../../../packages/core/src/engine/MountSettings.ts"
 
 describe("Functional Service", () => {
   test("functional service", async () => {
@@ -33,7 +33,7 @@ describe("Functional Service", () => {
         expect(this.ctx).toBeTruthy()
         return {
           ...this.config,
-          ...EngineContext.resolveConfig(this.ctx.engineContext, "foo"),
+          ...MountSettings.resolveConfig(this.ctx.mountSettings, "foo"),
           ...init
         }
       }

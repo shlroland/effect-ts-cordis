@@ -1,13 +1,13 @@
 /**
- * Instance.use + EngineContext.isolate — S3 realm wiring.
+ * Instance.use + MountSettings.isolate — S3 realm wiring.
  *
  * Assert status only: Bot provides still land on DefaultRealm unless also isolated,
  * so two trees must not be distinguished via Registry.get(BotTag).
  */
 import { describe, expect, test } from "bun:test"
 import { type Duration, Effect } from "effect"
-import * as EngineContext from "../../packages/core/src/engine/EngineContext.ts"
 import * as Instance from "../../packages/core/src/engine/Instance.ts"
+import * as MountSettings from "../../packages/core/src/engine/MountSettings.ts"
 import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import * as Registry from "../../packages/core/src/engine/Registry.ts"
 
@@ -51,15 +51,15 @@ const awaitStatus = (
 const awaitActive = (instance: Instance.Instance) => awaitStatus(instance, "Active")
 
 describe("Instance.use (isolate)", () => {
-  test("providing Database into ctxA realm activates only the Bot mounted on ctxA", async () => {
+  test("providing Database in realm A activates only Bot A", async () => {
     await Effect.runPromise(withRegistry(Effect.gen(function*() {
       const registry = yield* Registry.Registry
-      const rootCtx = EngineContext.make()
-      const ctxA = EngineContext.isolate(rootCtx, "database")
-      const ctxB = EngineContext.isolate(rootCtx, "database")
+      const baseSettings = MountSettings.make()
+      const settingsA = MountSettings.isolate(baseSettings, "database")
+      const settingsB = MountSettings.isolate(baseSettings, "database")
 
-      const rootA = yield* Instance.use(BotLive, { name: "bot-a", context: ctxA })
-      const rootB = yield* Instance.use(BotLive, { name: "bot-b", context: ctxB })
+      const rootA = yield* Instance.use(BotLive, { name: "bot-a", settings: settingsA })
+      const rootB = yield* Instance.use(BotLive, { name: "bot-b", settings: settingsB })
       const botA = (yield* rootA.children)[0]!
       const botB = (yield* rootB.children)[0]!
 
@@ -71,7 +71,7 @@ describe("Instance.use (isolate)", () => {
       yield* registry.provide(
         Database,
         { query: (sql: string) => `a:${sql}` },
-        EngineContext.realmFor(ctxA, "database")
+        MountSettings.realmFor(settingsA, "database")
       )
 
       yield* awaitActive(botA)
@@ -81,15 +81,15 @@ describe("Instance.use (isolate)", () => {
     })))
   })
 
-  test("providing Database into ctxB realm then activates the Bot mounted on ctxB", async () => {
+  test("providing Database in realm B then activates Bot B", async () => {
     await Effect.runPromise(withRegistry(Effect.gen(function*() {
       const registry = yield* Registry.Registry
-      const rootCtx = EngineContext.make()
-      const ctxA = EngineContext.isolate(rootCtx, "database")
-      const ctxB = EngineContext.isolate(rootCtx, "database")
+      const baseSettings = MountSettings.make()
+      const settingsA = MountSettings.isolate(baseSettings, "database")
+      const settingsB = MountSettings.isolate(baseSettings, "database")
 
-      const rootA = yield* Instance.use(BotLive, { name: "bot-a", context: ctxA })
-      const rootB = yield* Instance.use(BotLive, { name: "bot-b", context: ctxB })
+      const rootA = yield* Instance.use(BotLive, { name: "bot-a", settings: settingsA })
+      const rootB = yield* Instance.use(BotLive, { name: "bot-b", settings: settingsB })
       const botA = (yield* rootA.children)[0]!
       const botB = (yield* rootB.children)[0]!
 
@@ -97,7 +97,7 @@ describe("Instance.use (isolate)", () => {
       yield* registry.provide(
         Database,
         { query: (sql: string) => `a:${sql}` },
-        EngineContext.realmFor(ctxA, "database")
+        MountSettings.realmFor(settingsA, "database")
       )
       yield* awaitActive(botA)
       expect(yield* botB.status).toBe("Pending")
@@ -105,7 +105,7 @@ describe("Instance.use (isolate)", () => {
       yield* registry.provide(
         Database,
         { query: (sql: string) => `b:${sql}` },
-        EngineContext.realmFor(ctxB, "database")
+        MountSettings.realmFor(settingsB, "database")
       )
       yield* awaitActive(botB)
       expect(yield* botB.status).toBe("Active")

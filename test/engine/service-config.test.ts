@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import * as EngineContext from "../../packages/core/src/engine/EngineContext.ts"
+import * as MountSettings from "../../packages/core/src/engine/MountSettings.ts"
 import * as ServiceConfig from "../../packages/core/src/engine/ServiceConfig.ts"
 import { run } from "../utils/run.ts"
 
 describe("ServiceConfig", () => {
   test("get reads a fresh merge of the registered fragment snapshot", () => {
     const fragment = { timeout: 5 }
-    const context = EngineContext.intercept(EngineContext.make(), "database", fragment)
-    const read = ServiceConfig.make(context).get("database")
+    const settings = MountSettings.intercept(MountSettings.make(), "database", fragment)
+    const read = ServiceConfig.make(settings).get("database")
     fragment.timeout = 10
 
     const first = run(read)
@@ -16,18 +16,18 @@ describe("ServiceConfig", () => {
     expect(run(read)).not.toBe(first)
   })
 
-  test("get returns empty object when context has no intercepts", () => {
+  test("get returns empty object when settings have no intercepts", () => {
     run(
       Effect.gen(function*() {
         const cfg = yield* ServiceConfig.ServiceConfig
         expect(yield* cfg.get("database")).toEqual({})
       }).pipe(
-        Effect.provideService(ServiceConfig.ServiceConfig, ServiceConfig.make(EngineContext.make()))
+        Effect.provideService(ServiceConfig.ServiceConfig, ServiceConfig.make(MountSettings.make()))
       )
     )
   })
 
-  test("get returns merged resolveConfig from make(ctx)", () => {
+  test("get returns merged resolveConfig from make(settings)", () => {
     run(
       Effect.gen(function*() {
         const cfg = yield* ServiceConfig.ServiceConfig
@@ -36,8 +36,8 @@ describe("ServiceConfig", () => {
         Effect.provideService(
           ServiceConfig.ServiceConfig,
           ServiceConfig.make(
-            EngineContext.intercept(
-              EngineContext.intercept(EngineContext.make(), "database", { timeout: 5 }),
+            MountSettings.intercept(
+              MountSettings.intercept(MountSettings.make(), "database", { timeout: 5 }),
               "database",
               { retries: 2 }
             )
@@ -57,8 +57,8 @@ describe("ServiceConfig", () => {
         Effect.provideService(
           ServiceConfig.ServiceConfig,
           ServiceConfig.make(
-            EngineContext.intercept(
-              EngineContext.intercept(EngineContext.make(), "database", { timeout: 5 }),
+            MountSettings.intercept(
+              MountSettings.intercept(MountSettings.make(), "database", { timeout: 5 }),
               "logger",
               { level: "info" }
             )

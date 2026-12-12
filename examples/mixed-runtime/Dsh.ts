@@ -70,7 +70,7 @@ export const verifyDshRuntime = () =>
     yield* Instance.use(sessionBridge, {
       name: "etsc-sessions",
       parent: launched.root,
-      context: launched.engineContext,
+      settings: launched.mountSettings,
       events: launched.events
     }).pipe(Effect.provideService(Registry.Registry, launched.registry))
     const etscSessions = yield* launched.registry.get(SessionManager).pipe(

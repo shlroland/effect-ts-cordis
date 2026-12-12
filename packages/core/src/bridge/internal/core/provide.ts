@@ -1,6 +1,6 @@
 import { Effect, HashMap, Scope } from "effect"
-import * as EngineContext from "../../../engine/EngineContext.ts"
 import * as Instance from "../../../engine/Instance.ts"
+import * as MountSettings from "../../../engine/MountSettings.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
 import { type Context, contextIsolate, contextRoot } from "./types.ts"
@@ -8,7 +8,7 @@ import { type Context, contextIsolate, contextRoot } from "./types.ts"
 export type ProvideApiOptions = {
   readonly getContext: () => Context
   readonly registry: Registry.Registry
-  readonly engineContext: EngineContext.EngineContext
+  readonly mountSettings: MountSettings.MountSettings
   readonly fiber: Instance.Instance
   readonly activeScope?: Scope.Scope | undefined
 }
@@ -19,13 +19,13 @@ export type ProvideApi = {
 }
 
 export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
-  const { registry, engineContext, fiber, activeScope } = options
+  const { registry, mountSettings, fiber, activeScope } = options
   const scope = activeScope ?? fiber.scope
 
   return {
     set(name, value) {
       const tag = Plugin.service(name)()
-      const realm = EngineContext.realmFor(engineContext, name)
+      const realm = MountSettings.realmFor(mountSettings, name)
       Effect.runSync(
         registry.set(tag, realm, fiber.id, value).pipe(
           Effect.catchTags({
@@ -43,7 +43,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
         throw new Error("cannot create effect on inactive context")
       }
       const tag = Plugin.service(name)()
-      const realm = EngineContext.realmFor(engineContext, name)
+      const realm = MountSettings.realmFor(mountSettings, name)
       const defaults = options.getContext()[contextRoot][contextIsolate]
       defaults[name] ??= Symbol(name)
       const generation = Effect.runSync(
@@ -51,7 +51,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
           id: fiber.id,
           name: fiber.name,
           status: fiber.status,
-          isolated: HashMap.has(engineContext.isolateMap, name),
+          isolated: HashMap.has(mountSettings.isolateMap, name),
           ...(check === undefined ? {} : { check })
         }).pipe(Effect.catchTags({
           ServiceOwnerDraining: (error) =>

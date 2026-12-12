@@ -1,4 +1,4 @@
-import { App, Events, Plugin } from "@etsc/core"
+import { App, Events, MountSettings, Plugin } from "@etsc/core"
 import { Context } from "@etsc/core/bridge/index"
 import * as Legacy from "effect-ts-cordis"
 import { Context as LegacyContext } from "effect-ts-cordis/bridge/index"
@@ -31,6 +31,7 @@ export function checkEventTypes(core: Events.Events, legacy: LegacyEvents.Events
 
 assert.equal(Legacy.App, App)
 assert.equal(Legacy.Events, Events)
+assert.equal(Legacy.MountSettings, MountSettings)
 assert.equal(Legacy.Plugin, Plugin)
 assert.equal(LegacyContext, Context)
 

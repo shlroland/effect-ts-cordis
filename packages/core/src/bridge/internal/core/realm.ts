@@ -1,5 +1,5 @@
 import { Effect, HashMap, Option } from "effect"
-import * as EngineContext from "../../../engine/EngineContext.ts"
+import * as MountSettings from "../../../engine/MountSettings.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import * as Registry from "../../../engine/Registry.ts"
 import type { Context } from "./types.ts"
@@ -11,12 +11,12 @@ export const entryRealm = (ctx: Context, name: string): symbol | undefined => {
 }
 
 export const realmForContext = (ctx: Context, name: string): Registry.RealmLabel =>
-  entryRealm(ctx, name) ?? EngineContext.realmFor(ctx.engineContext, name)
+  entryRealm(ctx, name) ?? MountSettings.realmFor(ctx.mountSettings, name)
 
-export const loaderContext = (
-  base: EngineContext.EngineContext,
+export const loaderMountSettings = (
+  base: MountSettings.MountSettings,
   getContext: () => Context
-): EngineContext.EngineContext => ({
+): MountSettings.MountSettings => ({
   get isolateMap() {
     const ctx = getContext()
     let map = base.isolateMap

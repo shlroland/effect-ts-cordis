@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import { Service } from "../../../packages/core/src/bridge/Service.ts"
-import * as EngineContext from "../../../packages/core/src/engine/EngineContext.ts"
+import * as MountSettings from "../../../packages/core/src/engine/MountSettings.ts"
 import { type CompatContext, createRoot, destroyRoot } from "./harness.ts"
 
 interface Config {
@@ -43,7 +43,7 @@ describe("Intercept", () => {
       await root.use(Foo as any)
       expect(((root as any).foo as Foo).config()).toEqual({})
       const ctx = root.intercept("foo", { a: 1, b: 1 }).intercept("foo", { b: 2 })
-      expect(EngineContext.resolveConfig(ctx.engineContext, "foo")).toEqual({ a: 1, b: 2 })
+      expect(MountSettings.resolveConfig(ctx.mountSettings, "foo")).toEqual({ a: 1, b: 2 })
       expect(((ctx as any).foo as Foo).config()).toEqual({ a: 1, b: 2 })
     } finally {
       await destroyRoot(root)

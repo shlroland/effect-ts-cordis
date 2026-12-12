@@ -7,11 +7,13 @@ description: 监听器挂在实例 Scope 上，配置片段按服务名合并。
 
 服务值已经在 [Registry](/zh/docs/registry) 里。这一章讲另外两件挂在同一次激活上的事：事件监听器，以及按服务合并的配置片段。
 
-`EngineContext.isolate` 为指定服务名选择 realm，读写真的还是那张表。两个上下文使用同一标签时共享该服务；标签不同则各自占用一格。隔离映射属于上下文。
+`MountSettings.isolate` 派生一份挂载设置，为指定服务名选择 realm。在同一个 Registry 中，两次挂载为同名服务选择相同标签时，会共享绑定。不同标签可以各自绑定实现。
+
+通过 `App.launch(graph, { settings })` 或 `Instance.use(graph, { settings })` 传入挂载设置，图中的所有节点共用这份设置。单独调用 `Instance.use(graph, { parent })` 时，挂载会从空设置开始。
 
 ## 配置拦截
 
-`EngineContext.intercept` 为服务添加普通对象配置片段。运行时按顺序浅合并片段，后面的同名字段覆盖前面的字段。插件通过 `ServiceConfig.ServiceConfig` 读取合并后的配置。
+`MountSettings.intercept` 为服务添加普通对象配置片段。运行时按顺序浅合并片段，后面的同名字段覆盖前面的字段。插件通过 `ServiceConfig.ServiceConfig` 读取合并后的配置。
 
 这些片段不是 Effect `Config` 或 `ConfigProvider`。项目把它们用于插件挂载时的服务配置。
 

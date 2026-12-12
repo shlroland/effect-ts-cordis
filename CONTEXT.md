@@ -48,24 +48,27 @@ The rule that an in-flight Instance transition is not re-entered; a newer target
 _Avoid_: reentrant reload, stacked overlapping transitions, cancelling an in-flight load when a dependency changes
 
 **Default realm**:
-The isolate space used when a service name has no shadow label (pre-isolate, or after isolate without a custom label). S1+S2 used only this realm; S3 adds per-context isolate maps so the same service name can resolve to different realms.
+The realm used when the mount has no isolate entry for the service name. Calling `MountSettings.isolate` without a label creates a fresh realm.
 _Avoid_: global service table (slots are always realm-keyed)
 
 **Realm**:
 The implementation space key for a provided service (`serviceName` + realm label). Same label ⇒ shared impl; different labels ⇒ independent provides/gets.
 _Avoid_: isolate table (global), namespace, bucket
 
+**Mount settings**:
+The realm selections and service configuration fragments passed to `App.launch` or `Instance.use` via `settings`. A graph shares these settings across its nodes. A Cordis Context can derive new settings while retaining its Instance.
+
 **Isolate map**:
-Per-context immutable `HashMap<ServiceName, RealmLabel>` that shadows which realm a service name resolves to. Derived via `isolate(name, label?)` on a context; not a global IsolateTable.
+An immutable `HashMap<ServiceName, RealmLabel>` in the mount settings. `MountSettings.isolate(settings, name, label?)` selects a realm for one service.
 _Avoid_: IsolateTable, mutable global shadow store
 
 **Intercept map**:
-Per-context immutable `HashMap<ServiceName, ReadonlyArray<InterceptFragment>>` of plain-object config fragments. Derived via `intercept(name, fragment)`; `resolveConfig` shallow-merges left-to-right (later keys win).
+An immutable `HashMap<ServiceName, ReadonlyArray<InterceptFragment>>` in the mount settings. `MountSettings.intercept(settings, name, fragment)` appends a fragment. `resolveConfig` shallow-merges the fragments in order, with later keys taking precedence.
 _Avoid_: Effect `Config` / `ConfigProvider` (those are for env-style app config), method AOP
 
 **ServiceConfig**:
 Effect Context service injected at Instance Loading so plugin bodies can `yield* ServiceConfig.ServiceConfig` then `cfg.get(serviceName)` and read the mount's merged intercept fragments.
-_Avoid_: reading config only via sync EngineContext helpers in plugin business code; Cordis Proxy `ctx.xxx.config` (Phase 2 facade)
+_Avoid_: reading config only via sync MountSettings helpers in plugin business code; Cordis Proxy `ctx.xxx.config` (Phase 2 facade)
 
 **InterceptFragment**:
 A plain object (`Readonly<Record<string, unknown>>`) used as one intercept layer. Non-objects are out of scope for v1.
@@ -80,7 +83,7 @@ Ref-backed listener hub (`on` / `emit` / `parallel` / `serial` / `bail` / `water
 _Avoid_: PubSub/SubscriptionRef as the dispatch core; module-level `Events.on` free helpers; treating call-site `AE` as a runtime proof of listener errors; conflating our `serial` (run all in order) with Cordis `serial` (async bail); library-built-in lifecycle event names (app EventMap or S6 facade)
 
 **App**:
-Native bootstrap sugar (`App.launch`): default `Registry.layer` + `Instance.use` + wait until every child Instance is Active; returns `{ root, registry }`; disposes the root when the ambient Scope closes. Typed failures: `LaunchTimeout`, `ChildFailed`. Not the Cordis facade.
+Native bootstrap sugar (`App.launch`): default `Registry.layer` + `Instance.use` + wait until every child Instance is Active; returns `{ root, registry, events, logger, mountSettings }`; disposes the root when the ambient Scope closes. Typed failures: `LaunchTimeout`, `ChildFailed`. Not the Cordis facade.
 _Avoid_: custom Registry inject on launch (use `Instance.use` + your Layer); built-in `ready` / system emits; calling `Effect.run*` inside the library
 
 **Mount root**:

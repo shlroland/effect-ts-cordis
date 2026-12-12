@@ -13,7 +13,7 @@ export const mountNative = (ctx: Context, graph: Plugin.PluginGraph<any, any, an
       name,
       parent: ctx.fiber,
       events: ctx.events,
-      context: ctx.engineContext
+      settings: ctx.mountSettings
     }).pipe(Effect.provideService(Registry.Registry, ctx.serviceRegistry))
     for (const child of yield* root.children) {
       yield* Stream.runHead(

@@ -1,8 +1,8 @@
 import { Effect, Ref, Schema } from "effect"
 import assert from "node:assert/strict"
-import * as EngineContext from "../packages/core/src/engine/EngineContext.ts"
 import * as Events from "../packages/core/src/engine/Events.ts"
 import * as Instance from "../packages/core/src/engine/Instance.ts"
+import * as MountSettings from "../packages/core/src/engine/MountSettings.ts"
 import * as Plugin from "../packages/core/src/engine/Plugin.ts"
 import * as Registry from "../packages/core/src/engine/Registry.ts"
 import * as ServiceConfig from "../packages/core/src/engine/ServiceConfig.ts"
@@ -46,32 +46,32 @@ const demo = Effect.scoped(Effect.gen(function*() {
   const mount = Effect.fnUntraced(function*(
     graph: Plugin.PluginGraph<unknown, unknown, unknown>,
     name: string,
-    context: EngineContext.EngineContext
+    settings: MountSettings.MountSettings
   ) {
     return yield* Instance.use(graph, {
       name,
-      context,
+      settings,
       parent: host.root,
       events: host.events
     }).pipe(Effect.provideService(Registry.Registry, host.registry))
   })
 
   const mountRealm = Effect.fnUntraced(function*(realm: string, label: string) {
-    const context = EngineContext.intercept(
-      EngineContext.isolate(
-        EngineContext.isolate(host.engineContext, Database.pluginKey, realm),
+    const settings = MountSettings.intercept(
+      MountSettings.isolate(
+        MountSettings.isolate(host.mountSettings, Database.pluginKey, realm),
         Bot.pluginKey,
         realm
       ),
       listenerName,
       { realm, label }
     )
-    const database = yield* mount(DatabaseLive, `${realm}-database`, context)
-    const consumers = yield* mount(BotWithListener, `${realm}-consumers`, context)
+    const database = yield* mount(DatabaseLive, `${realm}-database`, settings)
+    const consumers = yield* mount(BotWithListener, `${realm}-consumers`, settings)
     const [bot, listener] = yield* consumers.children
     assert(bot && listener)
     yield* awaitStatus(listener, "Active")
-    return { context, database, bot, listener }
+    return { settings, database, bot, listener }
   })
 
   const east = yield* mountRealm("east", "East office")
@@ -93,7 +93,7 @@ const demo = Effect.scoped(Effect.gen(function*() {
   assert.deepEqual(yield* Ref.get(replies), ["East office: pong", "West office: pong", "West office: pong"])
   yield* Effect.log("East is waiting for Database. West still handles pings.")
 
-  yield* mount(DatabaseLive, "east-replacement-database", east.context)
+  yield* mount(DatabaseLive, "east-replacement-database", east.settings)
   yield* awaitStatus(east.bot, "Active")
   yield* awaitStatus(east.listener, "Active")
   yield* ping("east")
