@@ -67,9 +67,20 @@ function Content({ path }: { path: string }) {
 function Page() {
   const lang = localeOf(Route.useParams().lang)
   const data = useFumadocsLoader(Route.useLoaderData())
+  const prefix = lang === "en" ? "" : `/${lang}`
 
   return (
-    <DocsLayout {...baseOptions(lang)} tree={data.pageTree}>
+    <DocsLayout
+      {...baseOptions(lang)}
+      links={[]}
+      tree={data.pageTree}
+      tabMode="auto"
+      tabs={[
+        { title: "Docs", url: `${prefix}/docs` },
+        { title: "API", url: `${prefix}/docs/registry` },
+        { title: "Blog", url: `${prefix}/docs/why` }
+      ]}
+    >
       <Suspense>
         <Content path={data.path} />
       </Suspense>
