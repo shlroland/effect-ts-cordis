@@ -23,7 +23,7 @@ const demo = Effect.scoped(Effect.gen(function*() {
   const ctx = yield* Context.from(host)
   const native = yield* Instance.use(BotStatusLive.pipe(Plugin.provide(BotLive)), {
     parent: host.root,
-    context: host.engineContext,
+    settings: host.mountSettings,
     events: host.events
   }).pipe(Effect.provideService(Registry.Registry, host.registry))
   const [bot] = yield* native.children

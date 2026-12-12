@@ -5,14 +5,14 @@ import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import * as Context from "../../packages/core/src/bridge/Context.ts"
 import { Service } from "../../packages/core/src/bridge/Service.ts"
-import * as EngineContext from "../../packages/core/src/engine/EngineContext.ts"
 import * as Instance from "../../packages/core/src/engine/Instance.ts"
+import * as MountSettings from "../../packages/core/src/engine/MountSettings.ts"
 
 class RealmProbe extends Service {
   static override readonly provide = "probe"
 
   realmOf(name: string) {
-    return EngineContext.realmFor(this.ctx.engineContext, name)
+    return MountSettings.realmFor(this.ctx.mountSettings, name)
   }
 }
 
@@ -76,15 +76,15 @@ describe("S6 polish — facade isolate / intercept", () => {
     })))
   })
 
-  test("intercept appends fragments visible via EngineContext.resolveConfig", async () => {
+  test("intercept appends fragments visible via MountSettings.resolveConfig", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const ctx = yield* Context.make
       const child = ctx.intercept("bot", { prefix: "!" }).intercept("bot", { cool: true })
-      expect(EngineContext.resolveConfig(child.engineContext, "bot")).toEqual({
+      expect(MountSettings.resolveConfig(child.mountSettings, "bot")).toEqual({
         prefix: "!",
         cool: true
       })
-      expect(EngineContext.resolveConfig(ctx.engineContext, "bot")).toEqual({})
+      expect(MountSettings.resolveConfig(ctx.mountSettings, "bot")).toEqual({})
     })))
   })
 })

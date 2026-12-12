@@ -19,7 +19,7 @@ const ensureRootActive = (fiber: Instance.Instance) =>
 
 /**
  * Attach a Cordis facade to an existing {@link Launched} runtime (S6.R0).
- * Shares registry / events / engineContext / root with `App.launch`.
+ * Shares registry / events / mountSettings / root with `App.launch`.
  */
 export const from = (launched: Launched): Effect.Effect<Context, never, Scope.Scope> =>
   Effect.gen(function*() {
@@ -35,7 +35,7 @@ export const from = (launched: Launched): Effect.Effect<Context, never, Scope.Sc
       registry: launched.registry,
       events: launched.events,
       logger: launched.logger,
-      engineContext: launched.engineContext,
+      mountSettings: launched.mountSettings,
       runtimeScope
     })
     Reflect.set(launched.root, "ctx", ctx)

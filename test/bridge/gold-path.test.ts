@@ -117,7 +117,7 @@ describe("S6.R4 gold path (Cordis ↔ native)", () => {
       const botRoot = yield* Instance.use(BotLive, {
         name: "bot",
         parent: launched.root,
-        context: launched.engineContext,
+        settings: launched.mountSettings,
         events: launched.events
       }).pipe(Effect.provideService(Registry.Registry, launched.registry))
 

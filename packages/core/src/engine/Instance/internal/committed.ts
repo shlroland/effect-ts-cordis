@@ -1,5 +1,5 @@
 import { Effect, Option, Stream } from "effect"
-import * as EngineContext from "../../EngineContext.ts"
+import * as MountSettings from "../../MountSettings.ts"
 import type { PluginService } from "../../Plugin/internal/service.ts"
 import { type RealmLabel, type Registry, ServiceNotFound } from "../../Registry/internal/core.ts"
 import type { InstanceId } from "./id.ts"
@@ -19,12 +19,12 @@ export type CommittedView = ReadonlyArray<CommittedEntry>
 export const missingKeys = (
   registry: Registry,
   requirements: Requirements,
-  ctx: EngineContext.EngineContext
+  settings: MountSettings.MountSettings
 ): Effect.Effect<ReadonlyArray<string>> =>
   Effect.gen(function*() {
     const missing: Array<string> = []
     for (const tag of requirements) {
-      const realm = EngineContext.realmFor(ctx, tag.pluginKey)
+      const realm = MountSettings.realmFor(settings, tag.pluginKey)
       // Cordis strict get: owner must be Active (Service.init gate).
       const ready = yield* Effect.isSuccess(registry.get(tag, realm, { strict: true }))
       const tearingDown = yield* registry.isTearingDown(tag, realm)
@@ -38,13 +38,13 @@ export const missingKeys = (
 export const snapshot = (
   registry: Registry,
   requirements: Requirements,
-  ctx: EngineContext.EngineContext,
+  settings: MountSettings.MountSettings,
   consumer: InstanceId
 ): Effect.Effect<CommittedView, ServiceNotFound> =>
   Effect.gen(function*() {
     const entries: Array<CommittedEntry> = []
     for (const tag of requirements) {
-      const realm = EngineContext.realmFor(ctx, tag.pluginKey)
+      const realm = MountSettings.realmFor(settings, tag.pluginKey)
       const found = yield* registry.bindingForDependent(tag, realm, consumer)
       if (Option.isNone(found)) return yield* new ServiceNotFound({ key: tag.key })
       const { generation } = found.value
@@ -58,11 +58,11 @@ export const snapshot = (
 export const isStale = (
   registry: Registry,
   committed: CommittedView,
-  ctx?: EngineContext.EngineContext
+  settings?: MountSettings.MountSettings
 ): Effect.Effect<boolean> =>
   Effect.gen(function*() {
     for (const entry of committed) {
-      const realm = ctx === undefined ? entry.realm : EngineContext.realmFor(ctx, entry.tag.pluginKey)
+      const realm = settings === undefined ? entry.realm : MountSettings.realmFor(settings, entry.tag.pluginKey)
       const tearingDown = yield* registry.isTearingDown(entry.tag, realm)
       if (
         tearingDown ||
@@ -84,13 +84,13 @@ export const readRevision = (registry: Registry) => {
 export const activationGuard = Effect.fnUntraced(function*(
   registry: Registry,
   committed: CommittedView,
-  ctx: EngineContext.EngineContext,
+  settings: MountSettings.MountSettings,
   revision: number | undefined
 ) {
   const current = registry.isCurrentGeneration?.bind(registry)
   if (current === undefined) {
     for (const entry of committed) {
-      const realm = EngineContext.realmFor(ctx, entry.tag.pluginKey)
+      const realm = MountSettings.realmFor(settings, entry.tag.pluginKey)
       const binding = yield* registry.lookupBinding(entry.tag, realm)
       if (
         Option.isNone(binding) || binding.value.generation !== entry.generation ||
@@ -104,5 +104,7 @@ export const activationGuard = Effect.fnUntraced(function*(
   return () =>
     (registry.currentRevision === undefined || registry.currentRevision() === revision) &&
     (current === undefined ||
-      committed.every(({ tag, generation }) => current(tag, EngineContext.realmFor(ctx, tag.pluginKey), generation)))
+      committed.every(({ tag, generation }) =>
+        current(tag, MountSettings.realmFor(settings, tag.pluginKey), generation)
+      ))
 })

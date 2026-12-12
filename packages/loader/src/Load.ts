@@ -1,4 +1,4 @@
-import { App, Cordis, EngineContext, Events, Instance, Logger, Plugin, Registry } from "@etsc/core"
+import { App, Cordis, Events, Instance, Logger, MountSettings, Plugin, Registry } from "@etsc/core"
 import {
   Cause,
   Deferred,
@@ -120,12 +120,12 @@ const injectNames = (inject: unknown): ReadonlyArray<string> => {
   return record === undefined ? [] : Object.keys(record)
 }
 
-const fragmentsOf = (value: unknown): ReadonlyArray<readonly [string, EngineContext.InterceptFragment]> => {
+const fragmentsOf = (value: unknown): ReadonlyArray<readonly [string, MountSettings.InterceptFragment]> => {
   const record = recordOf(value)
   if (record === undefined) {
     return []
   }
-  const fragments: Array<readonly [string, EngineContext.InterceptFragment]> = []
+  const fragments: Array<readonly [string, MountSettings.InterceptFragment]> = []
   for (const [name, fragment] of Object.entries(record)) {
     const fields = recordOf(fragment)
     if (fields !== undefined) {
@@ -136,30 +136,30 @@ const fragmentsOf = (value: unknown): ReadonlyArray<readonly [string, EngineCont
 }
 
 /** `true` is this entry's private room. A string is a shared room. Anything else leaves the service outside. */
-const applyIsolate = (ctx: EngineContext.EngineContext, entry: Entry): EngineContext.EngineContext => {
-  let next = ctx
+const applyIsolate = (settings: MountSettings.MountSettings, entry: Entry): MountSettings.MountSettings => {
+  let next = settings
   for (const [name, label] of Object.entries(recordOf(entry.isolate) ?? {})) {
     if (label === true) {
-      next = EngineContext.isolate(next, name, Symbol.for(`etsc/profile/${entry.id}/${name}`))
+      next = MountSettings.isolate(next, name, Symbol.for(`etsc/profile/${entry.id}/${name}`))
     } else if (Predicate.isString(label) && label.length > 0) {
-      next = EngineContext.isolate(next, name, label)
+      next = MountSettings.isolate(next, name, label)
     }
   }
   return next
 }
 
 const applyFragments = (
-  ctx: EngineContext.EngineContext,
-  fragments: ReadonlyArray<readonly [string, EngineContext.InterceptFragment]>
-): EngineContext.EngineContext => {
-  let next = ctx
+  settings: MountSettings.MountSettings,
+  fragments: ReadonlyArray<readonly [string, MountSettings.InterceptFragment]>
+): MountSettings.MountSettings => {
+  let next = settings
   for (const [name, fragment] of fragments) {
-    next = EngineContext.intercept(next, name, fragment)
+    next = MountSettings.intercept(next, name, fragment)
   }
   return next
 }
 
-const deriveContext = (parent: EngineContext.EngineContext, entry: Entry): EngineContext.EngineContext =>
+const deriveSettings = (parent: MountSettings.MountSettings, entry: Entry): MountSettings.MountSettings =>
   applyFragments(
     applyFragments(applyIsolate(parent, entry), fragmentsOf(entry.intercept)),
     fragmentsOf(entry.inject)
@@ -287,7 +287,7 @@ const planSlots = Effect.fnUntraced(function*(
     ))
   const visit: (
     entry: Entry,
-    parent: EngineContext.EngineContext,
+    parent: MountSettings.MountSettings,
     parentInject: ReadonlyArray<InjectDeclaration>,
     inherited: Inherited
   ) => Effect.Effect<void, ExpressionError | PluginModuleError, ModuleCache> = Effect.fnUntraced(
@@ -295,7 +295,7 @@ const planSlots = Effect.fnUntraced(function*(
       if (yield* isDisabled(scope, entry)) {
         return
       }
-      const context = deriveContext(parent, entry)
+      const settings = deriveSettings(parent, entry)
       // Declarations from the outermost group to this entry, in the order DSH resolves them.
       const inject = isInjectDeclaration(entry.inject) ? [...parentInject, entry.inject] : [...parentInject]
       const nextInherited = [...inherited, specOf(entry)]
@@ -303,7 +303,7 @@ const planSlots = Effect.fnUntraced(function*(
         if (Array.isArray(entry.config)) {
           for (const child of entry.config) {
             if (Predicate.isObject(child) && Predicate.isString(child.id) && Predicate.isString(child.name)) {
-              yield* isolate(visit(child as Entry, context, inject, nextInherited))
+              yield* isolate(visit(child as Entry, settings, inject, nextInherited))
             }
           }
         }
@@ -363,14 +363,14 @@ const planSlots = Effect.fnUntraced(function*(
           inject: entry.inject ?? null,
           inherited: nextInherited
         }),
-        context,
+        context: settings,
         mount
       })
     }
   )
-  const rootContext = EngineContext.make()
+  const rootSettings = MountSettings.make()
   for (const entry of composed.entries) {
-    yield* isolate(visit(entry, rootContext, [], []))
+    yield* isolate(visit(entry, rootSettings, [], []))
   }
   return { composed, mounted, unknown, failed, unloaded }
 })
@@ -801,7 +801,7 @@ export type MountSlot = {
   readonly name: string
   readonly fingerprint: string
   readonly mount: Mount
-  readonly context: EngineContext.EngineContext
+  readonly context: MountSettings.MountSettings
   /** The package directory the plugin was loaded from, or `undefined` for a catalog factory. */
   readonly dir: string | undefined
 }
@@ -881,7 +881,7 @@ const mountInto = (host: ProfileHost, slot: MountSlot) => {
     return Instance.use(mount.graph, {
       name: slot.id,
       parent: host.root,
-      context: slot.context,
+      settings: slot.context,
       events: host.events
     }).pipe(
       Effect.provideService(Registry.Registry, host.registry),
@@ -912,7 +912,7 @@ const mountInto = (host: ProfileHost, slot: MountSlot) => {
         registry: host.registry,
         events: host.events,
         logger: host.logger,
-        engineContext: slot.context,
+        mountSettings: slot.context,
         runtimeScope: container.scope,
         parentContext: host.cordis
       })
@@ -961,7 +961,7 @@ const mountAll = <E>(
       Instance.make({ name }),
       (root) => Instance.dispose(root).pipe(Effect.provideService(Registry.Registry, registry))
     )
-    const launch = { root, registry, events, logger, engineContext: EngineContext.make() } satisfies App.Launched
+    const launch = { root, registry, events, logger, mountSettings: MountSettings.make() } satisfies App.Launched
     const cordis = yield* Cordis.Context.from(launch).pipe(Scope.provide(root.scope))
     cordis.baseUrl = baseUrl
     const host: ProfileHost = { ...launch, cordis, entryRows: new WeakMap() }

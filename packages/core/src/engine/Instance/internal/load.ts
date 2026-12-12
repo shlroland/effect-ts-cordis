@@ -1,6 +1,6 @@
 import { Effect, Scope } from "effect"
-import * as EngineContext from "../../EngineContext.ts"
 import * as Events from "../../Events.ts"
+import * as MountSettings from "../../MountSettings.ts"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import type { Registry, ServiceOwner } from "../../Registry/internal/core.ts"
 import * as ServiceConfig from "../../ServiceConfig.ts"
@@ -14,7 +14,7 @@ export const load = Effect.fnUntraced(function*(
   node: PluginNode<any, any, any>,
   scope: Scope.Scope,
   committed: CommittedView,
-  ctx: EngineContext.EngineContext,
+  settings: MountSettings.MountSettings,
   events: Events.Events,
   owner?: Instance
 ): Effect.fn.Return<void, unknown> {
@@ -24,7 +24,7 @@ export const load = Effect.fnUntraced(function*(
   }
   runnable = runnable.pipe(
     Effect.provideService(Scope.Scope, scope),
-    Effect.provideService(ServiceConfig.ServiceConfig, ServiceConfig.make(ctx)),
+    Effect.provideService(ServiceConfig.ServiceConfig, ServiceConfig.make(settings)),
     Effect.provideService(Events.Events, events)
   )
   // Optional ambient: Cordis childCtx; native Plugin.effect/gen may ignore.
@@ -37,7 +37,7 @@ export const load = Effect.fnUntraced(function*(
     ? undefined
     : { id: owner.id, name: owner.name, status: owner.status }
   for (const tag of node.provides) {
-    const realm = EngineContext.realmFor(ctx, tag.pluginKey)
+    const realm = MountSettings.realmFor(settings, tag.pluginKey)
     yield* Effect.uninterruptible(Effect.gen(function*() {
       const generation = yield* registry.provide(tag, value, realm, serviceOwner)
       yield* Scope.addFinalizer(scope, registry.withdrawAtGeneration(tag, realm, generation))
