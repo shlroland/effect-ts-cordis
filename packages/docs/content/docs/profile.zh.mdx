@@ -1,94 +1,152 @@
 ---
-title: Profile 宿主
-description: 用包清单和补丁文件装载一组共享 Registry 的原生插件。
+title: Profile 加载与热更新
+description: 使用 @etsc/loader 读取 TOML 或 DSH 配置，装载插件，并按变化重载。
 ---
 
-# Profile 宿主
+# Profile 加载与热更新
 
-`@etsc/loader` 读取一份 profile，把补丁叠成插件条目，再交给目录里的工厂函数生成原生插件图。`@etsc/core` 负责等待依赖、卸载插件和清理资源。
+手写 Plugin 图适合在代码中固定应用组合。Profile 将启用哪些插件、传入哪些配置以及覆盖哪些条目放到文件中。`@etsc/loader` 读取这些文件，再使用 Cordis 运行时挂载插件。依赖监督和资源清理仍由 Instance、Registry 与 Scope 完成。
 
-在仓库根目录分别运行 YAML 和 TOML 示例。
+## 运行已有 Profile
+
+在仓库根目录分别运行两种格式：
 
 ```sh
-bun examples/profile-demo.ts
 bun examples/profile-demo.ts --toml
+bun examples/profile-demo.ts
 ```
 
-两个示例都把 `storage-json` 列在 `storage` 前面。Bun 插件从 `storage-json` 工厂里的 `yield* Storage` 推导出依赖，宿主会等 `storage` 激活后再初始化 `storage-json`。两次运行的写入结果都是 `second:json:note`。
+两次运行都应输出包含以下内容的日志：
 
-## 补丁从哪一层来
-
-`readProfileLayers` 读取 profile 目录的 `package.json`。`dsh.profile.bundles` 按数组顺序指出 bundle 包名。每个 bundle 的 `package.json` 用 `dsh.bundle.patch` 指向一个或多个 `cordis.patch.yml`。这些文件按声明顺序成为前面的层。
-
-profile 目录自己的 `cordis.patch.yml` 如果存在，会作为最后一层。后一层覆盖先一层里同一个 `id`。
-
-示例里的 bundle 先插入三个条目，其中 `storage` 的 `root` 是 `first`：
-
-```yaml
-- insert:
-    - id: timer
-      name: timer
-    - id: storage-json
-      name: storage-json
-      config:
-        backend: json
-    - id: storage
-      name: storage
-      config:
-        root: first
+```text
+timer ready, storage root second, write second:json:note
 ```
 
-用户补丁只按 `id` 覆盖 `storage`。`config` 会整段替换，不会按字段合并，所以要保留的设置都要重新写上：
+示例在读取和加载之后检查 skipped、warnings 与 unknown 均为空。它还断言 storage.root 已从 bundle 中的 first 覆盖为 second。示例结束即关闭 Scope，不会继续监听文件。
 
-```yaml
-- id: storage
-  config:
-    root: second
+## 原生 TOML：bundle 定义条目，Profile 覆盖配置
+
+`examples/profile/bundles/profile-base/bundle.toml` 定义三个插件：
+
+```toml
+[[plugins]]
+id = "timer"
+name = "timer"
+
+[[plugins]]
+id = "storage-json"
+name = "storage-json"
+config = { backend = "json" }
+
+[[plugins]]
+id = "storage"
+name = "storage"
+config = { root = "first" }
 ```
 
-解析不到的 bundle 记入 `skipped`，不会中断其他 bundle。补丁指向缺失的 `id` 时产生 `MissingEntry` 警告，已有条目继续保留。
+`examples/profile/profile.toml` 引用 bundle 并按 id 覆盖 storage：
 
-## 目录决定谁来实现
+```toml
+bundles = ["profile-base"]
 
-补丁里的 `name` 是目录键，不是文件路径。调用方用 `Map<string, PluginFactory>` 把名字交给工厂。工厂收到已经解析好的条目，返回 `Plugin.PluginGraph`。
+[[overrides]]
+id = "storage"
+config = { root = "second" }
+```
+
+`readTomlProfile` 按 bundles 顺序读取 bundle.toml，再应用 Profile 自己的插件和覆盖项。id 标识挂载条目，name 用于查找插件实现。不同实例可以使用同一个 name，但必须具有不同 id。
+
+TOML 读取器校验重复 id 和不存在的覆盖目标。它接受静态配置，不执行 YAML 的 `!!js` 表达式。配置中的保留键 `__jsExpr` 也会被拒绝。
+
+config 覆盖是整段替换。如果旧配置包含多个字段，新 config 必须包含需要保留的字段。这与上一章 ServiceConfig 的浅合并规则不同。
+
+## DSH 配置：基础条目与补丁层
+
+不传 --toml 时，示例使用 readProfileLayers。它读取可选的 cordis.yml 基础条目，按 package.json 中的 `dsh.profile.bundles` 顺序读取 bundle 补丁，再应用 Profile 的 cordis.patch.yml。
+
+bundle 的 package.json 用 `dsh.bundle.patch` 指定补丁文件。readProfileLayers 还支持 home 补丁和显式 overlayPaths。解析后统一返回 base、layers、skipped 和 watched。
+
+这条兼容路径支持 YAML 表达式与更丰富的条目行为，不应假定 TOML 接受相同字段。读取失败的 bundle 可以出现在 skipped 中；TOML 的校验失败则返回 TomlProfileError。调用方应检查读取结果，不能把所有跳过都当成成功。
+
+## 插件实现从哪里来
+
+示例传入 profileCatalog，将 timer、storage 和 storage-json 映射到 PluginFactory。工厂收到解析后的 entry，再调用 storageLive(entry.config) 等函数创建插件图。配置校验在具体插件内部完成。
+
+Loader 还支持 packageDirs，将插件名映射到包目录。显式 catalog 中已存在的名称优先使用工厂；否则 Loader 从包模块加载原生 plugin 工厂或兼容组件。两种路径可以共存。
+
+bundle 解析与插件模块解析是两件事。示例的 resolveBundle 只负责定位配置 bundle；它不会自动为所有插件建立 packageDirs。找不到实现的条目记录在 unknown 中。
+
+readProfileLayers 和 readTomlProfile 的结果通过 `loadProfile({ base, layers, catalog })` 交给 Loader。文件系统与路径服务由导出的 layer 提供。完整入口见仓库的 `examples/profile-demo.ts`，其中所有挂载都位于 Effect.scoped 内。
+
+## 观察一次配置重载
+
+运行下面的示例，它在内存中追加覆盖层，不修改仓库里的 Profile 文件：
+
+```sh
+bun examples/profile-reload.ts
+```
+
+预期输出：
+
+```text
+Before: second
+After: third
+Timer retained; storage recreated; in-memory note cleared.
+```
 
 ```ts
-export const profileCatalog = (): ReadonlyMap<string, PluginFactory> =>
-  new Map<string, PluginFactory>([
-    ['timer', () => timerLive()],
-    ['storage', (entry) => storageLive(entry.config)],
-    ['storage-json', (entry) => storageJsonLive(entry.config)],
-  ])
-```
+import { decodePatches, layer, loadProfile, readTomlProfile, reloadProfile } from "@etsc/loader"
+import { Console, Effect } from "effect"
+import assert from "node:assert/strict"
+import { join } from "node:path"
+import { profileCatalog, Storage, Timer } from "./profile-plugins.ts"
 
-`loadProfile` 会跳过 `disabled` 条目。本例只从目录查找插件，找不到的名字会记入 `unknown`。宿主通过 `Instance.use` 分别挂载各工厂返回的图。所有图共享 `launched.registry`，因此 `storage-json` 能读到另一个条目提供的 `Storage`。
-
-读取文件需要 Effect 的 `FileSystem` 和 `Path`。仓库示例用 `@etsc/loader` 的 `layer` 提供 Bun 平台实现，并用 `Effect.scoped` 包住启动过程：
-
-```ts
-import { layer, loadProfile, readProfileLayers } from '@etsc/loader'
-import { Effect } from 'effect'
-
-const program = Effect.gen(function*() {
-  const profile = yield* readProfileLayers({
+const program = Effect.scoped(Effect.gen(function*() {
+  const dir = join(import.meta.dir, "profile")
+  const profile = yield* readTomlProfile({
     dir,
-    resolveBundle: (packageName) => join(dir, 'bundles', packageName),
+    resolveBundle: (name) => join(dir, "bundles", name)
   })
-  const loaded = yield* loadProfile({
-    name: 'profile-demo',
-    base: profile.base,
-    layers: profile.layers,
-    catalog: profileCatalog(),
-  })
-  const storage = yield* loaded.launched.registry.get(Storage)
-  return storage.root
-})
+  const options = { name: "reload-demo", base: profile.base, layers: profile.layers, catalog: profileCatalog() }
+  const loaded = yield* loadProfile(options)
+  const first = yield* loaded.launched.registry.get(Storage)
+  const timer = yield* loaded.launched.registry.get(Timer)
+  yield* first.put("note", "hello")
+  yield* Console.log(`Before: ${first.root}`)
 
-await Effect.runPromise(Effect.scoped(program).pipe(Effect.provide(layer)))
+  const patch = yield* decodePatches([{ id: "storage", config: { root: "third" } }])
+  const next = yield* reloadProfile(loaded, { ...options, layers: [...profile.layers, patch] })
+  const replacement = yield* next.launched.registry.get(Storage)
+  assert.equal(replacement.root, "third")
+  assert.notEqual(replacement, first)
+  assert.equal(yield* next.launched.registry.get(Timer), timer)
+  assert.equal((yield* replacement.get("note"))._tag, "None")
+  assert.deepEqual(next.rolledBack, [])
+  yield* Console.log(`After: ${replacement.root}`)
+  yield* Console.log("Timer retained; storage recreated; in-memory note cleared.")
+})).pipe(Effect.provide(layer))
+
+await Effect.runPromise(program)
 ```
 
-`resolveBundle` 让示例直接指向仓库里的 bundle 目录。正式安装里可以改传 `installAnchor`，由宿主到 `node_modules` 解析包目录。
+`reloadProfile(current, options)` 重新规划条目。未变化条目保留原有实例；配置变化的 storage 被释放并重新挂载。依赖它的消费者沿用生命周期机制重新初始化。
 
-配置和 `disabled` 可以写 `!!js` 表达式。表达式在工厂被调用之前求值，`ctx.get("profileContext")` 读的是 `loadProfile` 收到的 `profileContext`。其他字段不接受 `!!js`。
+示例用断言验证：Timer 的服务对象未变化，Storage 换成新对象，原内存笔记没有迁移。重载后应保存返回的 next，作为下一次 reloadProfile 的 current，而不是一直复用首次加载结果。
 
-可运行的工厂和 profile 文件见 [`examples/profile-demo.ts`](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/profile-demo.ts)、[`examples/profile-plugins.ts`](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/profile-plugins.ts) 和 [`examples/profile`](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/profile)。
+## 文件监听与源码热更新
+
+`watchProfile` 负责持续监听。配置 `dir`、catalog 或 packageDirs，以及 `format: "toml"` 可监听原生 Profile；默认格式是 DSH。它在内部提供平台 layer，读取文件并安排后续重载。它是持续运行的 Effect，需要放在应用管理的 Scope 内。
+
+对于通过 packageDirs 加载的插件，Loader 会跟踪源码与导入模块。直接调用 reloadProfile 时，可以通过第三个参数 changed 传入变化文件的路径，以触发模块缓存失效与重新挂载。
+
+catalog 保存的是入口已经持有的工厂函数。不要假定修改这些函数所在文件，就能获得与 packageDirs 模块加载相同的源码替换效果。
+
+## 失败与恢复要看具体阶段
+
+检查 LoadedProfile 的诊断信息：warnings 包含补丁警告，unknown 包含找不到实现的条目，failed 包含表达式失败，rolledBack 包含本次重载失败及恢复结果。
+
+替换插件激活失败时，Loader 尝试重新挂载上一版。检查 rolledBack 中的 restored 是否为 true，不能仅凭存在旧版本就假定恢复成功。模块导入失败则会停止旧插件，等待下一次修复后重载。
+
+初次加载不具有“恢复上一版”的前提。Profile 加载也允许缺失依赖的条目保持等待，返回 LoadedProfile 不代表所有条目都已 Active。检查实例状态和诊断信息后，再决定应用是否就绪。
+
+恢复旧实现不等于恢复旧内存，更不等于回滚文件、数据库或网络副作用。需要跨重载保留的数据应放在持久化服务中。底层行为见[实例生命周期](/zh/docs/lifecycle)。
