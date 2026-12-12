@@ -1,0 +1,112 @@
+---
+title: 启动失败与故障排查
+description: 根据构图错误、实例状态和重载结果，定位插件无法启动或新配置没有生效的原因。
+---
+
+先看程序停在哪一步。组合插件时抛错，检查依赖图。`App.launch` 等待超时，检查子实例在等服务还是在执行初始化。修改 Profile 后仍读到旧值，先查本次重载是否回退。
+
+在仓库根目录运行以下命令。`examples/troubleshooting.ts` 会故意触发错误，再用断言检查诊断信息和修复结果。无需模型凭据，也不会改写 Profile 文件。
+
+```sh
+bun examples/troubleshooting.ts
+```
+
+## 构图时抛出 CircularDependency
+
+Reader 需要 Notes。如果再让 Notes 等待 Reader，两个插件就都无法先完成初始化。
+
+```ts
+const cyclicNotes = MemoryNotesLive.pipe(Plugin.requires([Reader]))
+Plugin.mergeAll(ReaderLive, cyclicNotes)
+```
+
+`Plugin.mergeAll` 在构图时同步抛出异常。示例打印 `error.path`，得到闭合的依赖路径。
+
+```text
+CircularDependency example/reader → example/notes → example/reader
+```
+
+沿路径检查每条 `requires` 声明。这里存储可以独立启动，去掉它对 Reader 的依赖即可。若两边都需要同一项能力，把这项能力提取成双方都能依赖的服务。调整合并顺序无法解除循环。
+
+## 两个提供者争用同一个服务
+
+示例在两个阶段都尝试重复提供 Notes。根据错误名选择检查位置。
+
+| 错误 | 触发操作 | 修复 |
+| --- | --- | --- |
+| `DuplicateProvide` | `Plugin.mergeAll(MemoryNotesLive, otherNotes)` | 在组合图之前选定一个实现，检查是否有两个不同标签使用同一个 `pluginKey`。 |
+| `ServiceAlreadyRegistered` | 应用已提供 Notes，又调用 `app.registry.provide(Notes, notes)` | 查明现有绑定的提供者。替换时先让原提供者退出，等清理结束再注册。 |
+
+若两份实现需要同时存在，把它们分别挂载到[不同 realm](/zh/docs/services-events-config)，并让每个消费者选择对应的 realm。
+
+## Pending 一直在等待 Notes
+
+只挂载 `ReaderLive` 时，示例输出 `Pending waiting for service example/notes`。实例刚创建时也会短暂处于 Pending，因此诊断代码等到 `waitReason` 有值才报告依赖缺失。
+
+下面的片段使用 `Instance.use` 返回的根实例。选中具体的子实例后，等待它报告缺失依赖、失败或就绪。
+
+```ts
+const inspect = Effect.fn("inspect")(function*(graph: typeof ReaderLive | typeof broken) {
+  const root = yield* Effect.acquireRelease(Instance.use(graph), Instance.dispose)
+  const [child] = yield* root.children
+  assert.ok(child)
+  const state = yield* child.states.pipe(
+    Stream.filter((s) => Option.isSome(s.waitReason) || s.status === "Failed" || s.status === "Active"),
+    Stream.runHead,
+    Effect.timeout("2 seconds")
+  )
+  return Option.getOrThrow(state)
+})
+```
+
+检查服务键、提供者是否已挂载，以及双方的 realm。示例补上内存存储后，输出 `Fixed reader: ready`。
+
+```ts
+const graph = ReaderLive.pipe(Plugin.provide(MemoryNotesLive))
+const app = yield* App.launch(graph)
+```
+
+这段代码在 `Effect.scoped` 中执行。若应用允许服务稍后加入，可参考[生命周期实战](/zh/docs/lifecycle)使用 `Instance.use` 分阶段挂载。
+
+## ChildFailed 报告初始化失败
+
+示例让 Reader 的初始化函数执行 `Effect.fail({ _tag: "ReaderOffline" })`。通过两次独立挂载，可以看到同一故障在不同层级上的表现。
+
+```text
+Failed {"_tag":"ReaderOffline"}
+ChildFailed example/reader Failed
+```
+
+`App.launch` 的 `ChildFailed` 包含子实例名和状态。启动失败时拿不到成功返回的应用句柄。要定位原始错误，可以在初始化处记录失败，或像示例一样用 `Instance.use` 单独挂载并检查 `state.failure`。示例用 `Cause.squash` 展示单个错误。遇到并发失败时，保留完整 Cause 便于排查。
+
+先处理 Reader 自身的启动条件。依赖它的下游插件可能只报告等待，修复上游后再检查下游是否恢复。
+
+## LaunchTimeout 也可能是初始化太慢
+
+示例让一个没有依赖的插件在初始化中等待 200 毫秒，再用 `App.launch(slow, { within: "20 millis" })` 启动。输出为 `LaunchTimeout example/reader 20 millis`。这两个时长只用来稳定复现超时。
+
+`within` 默认是每个直接子实例 5 秒。检查超时实例的状态。若 `Pending` 带有等待原因，追查上游服务。若长时间停在 `Loading`，逐个检查初始化中的网络请求、连接和其他等待操作。把首次模型请求移到启动之后。确实需要在启动时建立的连接，应设置自己的超时，再按实际耗时调整 `within`。
+
+## SchemaError 指向配置字段
+
+存储要求 `root` 为字符串。示例给 `Schema.Struct({ root: Schema.String })` 传入 `{ root: 42 }`，得到以下诊断。
+
+```text
+SchemaError Expected string
+  at ["root"]
+```
+
+沿字段路径检查最终传给插件的配置。将值改为 `{ root: "second" }`。使用 Profile 时还要检查最后生效的覆盖项，因为 `config` 会整段替换，早先层级中的必填字段可能已经丢失。
+
+## 热更新后仍然读到旧配置
+
+示例先用 `root: "first"` 启动 Storage，再把同一个错误值 `42` 作为补丁提交给 `reloadProfile`。新实例校验失败，Loader 记录一条预期的 Schema 警告，并尝试重新挂载上一版。
+
+```text
+Rollback: storage restored = true
+Fixed storage: second
+```
+
+检查返回值的 `rolledBack`。用 `id` 找到条目，查看 `message` 和 `restored`。这里 `true` 表示旧实现重新启动成功，新配置仍未生效。若为 `false`，先确认服务是否可用。模块导入失败也可能使旧插件停止。
+
+修复后，把上一次重载返回的 Profile 传给下一次 `reloadProfile`。示例确认 `rolledBack` 为空，再从 Registry 重新读取 Storage，断言 `root` 已经变成 `second`。更多细节见 [Profile 加载与热更新](/zh/docs/profile)。
