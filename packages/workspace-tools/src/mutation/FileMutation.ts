@@ -1,5 +1,6 @@
 import { ToolError } from "@etsc/agent-runtime"
 import { Effect, FileSystem, Path, Semaphore } from "effect"
+import { makeStrictUtf8Decoder } from "../text/Utf8.ts"
 
 export type MutateFile = (
   input:
@@ -32,7 +33,7 @@ export const makeFileMutation = Effect.fnUntraced(function*(cwd: string) {
           if (target === undefined) return yield* fail("file does not exist")
           const original = yield* fs.readFile(path)
           const text = yield* Effect.try({
-            try: () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(original),
+            try: () => makeStrictUtf8Decoder().decode(original),
             catch: () => fail("invalid UTF-8; only text files are supported")
           })
           if (text.includes("\0")) return yield* fail("binary content is not supported")

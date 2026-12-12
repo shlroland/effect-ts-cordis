@@ -5,11 +5,15 @@
   "main": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./shell": "./src/shell/Shell.ts"
+    "./instructions": "./src/workspace/Instructions.ts",
+    "./search": "./src/search/Search.ts",
+    "./shell": "./src/shell/Shell.ts",
+    "./workspace": "./src/workspace/Workspace.ts"
   },
   "dependencies": {
     "@etsc/core": "workspace:*",
-    "@etsc/agent-runtime": "workspace:*"
+    "@etsc/agent-runtime": "workspace:*",
+    "yaml": "^2.8.2"
   },
   "peerDependencies": {
     "effect": "^4.1.4"

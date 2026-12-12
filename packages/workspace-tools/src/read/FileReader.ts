@@ -1,4 +1,5 @@
 import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
+import { makeStrictUtf8Decoder } from "../text/Utf8.ts"
 
 const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 export const ReadOptions = Schema.Struct({
@@ -51,7 +52,7 @@ const makeFileReader = Effect.fnUntraced(function*(options: ReadOptions) {
       const file = yield* fs.open(path)
       const info = yield* file.stat
       if (info.type !== "File") return yield* fail("expected a regular text file")
-      const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+      const decoder = makeStrictUtf8Decoder()
       const buffer = new Uint8Array(8192)
       const lines: Array<string> = []
       let pending = ""

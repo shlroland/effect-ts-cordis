@@ -1,3 +1,6 @@
 export { type ReadOptions } from "./read/FileReader.ts"
+export { type SearchOptions, searchToolsPlugin } from "./search/Search.ts"
 export { type ShellOptions, shellToolsPlugin } from "./shell/Shell.ts"
-export { plugin, workspaceToolsPlugin } from "./WorkspaceTools.ts"
+export { type WorkspaceInstructionsOptions, workspaceInstructionsPlugin } from "./workspace/Instructions.ts"
+export { Workspace, type WorkspaceOptions, workspacePlugin } from "./workspace/Workspace.ts"
+export { plugin, type WorkspaceToolsOptions, workspaceToolsPlugin } from "./WorkspaceTools.ts"

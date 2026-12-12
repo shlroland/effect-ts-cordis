@@ -222,6 +222,7 @@
       "dependencies": {
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/core": "workspace:*",
+        "yaml": "^2.8.2",
       },
       "peerDependencies": {
         "effect": "^4.1.4",

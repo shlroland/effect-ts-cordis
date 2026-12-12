@@ -1,6 +1,6 @@
 # Workspace tools
 
-Native Effect tools registered with `@etsc/agent-runtime` Tools. Provides UTF-8 `read`, `write`, and `edit`, plus an optional `shell` tool.
+Native Effect tools registered with `@etsc/agent-runtime` Tools. Provides UTF-8 `read`, `write`, and `edit`, plus optional `search` and `shell` tools.
 
 ```ts
 import { toolsPlugin } from "@etsc/agent-runtime"
@@ -13,6 +13,44 @@ const graph = workspaceToolsPlugin({ cwd: "/absolute/workspace" }).pipe(
 ```
 
 Launch the graph with `App.launch` in a Scope, supplying Effect `FileSystem` and `Path` services. Alternatively, load this package as a profile entry with `config.cwd` set to an absolute directory. Tools disappear when the plugin unloads.
+
+## Shared workspace and project instructions
+
+Set `cwd` once with `@etsc/workspace-tools/workspace`. File, search, and shell plugins inherit it when their own config omits `cwd`. An explicit tool `cwd` still takes precedence. The workspace can also set an absolute `root`. Otherwise it uses the closest Git root at or above `cwd`, including worktrees with a `.git` file. A plain directory uses `cwd` as its root.
+
+```toml
+[[plugins]]
+id = "runtime"
+name = "@etsc/agent-runtime"
+
+[[plugins]]
+id = "workspace"
+name = "@etsc/workspace-tools/workspace"
+config = { cwd = "/absolute/workspace" }
+
+[[plugins]]
+id = "instructions"
+name = "@etsc/workspace-tools/instructions"
+config = { instructions = ["GEMINI.md"] }
+
+[[plugins]]
+id = "files"
+name = "@etsc/workspace-tools"
+
+[[plugins]]
+id = "search"
+name = "@etsc/workspace-tools/search"
+
+[[plugins]]
+id = "shell"
+name = "@etsc/workspace-tools/shell"
+```
+
+The instructions plugin registers text with `SystemPrompt` at startup. It walks from `root` to `cwd`, taking `AGENTS.md` or falling back to `CLAUDE.md` in each directory. It then adds project Cursor `.mdc` rules under `.cursor/rules` with `alwaysApply: true` and any explicitly listed `instructions` in order. Listed paths resolve from the workspace root. Each source is labeled in the prompt, and a file that resolves to the same path is included once. Instruction files must resolve inside the workspace root.
+
+Omit `instructions` when automatic discovery is enough. The defaults are `maxFileBytes = 16384` for each instruction file and `maxTotalBytes = 65536` for the rendered section. A missing configured file or a budget violation fails instruction plugin startup. Path-triggered rules and instructions below `cwd` are deferred.
+
+## File tools
 
 `read({ path, offset?, limit? })` accepts relative or absolute paths. Offset starts at 1; offset and limit must be positive integers. Relative paths resolve against the fixed configured cwd. No shell expansion is performed. Absolute paths and symlinks follow the supplied filesystem's rules; cwd does not enforce confinement.
 
@@ -33,6 +71,14 @@ Edits match with LF line endings, then try normalized punctuation and trailing w
 All three tools use the existing Tools approval hooks. `write` and `edit` share one lock per workspace plugin. An edit reads and matches the file while holding that lock. Both tools stage content under the target's parent directory and publish it with one rename. Failure or cancellation before publication leaves the destination intact and removes the staging files. Parent directories created by `write` can remain. A published change remains in place if cancellation arrives afterward.
 
 `write` and `edit` reject symbolic links at the destination itself and preserve the ordinary permission bits of regular files. Replacement changes the file at that path, so other hard links continue pointing to the old file. External processes can still modify the file independently. `write` can replace a file regardless of prior reads.
+
+## Search
+
+Enable `searchToolsPlugin({ cwd })` or add `@etsc/workspace-tools/search` as a profile entry. The plugin needs ripgrep on `PATH` or an absolute `config.rgPath`. An unavailable executable is reported when a search runs. Hosts using `App.launch` supply Effect `FileSystem`, `Path`, and `ChildProcessSpawner`. The Bun profile loader supplies them.
+
+`search({ pattern, path?, glob?, literal?, caseSensitive?, limit? })` searches an approved file or directory. `path` defaults to the configured workspace directory. Search uses ripgrep regular expressions by default. Set `literal: true` for exact text or `caseSensitive: false` to ignore case. Directory searches follow ripgrep's ignore rules, include hidden files, and exclude `.git`. An explicit `glob` can include files that ripgrep would ordinarily ignore.
+
+Results contain `matches` with an absolute `path`, a 1-based `line`, and `text`. Pass the path and line to `read` for surrounding context. Long matching lines include a preview around the first match and `textTruncated: true`. The result's `truncated` flag indicates that more matches might exist when collection stops at a limit. The plugin defaults to 100 matches, 50 KiB of serialized match content, and a 15-second timeout. Configure `maxMatches`, `maxOutputBytes`, and `timeoutMs` on the plugin. Caller-supplied `limit` is capped by `maxMatches`.
 
 ## Shell
 
