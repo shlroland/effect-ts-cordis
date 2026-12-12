@@ -1,0 +1,172 @@
+---
+title: 事件与插件通信
+description: 定义和监听事件，选择触发方式，处理错误，并让监听器随插件释放。
+---
+
+# 事件与插件通信
+
+上一章的 Notes 服务负责保存和读取笔记。现在增加一个独立的日志插件：笔记保存成功后发布 `note/saved`，日志插件监听这个事件。保存方只依赖 Notes，不需要调用日志插件。
+
+服务调用用于请求能力并取得结果。事件用于通知变化，或让多个插件参与一次处理。事件名本身不会建立插件依赖，也不会保证监听方已启动。
+
+## 先运行一次保存通知
+
+下面的示例复用[服务与依赖](/zh/docs/services)中的 `Notes.ts` 和 `MemoryNotes.ts`。在仓库根目录运行：
+
+```sh
+bun examples/quickstart/events/Run.ts
+```
+
+完整入口如下，代码中的相对路径对应仓库目录：
+
+```ts
+import { App, Events, Plugin } from "@etsc/core"
+import { Console, Effect } from "effect"
+import { MemoryNotesLive } from "../services/MemoryNotes.ts"
+import { Notes, type NotesError } from "../services/Notes.ts"
+
+interface NoteEvents {
+  readonly "note/saved": {
+    readonly payload: { readonly key: string }
+    readonly error: never
+  }
+}
+
+const Audit = Plugin.service<{ readonly ready: true }>("example/note-audit")
+const AuditLive = Plugin.effect(Audit, function*() {
+  const events = yield* Events.as<NoteEvents>()
+  yield* events.on("note/saved", ({ key }) => Console.log(`Saved: ${key}`))
+  return Audit.of({ ready: true })
+})
+
+const Notebook = Plugin.service<{
+  readonly save: (key: string, text: string) => Effect.Effect<void, NotesError>
+}>("example/notebook")
+
+const NotebookLive = Plugin.effect(Notebook, function*() {
+  const notes = yield* Notes
+  const events = yield* Events.as<NoteEvents>()
+  const save = Effect.fn("Notebook.save")(function*(key: string, text: string) {
+    yield* notes.save(key, text)
+    yield* events.serial("note/saved", { key })
+  })
+  return { save }
+}).pipe(Plugin.requires([Notes]))
+
+const program = Effect.gen(function*() {
+  const hub = yield* Events.make()
+  const events = Events.typed<NoteEvents>(hub)
+  yield* Effect.scoped(Effect.gen(function*() {
+    const graph = Plugin.mergeAll(AuditLive, NotebookLive).pipe(Plugin.provide(MemoryNotesLive))
+    const app = yield* App.launch(graph, { events: hub })
+    const notebook = yield* app.registry.get(Notebook)
+    yield* notebook.save("greeting", "hello etsc")
+    yield* Console.log("Save and notification completed.")
+  }))
+  yield* events.serial("note/saved", { key: "after-close" })
+  const listeners = yield* events.callbacks("note/saved", { key: "after-close" })
+  yield* Console.log(`Listeners after close: ${listeners.length}`)
+})
+
+await Effect.runPromise(program)
+```
+
+预期输出：
+
+```text
+Saved: greeting
+Save and notification completed.
+Listeners after close: 0
+```
+
+`App.launch` 等待图中的插件就绪后，入口才调用 save，因此 Audit 已经注册监听器。若要在插件初始化期间发事件，必须另外安排监听方的就绪依赖，不能依赖 mergeAll 的数组顺序。
+
+`Events.as<NoteEvents>()` 使用运行时注入的共享事件中心，提供局部的事件类型视图。它不会创建新事件中心，也不会验证运行时数据。示例在外部创建 hub，是为了在应用关闭后检查监听器数量；通常可以直接使用 App.launch 创建的事件中心。
+
+## 定义事件契约与监听器
+
+局部事件表为每个名字指定 `payload` 和 `error`。示例只发送笔记 key，日志插件不需要收到完整正文。`error: never` 表示监听器没有声明的业务错误，不表示代码不可能发生缺陷。
+
+跨包共享契约时，也可以通过 `@etsc/core/event-map` 的 `EventMap` 接口声明合并。此时 `yield* Events.Events` 就能使用这些事件名。两种方式都只提供静态类型约束；外部输入仍需用 Schema 验证。
+
+`events.on(name, handler)` 返回 Effect，执行后才完成注册。监听器返回的也是 Effect。监听器需要的其他服务应先在插件初始化时取得，再在回调中使用。
+
+注册选项支持 `prepend`、`once` 和 `filter`：分别用于插入队首、只执行一次和按 payload 筛选。once 在执行回调前移除，即使回调失败也不会再次执行。filter 的参数是 unknown，应先收窄类型。
+
+## 如何选择触发方式
+
+所有原生触发方法都返回 Effect，需要 `yield*` 或由调用方执行。仅调用方法并丢弃返回值，不会触发事件。以下方法使用同一张监听器表。
+
+### emit：发出通知，不等待处理结束
+
+`yield* events.emit("note/saved", { key })` 启动匹配的监听器，然后返回。当前实现为监听器启动 detached Fiber，普通的类型化失败被忽略，不传回发布方。
+
+适用于允许丢失的辅助通知。需要确认处理成功时，使用 parallel 或 serial。emit 不提供持久化、重放或重试；关键审计不能只依赖一次内存事件。
+
+### parallel：并行处理，等待完成
+
+`yield* events.parallel("note/saved", { key })` 并发执行监听器，成功时等待全部结束，忽略各自的成功返回值。
+
+监听器失败会使触发 Effect 失败，并按 Effect 的并发语义中断仍在执行的其他任务。它不是收集所有成功和失败结果的接口，完成顺序也没有保证。
+
+### serial：顺序处理，不按返回值短路
+
+`yield* events.serial("note/saved", { key })` 按监听器注册顺序逐个执行并等待。普通成功值不会停止后续监听器；失败会停止后续执行，并传回发布方。
+
+示例选择 serial，因此输出通知完成前，日志回调已经结束。多个插件并发初始化时，注册先后不等于插件列表顺序。业务需要固定顺序时，应明确安排注册过程。
+
+### bail：取得第一个有效结果后停止
+
+`yield* events.bail(name, payload)` 顺序执行监听器。返回值不是 `undefined`、`null` 或 `false` 时停止，返回 `Option.some(value)`。全部跳过时返回 `Option.none()`。
+
+`0` 和空字符串也会触发短路。监听器失败会直接失败，不会当作“跳过”。适合让多个插件依次尝试处理请求。
+
+当前事件表只约束 payload 和 error，bail 的成功结果是 `Option<unknown>`，消费结果前需要收窄类型。
+
+### waterfall：通过 next 控制后续处理
+
+原生 waterfall 是 continuation 链。监听器可以调用 `next()` 进入下一个监听器，末尾运行触发方传入的 `inner`；不调用 next 就会阻止后续处理。它不会自动把上一个监听器的返回值当作下一个的 payload。
+
+例如，在独立的事件 Scope 中包装一次操作：
+
+```ts
+const events = yield* Events.make<{
+  "note/save-around": { payload: { key: string }; error: never }
+}>()
+yield* events.on("note/save-around", ({ key }, next) =>
+  Effect.gen(function*() {
+    yield* Console.log(`Before: ${key}`)
+    if (next === undefined) return
+    const result = yield* next()
+    yield* Console.log(`After: ${key}`)
+    return result
+  }),
+)
+yield* events.waterfall("note/save-around", { key: "greeting" }, () => Console.log("Inner"))
+```
+
+这段代码需放在 `Effect.scoped(Effect.gen(...))` 内，并导入 Events、Effect 和 Console。输出依次是 Before、Inner、After。每个监听器最多调用 next 一次，重复调用会产生缺陷。只用于 waterfall 的监听器应使用独立事件名，避免被其他触发方式调用时拿不到 next。
+
+waterfall 的结果类型不与监听器的返回类型绑定。若监听器提前返回，必须由应用维持与 inner 一致的结果契约，不要靠指定泛型假定返回值一定正确。
+
+## 保存成功与通知成功是两件事
+
+示例先执行 `notes.save`，成功后才触发事件。保存失败时不会发送 note/saved。
+
+如果改成允许监听器失败的事件，serial 或 parallel 失败时，笔记可能已经保存。事件中心不会回滚存储，也不会撤销其他监听器已经完成的外部操作。不要因为通知失败就盲目重试整个保存流程。
+
+需要通知失败不影响保存结果时，在通知步骤单独捕获并记录错误。需要可靠投递时，需要额外的持久化与重试设计。
+
+## 监听器跟随注册时的 Scope
+
+`on` 把移除操作注册到当前 Scope。示例在 Audit 初始化中注册，因此插件卸载会移除监听器；恢复后初始化重新注册。无需再手写一份取消订阅逻辑。
+
+应用关闭后再次 serial 没有输出，callbacks 数量为 0，说明新事件已找不到这个监听器。但移除注册不等于取消已经开始的处理：尤其 emit 启动的 detached Fiber 不属于监听器的注册 Scope。不要据此假定正在运行的任务已经结束。
+
+## Cordis 兼容层的同名方法有区别
+
+兼容层使用 `ctx.on` 和 `ctx.emit` 等接口，以普通函数、参数列表和 Promise 表达调用。原生 API 使用 payload 与 Effect。
+
+尤其注意：原生 `events.serial` 顺序执行全部监听器，忽略成功值；兼容层 `ctx.serial` 使用 bail 语义，遇到有效返回值就短路。`ctx.bail` 是同步入口，不适合需要异步等待的监听器。不要仅凭方法同名判断行为一致。
+
+实现依据见 [原生 Events](https://github.com/shlroland/effect-ts-cordis/blob/main/packages/core/src/engine/Events/internal/core.ts) 与 [事件测试](https://github.com/shlroland/effect-ts-cordis/blob/main/test/engine/events.test.ts)。

@@ -1,39 +1,134 @@
 ---
-title: 事件与配置
-description: 监听器挂在实例 Scope 上，配置片段按服务名合并。
+title: 配置与服务隔离
+description: 区分环境配置、插件参数和服务配置，在同一个 Registry 中运行两份 Notes。
 ---
 
-# 事件与配置
+# 配置与服务隔离
 
-服务值已经在 [Registry](/zh/docs/registry) 里。这一章讲另外两件挂在同一次激活上的事：事件监听器，以及按服务合并的配置片段。
+两个应用模块都需要 Notes，但它们的存储内容和配置不能互相影响。本章在同一个 Registry 中挂载两份 Notes：分别覆盖输出前缀，同时继承共同的后缀。
 
-`MountSettings.isolate` 派生一份挂载设置，为指定服务名选择 realm。在同一个 Registry 中，两次挂载为同名服务选择相同标签时，会共享绑定。不同标签可以各自绑定实现。
+## 先分清三种配置入口
 
-通过 `App.launch(graph, { settings })` 或 `Instance.use(graph, { settings })` 传入挂载设置，图中的所有节点共用这份设置。单独调用 `Instance.use(graph, { parent })` 时，挂载会从空设置开始。
+**Effect Config 读取应用环境。** Quick Start 用 `Config.Redacted("DEEPSEEK_API_KEY")` 读取凭据。ConfigProvider 决定值来自哪里，Config 描述如何读取和解码。它不会为 Registry 选择服务实例。
 
-## 配置拦截
+**插件参数配置具体实现。** 例如 `fileNotesPlugin(directory)` 接收目录。Profile 的 `entry.config` 也是配置输入，工厂可以将它传给插件。插件应在边界使用 Schema 校验这些数据。
 
-`MountSettings.intercept` 为服务添加普通对象配置片段。运行时按顺序浅合并片段，后面的同名字段覆盖前面的字段。插件通过 `ServiceConfig.ServiceConfig` 读取合并后的配置。
+**ServiceConfig 读取挂载上下文中的服务配置片段。** `EngineContext.intercept` 按服务名添加片段，插件通过 `ServiceConfig.ServiceConfig` 读取合并结果。这些片段不会自动写入环境变量，也不会自动成为插件工厂参数。
 
-这些片段不是 Effect `Config` 或 `ConfigProvider`。项目把它们用于插件挂载时的服务配置。
+应用需要显式决定配置从哪里读取、如何传递。三种入口之间没有隐式的统一覆盖顺序。
 
-## 事件
+## 运行两份 Notes
 
-`Events` 提供 `on`、`emit`、`parallel`、`serial`、`bail` 和 `waterfall`。监听器在插件 Scope 中注册，Scope 关闭时自动移除。
+示例复用[服务与依赖](/zh/docs/services)的 Notes 契约。在仓库根目录运行：
 
-应用可通过模块声明合并为事件名添加 `payload` 和 `error` 类型：
-
-```ts
-declare module '@etsc/core/event-map' {
-  interface EventMap {
-    ready: {
-      payload: { readonly port: number }
-      error: never
-    }
-  }
-}
+```sh
+bun examples/quickstart/config/Run.ts
 ```
 
-库不预置业务或生命周期事件名。应用应定义自己的事件契约。`serial` 会按顺序运行所有监听器；需要遇到结果后停止时，使用 `bail`。
+预期输出：
 
-更完整的约定见[架构文档](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/ARCHITECTURE.md#4-events-调度模式s5-已落地)。
+```text
+A:hello!
+B:world!
+```
+
+两份服务都使用 `greeting` 作为键。结果不同，是因为它们分别持有自己的 Map，并绑定到不同 realm。
+
+```ts
+import { App, EngineContext, Instance, Plugin, Registry, ServiceConfig } from "@etsc/core"
+import { Console, Effect, Ref, Schema, Stream } from "effect"
+import { Notes } from "../services/Notes.ts"
+
+const Settings = Schema.Struct({ prefix: Schema.String, suffix: Schema.String })
+
+const ConfiguredNotesLive = Plugin.effect(Notes, function*() {
+  const configs = yield* ServiceConfig.ServiceConfig
+  const settings = yield* Schema.decodeUnknownEffect(Settings)(yield* configs.get(Notes.pluginKey))
+  const entries = yield* Ref.make<ReadonlyMap<string, string>>(new Map())
+  return Notes.of({
+    save: (key, text) =>
+      Ref.update(entries, (current) => new Map(current).set(key, `${settings.prefix}${text}${settings.suffix}`)),
+    get: (key) => Ref.get(entries).pipe(Effect.map((current) => current.get(key) ?? null))
+  })
+})
+
+const mount = Effect.fn("mountNotes")(function*(name: string, context: EngineContext.EngineContext) {
+  const root = yield* Effect.acquireRelease(
+    Instance.use(ConfiguredNotesLive, { name, context }),
+    Instance.dispose
+  )
+  for (const child of yield* root.children) {
+    yield* child.states.pipe(
+      Stream.filter((state) => state.status === "Active" || state.status === "Failed"),
+      Stream.tap((state) =>
+        state.status === "Failed" ? Effect.fail(new App.ChildFailed({ name, status: state.status })) : Effect.void
+      ),
+      Stream.runHead,
+      Effect.timeout("2 seconds")
+    )
+  }
+})
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const registry = yield* Registry.Registry
+  const defaults = EngineContext.intercept(EngineContext.make(), Notes.pluginKey, { prefix: "Default:", suffix: "!" })
+  const contextA = EngineContext.intercept(
+    EngineContext.isolate(defaults, Notes.pluginKey),
+    Notes.pluginKey,
+    { prefix: "A:" }
+  )
+  const contextB = EngineContext.intercept(
+    EngineContext.isolate(defaults, Notes.pluginKey),
+    Notes.pluginKey,
+    { prefix: "B:" }
+  )
+  yield* mount("notes-a", contextA)
+  yield* mount("notes-b", contextB)
+  const notesA = yield* registry.get(Notes, EngineContext.realmFor(contextA, Notes.pluginKey))
+  const notesB = yield* registry.get(Notes, EngineContext.realmFor(contextB, Notes.pluginKey))
+  yield* notesA.save("greeting", "hello")
+  yield* notesB.save("greeting", "world")
+  yield* Console.log(yield* notesA.get("greeting"))
+  yield* Console.log(yield* notesB.get("greeting"))
+})).pipe(Effect.provide(Registry.layer))
+
+await Effect.runPromise(program)
+```
+
+## 配置按服务名读取，后面的字段覆盖前面的字段
+
+示例首先添加 `{ prefix: "Default:", suffix: "!" }`。A 的后续片段只指定 `{ prefix: "A:" }`，合并结果就是 `{ prefix: "A:", suffix: "!" }`。B 同理。
+
+`intercept` 返回新的 EngineContext，不修改传入的上下文。派生 A 不会改变 defaults，也不会影响 B。
+
+合并是浅合并。如果前一个片段是 `{ storage: { root: "notes", flush: true } }`，后一个是 `{ storage: { root: "other" } }`，最终 storage 只有 root，flush 不会保留。
+
+`ServiceConfig.get(name)` 没有匹配片段时返回空对象。返回值是普通对象记录，不保证满足业务 Schema。示例使用 `Schema.decodeUnknownEffect(Settings)` 校验 prefix 和 suffix，缺少必填项时初始化失败。Schema 默认值也需要显式定义。
+
+示例使用 `Notes.pluginKey` 作为配置名，避免定义服务和读取配置时拼错字符串。
+
+## 隔离决定使用哪一份服务
+
+Registry 通过 realm 和服务键共同定位绑定。`EngineContext.isolate(defaults, Notes.pluginKey)` 为 Notes 选择新的 realm。省略 label 时，每次调用都会生成独立 Symbol，因此 A 与 B 不会共享绑定。
+
+使用同一个显式 label 可以让不同上下文访问同一个服务空间。它不允许多个提供者在同一绑定中并存：同 realm、同服务键仍受重复提供检查约束。共享时通常挂载一个提供者，再让多个消费者选择它的 realm。
+
+隔离按服务名生效。只隔离 Notes 不会隔离其他服务，也不会隔离事件中心、文件系统或整个进程。若两份图还提供相同名称的其他服务，也需要决定这些服务应当共享还是隔离。
+
+提供者和消费者必须选择同一个 Notes realm。消费者挂载到 A 的上下文时，声明的 Notes 依赖指向 A；B 的 Notes 无法补齐它。默认 realm 也不会自动回退到 A 或 B。
+
+## 为什么这里使用 Instance.use
+
+单次 App.launch 可以接收一个 EngineContext，但会创建自己的 Registry。启动两次 App.launch 无法证明同一张注册表中的隔离行为。
+
+因此示例只提供一次 Registry.layer，用 Instance.use 挂载两个根实例。Instance.use 立即返回，所以 mount 辅助函数显式等待子实例 Active，并处理 Failed 和超时。
+
+底层挂载也需要显式管理资源。示例用 `Effect.acquireRelease` 绑定 Instance.dispose，外层 Scope 关闭时释放两份实例。普通应用仍可使用 App.launch 管理这些步骤。
+
+直接从 Registry 读取时，传入 `EngineContext.realmFor(context, Notes.pluginKey)`。Registry.get 本身不会从某个挂载上下文推断 realm；省略 realm 就是默认 realm。
+
+## 修改配置不会自动重载
+
+intercept 和 isolate 创建挂载上下文快照。创建新的上下文不会改变已经运行的实例。需要让新配置生效，应通过重新挂载或上层 Loader 的重载机制完成；重新初始化也会重建示例中的内存数据。
+
+接下来阅读 [Profile 加载与热更新](/zh/docs/profile)，把配置从入口代码移到文件，并观察配置变化如何触发插件替换。

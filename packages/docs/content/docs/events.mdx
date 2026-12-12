@@ -1,0 +1,172 @@
+---
+title: Events and plugin communication
+description: Define events, choose a dispatch mode, handle failures, and scope listeners to plugins.
+---
+
+# Events and plugin communication
+
+The Notes service stores and retrieves notes. Add an independent audit plugin: after saving a note, publish `note/saved` and let the audit plugin log it. The writer depends on Notes without calling the audit plugin.
+
+A service call requests a capability and obtains a result. An event notifies consumers or lets several plugins participate in processing. An event name establishes neither a plugin dependency nor listener readiness.
+
+## Run a save notification
+
+This example reuses `Notes.ts` and `MemoryNotes.ts` from [Services and dependencies](/docs/services). Run it from the repository root:
+
+```sh
+bun examples/quickstart/events/Run.ts
+```
+
+The complete entry point follows. Relative imports match the repository layout.
+
+```ts
+import { App, Events, Plugin } from "@etsc/core"
+import { Console, Effect } from "effect"
+import { MemoryNotesLive } from "../services/MemoryNotes.ts"
+import { Notes, type NotesError } from "../services/Notes.ts"
+
+interface NoteEvents {
+  readonly "note/saved": {
+    readonly payload: { readonly key: string }
+    readonly error: never
+  }
+}
+
+const Audit = Plugin.service<{ readonly ready: true }>("example/note-audit")
+const AuditLive = Plugin.effect(Audit, function*() {
+  const events = yield* Events.as<NoteEvents>()
+  yield* events.on("note/saved", ({ key }) => Console.log(`Saved: ${key}`))
+  return Audit.of({ ready: true })
+})
+
+const Notebook = Plugin.service<{
+  readonly save: (key: string, text: string) => Effect.Effect<void, NotesError>
+}>("example/notebook")
+
+const NotebookLive = Plugin.effect(Notebook, function*() {
+  const notes = yield* Notes
+  const events = yield* Events.as<NoteEvents>()
+  const save = Effect.fn("Notebook.save")(function*(key: string, text: string) {
+    yield* notes.save(key, text)
+    yield* events.serial("note/saved", { key })
+  })
+  return { save }
+}).pipe(Plugin.requires([Notes]))
+
+const program = Effect.gen(function*() {
+  const hub = yield* Events.make()
+  const events = Events.typed<NoteEvents>(hub)
+  yield* Effect.scoped(Effect.gen(function*() {
+    const graph = Plugin.mergeAll(AuditLive, NotebookLive).pipe(Plugin.provide(MemoryNotesLive))
+    const app = yield* App.launch(graph, { events: hub })
+    const notebook = yield* app.registry.get(Notebook)
+    yield* notebook.save("greeting", "hello etsc")
+    yield* Console.log("Save and notification completed.")
+  }))
+  yield* events.serial("note/saved", { key: "after-close" })
+  const listeners = yield* events.callbacks("note/saved", { key: "after-close" })
+  yield* Console.log(`Listeners after close: ${listeners.length}`)
+})
+
+await Effect.runPromise(program)
+```
+
+Expected output:
+
+```text
+Saved: greeting
+Save and notification completed.
+Listeners after close: 0
+```
+
+App.launch waits for the graph to become ready before the entry point calls save, so Audit has registered its listener. To publish during plugin initialization, establish listener readiness through explicit dependencies. Do not rely on mergeAll array order.
+
+`Events.as<NoteEvents>()` supplies a local type view of the runtime's shared hub. It neither creates another hub nor validates data. The example creates the hub outside the application to inspect listeners after shutdown. Normally, the hub created by App.launch is sufficient.
+
+## Define the contract and listener
+
+Each local event specification declares payload and error. The example sends only the note key because auditing does not need the full text. `error: never` declares no business failures; it cannot rule out defects.
+
+For contracts shared across packages, augment the EventMap interface in `@etsc/core/event-map`. Then `yield* Events.Events` recognizes those names. Both approaches provide static types only. Validate external data with Schema.
+
+`events.on(name, handler)` returns an Effect that must run to register the listener. Handlers also return Effects. Acquire any services a handler needs during plugin initialization and capture them in its callback.
+
+Registration supports prepend, once, and filter. These insert a listener at the front, limit execution to once, and select payloads. A once listener is removed before its callback runs, including when that callback fails. The filter receives unknown and requires type narrowing.
+
+## Choose a dispatch mode
+
+Every native dispatch method returns an Effect. Execute it with `yield*` or pass it to a caller that will execute it. Discarding the Effect does not dispatch anything. All modes use the same listener table.
+
+### emit starts listeners without waiting
+
+`yield* events.emit("note/saved", { key })` starts matching listeners and returns without waiting for completion. The implementation starts detached Fibers and ignores ordinary typed failures instead of returning them to the publisher.
+
+Use it for optional notifications that can be lost. Use parallel or serial when completion matters. Emit provides no persistence, replay, or retry. Critical auditing needs more than an in-memory event.
+
+### parallel waits for concurrent processing
+
+`yield* events.parallel("note/saved", { key })` runs listeners concurrently. On success it waits for all listeners, discarding their success values.
+
+A failure fails dispatch and interrupts remaining work according to Effect concurrency semantics. This is not an API for collecting every success and failure. Completion order is not guaranteed.
+
+### serial waits in registration order
+
+`yield* events.serial("note/saved", { key })` runs listeners one at a time in registration order. Success values do not stop dispatch. A failure stops later listeners and propagates to the publisher.
+
+The example uses serial, so the audit callback has finished before the completion message appears. Concurrent plugin initialization does not guarantee registration in plugin list order. Arrange registration explicitly when business logic requires an order.
+
+### bail stops at the first accepted result
+
+`yield* events.bail(name, payload)` runs listeners sequentially. A value other than undefined, null, or false stops dispatch and returns `Option.some(value)`. If every listener declines, the result is `Option.none()`.
+
+Zero and the empty string also stop dispatch. Failure propagates instead of counting as a decline. Use bail when several plugins can try to handle a request.
+
+The event table types payload and error, not success values. Bail returns `Option<unknown>`; narrow the value before using it.
+
+### waterfall delegates through next
+
+Native waterfall is a continuation chain. A listener calls `next()` to run the next listener. At the end, dispatch runs the supplied inner function. Omitting next prevents further processing. Previous results do not automatically become the next listener's payload.
+
+For example, wrap an operation inside a separate event Scope:
+
+```ts
+const events = yield* Events.make<{
+  "note/save-around": { payload: { key: string }; error: never }
+}>()
+yield* events.on("note/save-around", ({ key }, next) =>
+  Effect.gen(function*() {
+    yield* Console.log(`Before: ${key}`)
+    if (next === undefined) return
+    const result = yield* next()
+    yield* Console.log(`After: ${key}`)
+    return result
+  }),
+)
+yield* events.waterfall("note/save-around", { key: "greeting" }, () => Console.log("Inner"))
+```
+
+Place this fragment inside `Effect.scoped(Effect.gen(...))` and import Events, Effect, and Console. Output follows Before, Inner, After. Calling next twice in one listener produces a defect. Use a dedicated event name for waterfall handlers so other dispatch modes do not invoke them without next.
+
+The waterfall result type is not tied to each handler's return type. If a handler returns early, the application must maintain a result contract consistent with inner. A generic type argument alone does not enforce it.
+
+## Saving and notifying can have different outcomes
+
+The example saves before dispatching. If storage fails, note/saved is not sent.
+
+If the event permits listener failures, serial or parallel can fail after the note has been saved. The hub does not roll back storage or external effects that other listeners completed. Do not blindly retry the entire save because notification failed.
+
+To keep notification failures separate from save results, catch and record errors around dispatch. Reliable delivery requires additional persistence and retry design.
+
+## Listeners belong to their registration Scope
+
+On registers a removal finalizer in the current Scope. Audit registers during initialization, so unloading removes its listener. Recovery registers a new listener during initialization. No additional unsubscribe implementation is needed.
+
+After application shutdown, serial prints nothing and callbacks returns zero listeners. Future dispatches no longer find Audit. Removing registration does not cancel work already started. In particular, detached Fibers started by emit do not belong to the listener's registration Scope.
+
+## Cordis compatibility methods differ
+
+The compatibility layer exposes ctx.on, ctx.emit, and related methods using ordinary callbacks, argument lists, and Promises. Native APIs use a payload and Effects.
+
+Native events.serial executes all listeners sequentially and discards success values. Compatibility ctx.serial uses bail semantics and stops at an accepted value. Compatibility ctx.bail is synchronous and cannot accommodate listeners that require asynchronous waiting. Matching method names do not imply matching behavior.
+
+See the [native Events implementation](https://github.com/shlroland/effect-ts-cordis/blob/main/packages/core/src/engine/Events/internal/core.ts) and [event tests](https://github.com/shlroland/effect-ts-cordis/blob/main/test/engine/events.test.ts).

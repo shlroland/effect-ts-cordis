@@ -1,43 +1,134 @@
 ---
-title: Services, events, and configuration
-description: Registry bindings, realm isolation, event dispatch, and configuration fragments.
+title: Configuration and service isolation
+description: Separate environment configuration, plugin arguments, and service fragments, then run two Notes providers in one Registry.
 ---
 
-# Services, events, and configuration
+# Configuration and service isolation
 
-Registry owns service bindings. Native and Cordis plugins share it, allowing both APIs to read and replace the same services.
+Two application modules need Notes with independent data and configuration. This chapter mounts two Notes providers in one Registry. Each overrides its output prefix while inheriting a shared suffix.
 
-## Services and realms
+## Distinguish three configuration inputs
 
-`Plugin.service` creates an identifier. A plugin or Registry supplies its implementation. Each binding belongs to a realm. Without an explicit realm, service names resolve in the default realm.
+**Effect Config reads application configuration.** Quick Start uses `Config.Redacted("DEEPSEEK_API_KEY")` for credentials. ConfigProvider determines the source, while Config describes reading and decoding. It does not select a Registry binding.
 
-`MountSettings.isolate` derives mount settings with a realm selection for one service name. Within the same Registry, mounts that use the same label for that name share the binding. Different labels allow independent bindings.
+**Plugin arguments configure an implementation.** For example, fileNotesPlugin(directory) accepts a directory. A Profile factory can pass entry.config into a plugin. Validate these inputs with Schema at the boundary.
 
-Pass the result as `settings` to `App.launch(graph, { settings })` or `Instance.use(graph, { settings })`. Every node in the graph uses those settings. A separate call to `Instance.use(graph, { parent })` starts with empty settings.
+**ServiceConfig reads service fragments from the mount context.** EngineContext.intercept appends fragments by service name. Plugins read their merged value through ServiceConfig.ServiceConfig. Fragments do not automatically become environment variables or factory arguments.
 
-## Configuration interception
+Applications explicitly connect these inputs. There is no implicit precedence across all three.
 
-`MountSettings.intercept` adds plain-object configuration fragments for a service. Fragments are shallow-merged in order; later fields override earlier fields. Plugin bodies read the result through `ServiceConfig.ServiceConfig`.
+## Run two Notes providers
 
-These fragments are mount-time service configuration, separate from Effect Config and ConfigProvider.
+The example reuses the Notes contract from [Services and dependencies](/docs/services). Run it from the repository root:
 
-## Events
-
-Events provides `on`, `emit`, `parallel`, `serial`, `bail`, and `waterfall`. Listeners register under the activation Scope and are removed when it closes.
-
-Applications extend the event contract using declaration merging. Each event specifies both payload and error types:
-
-```ts
-declare module '@etsc/core/event-map' {
-  interface EventMap {
-    ready: {
-      payload: { readonly port: number }
-      error: never
-    }
-  }
-}
+```sh
+bun examples/quickstart/config/Run.ts
 ```
 
-The native event map does not predefine business or lifecycle event names. Applications own those contracts. Native `serial` runs every listener in order; use `bail` to stop at the first qualifying result. Cordis bridge dispatch has its own compatibility semantics.
+Expected output:
 
-See the [event architecture](https://github.com/shlroland/effect-ts-cordis/blob/main/docs/ARCHITECTURE.md) for the full contract.
+```text
+A:hello!
+B:world!
+```
+
+Both providers use the greeting key. Their results differ because each holds a separate Map and occupies a separate realm.
+
+```ts
+import { App, EngineContext, Instance, Plugin, Registry, ServiceConfig } from "@etsc/core"
+import { Console, Effect, Ref, Schema, Stream } from "effect"
+import { Notes } from "../services/Notes.ts"
+
+const Settings = Schema.Struct({ prefix: Schema.String, suffix: Schema.String })
+
+const ConfiguredNotesLive = Plugin.effect(Notes, function*() {
+  const configs = yield* ServiceConfig.ServiceConfig
+  const settings = yield* Schema.decodeUnknownEffect(Settings)(yield* configs.get(Notes.pluginKey))
+  const entries = yield* Ref.make<ReadonlyMap<string, string>>(new Map())
+  return Notes.of({
+    save: (key, text) =>
+      Ref.update(entries, (current) => new Map(current).set(key, `${settings.prefix}${text}${settings.suffix}`)),
+    get: (key) => Ref.get(entries).pipe(Effect.map((current) => current.get(key) ?? null))
+  })
+})
+
+const mount = Effect.fn("mountNotes")(function*(name: string, context: EngineContext.EngineContext) {
+  const root = yield* Effect.acquireRelease(
+    Instance.use(ConfiguredNotesLive, { name, context }),
+    Instance.dispose
+  )
+  for (const child of yield* root.children) {
+    yield* child.states.pipe(
+      Stream.filter((state) => state.status === "Active" || state.status === "Failed"),
+      Stream.tap((state) =>
+        state.status === "Failed" ? Effect.fail(new App.ChildFailed({ name, status: state.status })) : Effect.void
+      ),
+      Stream.runHead,
+      Effect.timeout("2 seconds")
+    )
+  }
+})
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const registry = yield* Registry.Registry
+  const defaults = EngineContext.intercept(EngineContext.make(), Notes.pluginKey, { prefix: "Default:", suffix: "!" })
+  const contextA = EngineContext.intercept(
+    EngineContext.isolate(defaults, Notes.pluginKey),
+    Notes.pluginKey,
+    { prefix: "A:" }
+  )
+  const contextB = EngineContext.intercept(
+    EngineContext.isolate(defaults, Notes.pluginKey),
+    Notes.pluginKey,
+    { prefix: "B:" }
+  )
+  yield* mount("notes-a", contextA)
+  yield* mount("notes-b", contextB)
+  const notesA = yield* registry.get(Notes, EngineContext.realmFor(contextA, Notes.pluginKey))
+  const notesB = yield* registry.get(Notes, EngineContext.realmFor(contextB, Notes.pluginKey))
+  yield* notesA.save("greeting", "hello")
+  yield* notesB.save("greeting", "world")
+  yield* Console.log(yield* notesA.get("greeting"))
+  yield* Console.log(yield* notesB.get("greeting"))
+})).pipe(Effect.provide(Registry.layer))
+
+await Effect.runPromise(program)
+```
+
+## Later configuration fields override earlier fields
+
+The first fragment is `{ prefix: "Default:", suffix: "!" }`. A adds `{ prefix: "A:" }`, producing `{ prefix: "A:", suffix: "!" }`. B does the same with its own prefix.
+
+Intercept returns a new EngineContext without modifying its input. Deriving A leaves defaults and B unchanged.
+
+Merging is shallow. If an earlier fragment contains `{ storage: { root: "notes", flush: true } }` and a later one contains `{ storage: { root: "other" } }`, the final storage object has no flush field.
+
+ServiceConfig.get(name) returns an empty object if no fragments match. Its result is a plain record, not a validated business configuration. The example decodes Settings to check prefix and suffix. Missing required fields fail initialization. Schema defaults must also be explicit.
+
+Using Notes.pluginKey avoids inconsistent service names between registration and configuration lookup.
+
+## Isolation selects a service binding
+
+Registry identifies a binding by realm and service key. EngineContext.isolate(defaults, Notes.pluginKey) selects a new realm for Notes. Omitting the label creates a fresh Symbol on each call, so A and B do not share a binding.
+
+An explicit shared label lets multiple contexts access the same service space. It does not permit multiple providers in one binding: duplicate registration rules still apply. Typically, mount one provider and direct multiple consumers to its realm.
+
+Isolation applies per service name. Isolating Notes does not isolate other services, the event hub, the filesystem, or the process. If both graphs provide other services with matching names, decide whether those services should be shared or isolated too.
+
+Providers and consumers must select the same Notes realm. A consumer mounted with A's context requires Notes in A. Providing Notes in B cannot satisfy that dependency. The default realm does not fall back to either isolated realm.
+
+## Why this example uses Instance.use
+
+App.launch accepts one EngineContext and creates its own Registry. Calling it twice would not demonstrate isolation within one shared registry.
+
+The example supplies Registry.layer once and mounts two roots with Instance.use. That operation returns immediately, so the mount helper waits for Active and handles Failed and timeout outcomes.
+
+Low-level mounts also require explicit resource ownership. Effect.acquireRelease registers Instance.dispose so closing the outer Scope releases both instances. Ordinary applications can still use App.launch to manage these steps.
+
+Direct Registry reads pass EngineContext.realmFor(context, Notes.pluginKey). Registry.get does not infer a realm from a mount context. Omitting it selects the default realm.
+
+## Configuration changes do not automatically reload plugins
+
+Intercept and isolate create mount-context snapshots. Creating another context does not change an existing instance. Apply new settings through remounting or the loader's reload mechanism. Reinitialization also recreates the example's memory state.
+
+Continue with [Profile loading and hot reload](/docs/profile) to move configuration into files and observe plugin replacement.
