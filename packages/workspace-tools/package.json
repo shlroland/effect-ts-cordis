@@ -3,6 +3,10 @@
   "version": "0.1.0-alpha.1",
   "type": "module",
   "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./shell": "./src/Shell.ts"
+  },
   "dependencies": {
     "@etsc/core": "workspace:*",
     "@etsc/agent-runtime": "workspace:*"
