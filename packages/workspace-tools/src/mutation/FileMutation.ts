@@ -23,7 +23,7 @@ export const makeFileMutation = Effect.fnUntraced(function*(cwd: string) {
     return mutations.withPermit(
       Effect.gen(function*() {
         const target = yield* fs.lstat(path).pipe(
-          Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed(undefined))
+          Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.void)
         )
         if (target !== undefined && target.type !== "File") return yield* fail("expected a regular file")
 

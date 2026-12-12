@@ -5,7 +5,7 @@
   "main": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./shell": "./src/Shell.ts"
+    "./shell": "./src/shell/Shell.ts"
   },
   "dependencies": {
     "@etsc/core": "workspace:*",

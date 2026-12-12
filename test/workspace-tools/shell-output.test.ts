@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Effect, FileSystem, PlatformError, Schema } from "effect"
 import { layer } from "../../packages/loader/src/Live.ts"
-import { captureShellOutput } from "../../packages/workspace-tools/src/ShellOutput.ts"
+import { captureShellOutput } from "../../packages/workspace-tools/src/shell/ShellOutput.ts"
 
 const encoder = new TextEncoder()
 const decodeLog = Schema.decodeUnknownSync(Schema.Struct({ fullOutputPath: Schema.String }))

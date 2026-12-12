@@ -1,10 +1,10 @@
 import { ToolError, type ToolEvents, Tools, toolsPlugin } from "@etsc/agent-runtime"
 import { App, Events, Instance, Plugin } from "@etsc/core"
+import { workspaceToolsPlugin } from "@etsc/workspace-tools"
 import { expect, test } from "bun:test"
 import { Deferred, Effect, Fiber, FileSystem } from "effect"
 import { layer } from "../../packages/loader/src/Live.ts"
-import { makeReadTool } from "../../packages/workspace-tools/src/Read.ts"
-import { workspaceToolsPlugin } from "../../packages/workspace-tools/src/WorkspaceTools.ts"
+import { FileReader } from "../../packages/workspace-tools/src/read/FileReader.ts"
 
 test("read pages real UTF-8 files through Tools and enforces byte, line and input limits", () =>
   Effect.runPromise(
@@ -88,8 +88,11 @@ test("interrupting a pending read closes the actual file handle", () =>
             }))
           )
       }
-      const tool = yield* makeReadTool({ cwd }).pipe(Effect.provideService(FileSystem.FileSystem, tracked))
-      const reading = yield* Effect.forkScoped(tool.run({ path: "text" }))
+      const reading = yield* Effect.forkScoped(FileReader.pipe(
+        Effect.flatMap((reader) => reader.read({ path: "text" })),
+        Effect.provide(FileReader.layer({ cwd })),
+        Effect.provideService(FileSystem.FileSystem, tracked)
+      ))
       const handle = yield* Deferred.await(opened).pipe(Effect.timeout("1 second"))
       yield* Fiber.interrupt(reading).pipe(Effect.timeout("1 second"))
       expect((yield* Effect.flip(handle.read(new Uint8Array(1))))._tag).toBe("PlatformError")

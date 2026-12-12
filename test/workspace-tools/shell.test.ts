@@ -17,6 +17,7 @@ import { Effect, Fiber, FileSystem, Schema } from "effect"
 import { LanguageModel } from "effect/ai"
 import { join } from "node:path"
 import { layer } from "../../packages/loader/src/Live.ts"
+import { ShellRunner } from "../../packages/workspace-tools/src/shell/ShellRunner.ts"
 import { modelStream } from "../agent/model-stream.ts"
 
 const decodeLogPath = Schema.decodeUnknownSync(Schema.Struct({ fullOutputPath: Schema.String }))
@@ -30,6 +31,17 @@ test("shell runs in its workspace, reports nonzero exits and respects approval",
       const graph = shellToolsPlugin({ cwd }).pipe(Plugin.provide(toolsPlugin()))
       const launched = yield* App.launch(graph)
       const tools = yield* launched.registry.get(Tools)
+      expect(
+        yield* ShellRunner.pipe(
+          Effect.flatMap((runner) => runner.run({ command: "cat example" })),
+          Effect.provide(ShellRunner.layer({ cwd }))
+        )
+      ).toEqual({
+        status: "exited",
+        exitCode: 0,
+        output: "workspace",
+        truncated: false
+      })
       const result = yield* tools.execute("shell", { command: "cat example && printf failure >&2; exit 7" })
       expect(result).toEqual({
         status: "exited",
