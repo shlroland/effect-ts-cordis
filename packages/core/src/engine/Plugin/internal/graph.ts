@@ -1,6 +1,6 @@
 import { type Effect, Schema, type Types } from "effect"
 import { type Pipeable, Prototype as PipeablePrototype } from "effect/Pipeable"
-import type { PluginId, PluginService } from "./service.ts"
+import type { IdentifiersOf, PluginId, PluginService } from "./service.ts"
 
 /**
  * Two different nodes provide the same service identity in one graph.
@@ -25,12 +25,21 @@ export interface PluginNode<A, E = never, R = never> {
   readonly effect: Effect.Effect<A, E, R>
 }
 
-// The combined contract belongs to the whole node list. An individual node
-// may still consume services supplied by other nodes in that list.
+// Copied nodes retain the graph's requirements. Only the complete list can
+// promise all of its providers, since a copy may omit a node.
 declare const GraphTypes: unique symbol
-type GraphNodes<P, E, R, U> = ReadonlyArray<PluginNode<any, any, any>> & {
-  readonly [GraphTypes]: readonly [P, E, R, U]
-}
+type GraphNodes<P, E, R, U> =
+  & ReadonlyArray<
+    PluginNode<any, any, any> & { readonly [GraphTypes]: readonly [E, R, U] }
+  >
+  & { readonly [GraphTypes]: P }
+
+// A wait on one node cannot cover a different node's access to the same service.
+type NodeTypes<Node> = Node extends
+  { readonly [GraphTypes]: infer Contract extends readonly [unknown, unknown, unknown] } ? Contract
+  : Node extends PluginNode<any, infer E, infer R>
+    ? readonly [E, R, Exclude<Extract<R, PluginId<any>>, IdentifiersOf<Node["requirements"]>>]
+  : never
 
 /**
  * Layer-like graph of plugin nodes.
@@ -53,7 +62,14 @@ export interface PluginGraph<
   readonly _Unlisted: Types.Covariant<Unlisted>
 }
 
-export function makeGraph<P, E, R, U>(nodes: GraphNodes<P, E, R, U>): PluginGraph<P, E, R, U>
+export function makeGraph<const Nodes extends ReadonlyArray<PluginNode<any, any, any>>>(
+  nodes: Nodes
+): PluginGraph<
+  Nodes extends { readonly [GraphTypes]: infer Provides } ? Provides : never,
+  NodeTypes<Nodes[number]>[0],
+  NodeTypes<Nodes[number]>[1],
+  NodeTypes<Nodes[number]>[2]
+>
 export function makeGraph<Provides = never, E = never, R = never, Unlisted = Extract<R, PluginId<any>>>(
   nodes: ReadonlyArray<PluginNode<any, E, R>>
 ): PluginGraph<Provides, E, R, Unlisted>

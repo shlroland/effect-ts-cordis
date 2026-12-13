@@ -35,3 +35,18 @@ const unlisted = Plugin.gen(function*() {
 })
 const unchecked = Instance.use(Plugin.makeGraph(unlisted.nodes))
 true satisfies Equal<Effect.Services<typeof unchecked>, Plugin.PluginId<"db"> | Registry.Registry>
+
+const listed = { requirements: [db], provides: [], effect: Effect.service(db) }
+const listedMount = Instance.use(Plugin.makeGraph([listed]))
+true satisfies Equal<Effect.Services<typeof listedMount>, Registry.Registry>
+const separate = Plugin.makeGraph([listed, { requirements: [], provides: [], effect: Effect.service(db) }])
+const separateLaunch = App.launch(separate)
+true satisfies Equal<Effect.Services<typeof separateLaunch>, Scope.Scope | Plugin.PluginId<"db">>
+const copied = App.launch(Plugin.makeGraph([...graph.nodes]))
+true satisfies Equal<Effect.Services<typeof copied>, Host | Scope.Scope>
+
+const withProvider = graph.pipe(Plugin.provide(Plugin.effect(db, function*() {
+  return (yield* Host).value
+})))
+const rebuiltProvider = Plugin.makeGraph(withProvider.nodes)
+true satisfies Equal<typeof rebuiltProvider, typeof withProvider>
