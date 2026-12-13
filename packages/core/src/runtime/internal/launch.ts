@@ -1,12 +1,11 @@
 import { type Duration, Effect, Scheduler, Schema, type Scope, Stream } from "effect"
 import * as Events from "../../engine/Events.ts"
 import * as Instance from "../../engine/Instance.ts"
-import { mountGraph } from "../../engine/Instance/internal/use.ts"
+import { type HostRequirements, mountGraph } from "../../engine/Instance/internal/use.ts"
 import * as Logger from "../../engine/Logger.ts"
 import * as MountSettings from "../../engine/MountSettings.ts"
 import type * as Plugin from "../../engine/Plugin.ts"
 import * as Registry from "../../engine/Registry.ts"
-import type * as ServiceConfig from "../../engine/ServiceConfig.ts"
 
 export interface LaunchOptions {
   readonly name?: string | undefined
@@ -94,15 +93,13 @@ export interface Launched {
  * supervised — it may remain Pending while children are Active until the
  * facade activates it for Cordis duck-typing.
  */
-type RuntimeServices = Scope.Scope | Events.Events | Registry.Registry | ServiceConfig.ServiceConfig | Instance.Instance
-
 export const launch = <P, E, R, Unlisted>(
   graph: Plugin.PluginGraph<P, E, R, Unlisted>,
   options?: LaunchOptions
 ): Effect.Effect<
   Launched,
   ChildFailed | LaunchTimeout,
-  Scope.Scope | Exclude<R, RuntimeServices | Plugin.PluginId<any>> | Unlisted
+  Scope.Scope | HostRequirements<R, Unlisted>
 > =>
   Effect.gen(function*() {
     const within = options?.within ?? "5 seconds"

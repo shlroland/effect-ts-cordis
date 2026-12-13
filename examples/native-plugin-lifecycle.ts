@@ -43,8 +43,8 @@ const demo = Effect.scoped(Effect.gen(function*() {
 
   const BotWithListener = Plugin.mergeAll(BotLive, PingListener)
 
-  const mount = Effect.fnUntraced(function*(
-    graph: Plugin.PluginGraph<unknown, unknown, unknown>,
+  const mount = Effect.fnUntraced(function*<P, E, R, U>(
+    graph: Plugin.PluginGraph<P, E, R, U>,
     name: string,
     settings: MountSettings.MountSettings
   ) {

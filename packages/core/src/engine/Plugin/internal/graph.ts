@@ -25,6 +25,13 @@ export interface PluginNode<A, E = never, R = never> {
   readonly effect: Effect.Effect<A, E, R>
 }
 
+// The combined contract belongs to the whole node list. An individual node
+// may still consume services supplied by other nodes in that list.
+declare const GraphTypes: unique symbol
+type GraphNodes<P, E, R, U> = ReadonlyArray<PluginNode<any, any, any>> & {
+  readonly [GraphTypes]: readonly [P, E, R, U]
+}
+
 /**
  * Layer-like graph of plugin nodes.
  *
@@ -39,23 +46,26 @@ export interface PluginGraph<
   out R = never,
   out Unlisted = Extract<R, PluginId<any>>
 > extends Pipeable {
-  readonly nodes: ReadonlyArray<PluginNode<any, any, any>>
+  readonly nodes: GraphNodes<Provides, E, R, Unlisted>
   readonly _Provides: Types.Covariant<Provides>
   readonly _E: Types.Covariant<E>
   readonly _R: Types.Covariant<R>
   readonly _Unlisted: Types.Covariant<Unlisted>
 }
 
-export const makeGraph = <Provides = never, E = never, R = never, Unlisted = Extract<R, PluginId<any>>>(
-  nodes: ReadonlyArray<PluginNode<any, any, any>>
-): PluginGraph<Provides, E, R, Unlisted> =>
-  Object.assign(Object.create(PipeablePrototype), {
+export function makeGraph<P, E, R, U>(nodes: GraphNodes<P, E, R, U>): PluginGraph<P, E, R, U>
+export function makeGraph<Provides = never, E = never, R = never, Unlisted = Extract<R, PluginId<any>>>(
+  nodes: ReadonlyArray<PluginNode<any, E, R>>
+): PluginGraph<Provides, E, R, Unlisted>
+export function makeGraph(nodes: ReadonlyArray<PluginNode<any, any, any>>): PluginGraph<any, any, any, any> {
+  return Object.assign(Object.create(PipeablePrototype), {
     nodes,
     _Provides: (_: never) => _,
     _E: (_: never) => _,
     _R: (_: never) => _,
     _Unlisted: (_: never) => _
-  }) as PluginGraph<Provides, E, R, Unlisted>
+  }) as PluginGraph<any, any, any, any>
+}
 
 const nodeLabel = (node: PluginNode<any, any, any>, index: number): string => {
   if (node.provides.length > 0) {
