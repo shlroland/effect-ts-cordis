@@ -378,6 +378,30 @@ describe("Update", () => {
       expect(mount.effectiveConfig).toBeUndefined()
     }))
 
+  for (const restart of [false, true]) {
+    test(`a delayed next shares a settled reload failure (restart: ${restart})`, () =>
+      withRoot(async (root) => {
+        const proceed = Promise.withResolvers<void>()
+        let fail = true
+        const mount = await root.plugin((ctx, value: string) => {
+          if (value === "latest" && fail) throw new Error("reload failed")
+          ctx.on("internal/update", async (config: string, next: () => unknown) => {
+            if (config === "older") await proceed.promise
+            return next()
+          })
+        }, "initial")
+        const older = Promise.resolve(mount.update("older"))
+        await expect(Promise.resolve(mount.update("latest"))).rejects.toThrow("reload failed")
+        fail = false
+        if (restart) await mount.restart()
+        proceed.resolve()
+        await expect(older).rejects.toThrow("reload failed")
+        expect(mount.config).toBe("latest")
+        await mount.update("recovered")
+        expect(mount.effectiveConfig).toBe("recovered")
+      }))
+  }
+
   test("does not publish rejected updates or restore effective config after disposal", () =>
     withRoot(async (root) => {
       const release = Promise.withResolvers<void>()

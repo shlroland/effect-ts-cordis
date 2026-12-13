@@ -116,10 +116,8 @@ const awaitSettled = Effect.fn("Cordis.await")(
   }
 )
 
-const awaitReload = (fiber: Instance.Instance, completed = fiber.reload.pending) =>
+const awaitReload = (fiber: Instance.Instance, completed: typeof fiber.reload.pending) =>
   completed === undefined ? Promise.resolve(fiber) : Effect.runPromise(Deferred.await(completed)).then(() => fiber)
-
-const runReload = (fiber: Instance.Instance, prepare: () => void) => awaitReload(fiber, fiber.reload.enqueue(prepare))
 
 /**
  * Attach Cordis control getters on the Instance (and return an Object.create
@@ -237,6 +235,11 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
   }
   let latestUpdate = 0
   let latestAccepted = 0
+  let activeUpdates = 0
+  let latestReload: typeof fiber.reload.pending
+  const finishUpdate = () => {
+    if (--activeUpdates === 0) latestReload = undefined
+  }
   const update = (...args: [config?: unknown, noSave?: boolean]) => {
     const status = Effect.runSync(fiber.status)
     if (status === "Disposed") throw new Error("cannot update a disposed plugin")
@@ -248,15 +251,17 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
     const resolved = executing ? instance.resolveConfig(candidate) : candidate
     const scope = executing ? instance.ctx.activeScope : undefined
     const revision = ++latestUpdate
+    latestReload = undefined
     let reloading = false
     const reload = () => {
       reloading = true
-      // A delayed next() must join any newer reload without queuing the stale config.
-      if (revision !== latestUpdate) return awaitReload(fiber)
-      return runReload(fiber, () => {
+      // A delayed next() shares the latest update's outcome even after the engine settles it.
+      if (revision !== latestUpdate) return awaitReload(fiber, latestReload)
+      latestReload = fiber.reload.enqueue(() => {
         // A newer listener can accept an update before this queued reload starts.
         if (revision > latestAccepted) mount.config.value = candidate
       })
+      return awaitReload(fiber, latestReload)
     }
     const accept = (result: unknown) => {
       if (!reloading && revision === latestUpdate && scope?.state._tag !== "Closed") {
@@ -266,16 +271,21 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
       }
       return result
     }
-    if (!noSave) mount.context.emit("internal/commit", fiber, candidate)
-    const result = executing
-      ? mount.context.waterfall(fiber, "internal/update", resolved, reload)
-      : reload()
-    if (isThenable(result)) {
+    activeUpdates++
+    let asynchronous = false
+    try {
+      if (!noSave) mount.context.emit("internal/commit", fiber, candidate)
+      const result = executing
+        ? mount.context.waterfall(fiber, "internal/update", resolved, reload)
+        : reload()
+      if (!isThenable(result)) return accept(result)
       const task = Promise.resolve(result).then(accept)
-      task.catch(() => undefined)
+      task.then(finishUpdate, finishUpdate)
+      asynchronous = true
       return task
+    } finally {
+      if (!asynchronous) finishUpdate()
     }
-    return accept(result)
   }
   if (!("update" in fiber && typeof fiber.update === "function")) {
     Object.defineProperty(fiber, "update", { configurable: true, value: update })
@@ -283,7 +293,7 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
   if (!("restart" in fiber && typeof fiber.restart === "function")) {
     Object.defineProperty(fiber, "restart", {
       configurable: true,
-      value: () => runReload(fiber, () => {})
+      value: () => awaitReload(fiber, fiber.reload.enqueue(() => {}))
     })
   }
 
