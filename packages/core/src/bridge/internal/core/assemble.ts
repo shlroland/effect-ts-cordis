@@ -206,8 +206,16 @@ export const assemble = (options: AssembleOptions): Context => {
     },
     isolate(this: Context, name: string, label?: string | symbol): Context {
       const realm = label ?? Symbol(name)
-      const realms = Object.create(this[contextIsolate]) as Record<string, symbol>
-      if (typeof realm === "symbol") realms[name] = realm
+      // A named realm lives in MountSettings. An own entry still masks inherited
+      // loader symbols and marks the injection boundary for this service.
+      const realms = Object.create(this[contextIsolate], {
+        [name]: {
+          value: typeof realm === "symbol" ? realm : undefined,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        }
+      }) as Record<string, symbol>
       return reassemble({
         parentContext: unwrapShadow(this),
         mountSettings: MountSettings.isolate(this.mountSettings, name, realm),
