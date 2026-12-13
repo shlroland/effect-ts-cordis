@@ -32,8 +32,9 @@ interface CordisToolDefinition {
 
 interface ToolRegistration extends ToolDefinition {
   readonly definition: CordisToolDefinition
+  readonly permissionAction?: string
   readonly parallelSafe?: boolean
-  readonly nativePrepare?: (input: unknown) => Effect.Effect<PreparedTool, ToolError>
+  readonly prepare: (input: unknown, context: ToolContext) => Effect.Effect<PreparedTool<unknown>, ToolError>
 }
 
 interface ToolSchema {
@@ -117,40 +118,43 @@ export function cordisTools(options: DshToolsOptions) {
         throw new Error("The selected tool registry is unavailable")
       }
       const onChange = () => ctx.emit("tools/change")
-      const registry = makeTools<ToolRegistration>({
+      const registry: ReturnType<typeof makeTools<ToolRegistration>> = makeTools<ToolRegistration>({
         events: Events.typed<ToolEvents>(ctx.events),
         onChange,
         scopeChainOf: options.scopeChainOf,
-        adapt: ({ name, description, inputSchema, parallelSafe, prepare }) => ({
+        adapt: ({ name, description, inputSchema, parallelSafe, permissionAction, prepare }) => ({
           name,
           description,
           inputSchema,
           parallelSafe,
-          nativePrepare: prepare,
+          ...(permissionAction === undefined ? {} : { permissionAction }),
+          prepare,
           definition: {
             name,
             description,
             parameters: inputSchema,
             output: { schema: {}, render: (_args, value) => [{ type: "text", text: JSON.stringify(value) }] },
             execute: (input, { signal }) =>
-              Effect.runPromise(prepare(input).pipe(Effect.flatMap(({ run }) => run)), { signal })
+              Effect.runPromise(
+                prepare(input).pipe(
+                  Effect.flatMap(({ run, targets }) => registry.authorizeTool(name, targets).pipe(Effect.andThen(run)))
+                ),
+                { signal }
+              )
           }
         }),
         execute: (tool, input, execution, currentStepTools) =>
           Effect.gen(function*() {
-            const { definition, name, nativePrepare } = tool
+            const { definition, name } = tool
             const id = yield* Uuid.v4
             const runtime = yield* Effect.context<never>()
             const runExit = Effect.runPromiseExitWith(runtime)
             const run = Effect.runPromiseWith(runtime)
             const prepareCall = (args: unknown, context: ToolContext, signal: AbortSignal) => {
-              const prepare: Effect.Effect<PreparedTool<unknown>, ToolError> = nativePrepare?.(args) ??
-                Effect.succeed({
-                  input: args,
-                  run: Effect.tryPromise({ try: () => definition.execute(args, context), catch: asToolError })
-                })
               return runExit(
-                prepare.pipe(Effect.flatMap(({ input, run }) => startTool(execution, input).pipe(Effect.as(run)))),
+                tool.prepare(args, context).pipe(
+                  Effect.flatMap(({ input, run, targets }) => startTool(execution, input, targets).pipe(Effect.as(run)))
+                ),
                 { signal }
               )
             }
@@ -242,7 +246,19 @@ export function cordisTools(options: DshToolsOptions) {
               get inputSchema() {
                 return definition.parameters
               },
-              definition
+              prepare: (input, context) =>
+                Effect.succeed({
+                  input,
+                  run: Effect.tryPromise({ try: () => definition.execute(input, context), catch: asToolError })
+                }),
+              // Direct Cordis dispatch bypasses the native step adapter.
+              definition: {
+                ...definition,
+                async execute(input, context) {
+                  await Effect.runPromise(registry.authorizeTool(definition.name), { signal: context.signal })
+                  return definition.execute(input, context)
+                }
+              }
             }, scope)
             registrations.add(remove)
             yield () => {

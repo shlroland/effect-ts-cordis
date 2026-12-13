@@ -68,7 +68,16 @@ export {
   SystemPromptError,
   systemPromptPlugin
 } from "./SystemPrompt.ts"
-export { makeTool, type Tool, type ToolCall, type ToolDefinition, ToolError, type ToolEvents, Tools } from "./Tools.ts"
+export {
+  makeTool,
+  type Tool,
+  type ToolCall,
+  type ToolDefinition,
+  ToolError,
+  type ToolEvents,
+  type ToolPermission,
+  Tools
+} from "./Tools.ts"
 
 export function sessionManagerPlugin(): ReturnType<typeof nativeSessionManagerPlugin>
 export function sessionManagerPlugin(options: DshSessionsOptions): ReturnType<typeof cordisSessions>
@@ -101,3 +110,19 @@ export { compactionRecord } from "./ContextCompaction.ts"
 export { decodeSessionEvent, nativeEventRecord } from "./Session.ts"
 
 export { projectSessionHistory } from "./Session.ts"
+
+export {
+  Approval,
+  ApprovalDecision,
+  type ApprovalRequest,
+  evaluatePermission,
+  Permission,
+  type PermissionEvents,
+  type PermissionPolicy,
+  type PermissionRequest,
+  PermissionRule,
+  PermissionsOptions,
+  permissionsPlugin,
+  type PermissionTarget,
+  permissionVisible
+} from "./plugins/Permissions.ts"
