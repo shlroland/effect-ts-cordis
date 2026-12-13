@@ -225,7 +225,9 @@ export const assemble = (options: AssembleOptions): Context => {
     effect,
     plugin: components.plugin,
     use: components.plugin,
-    inject: (inject, apply) => components.plugin({ inject, apply, name: apply.name || "inject" }),
+    inject(this: Context, inject, apply) {
+      return components.plugin.call(this, { inject, apply, name: apply.name || "inject" })
+    },
     get,
     ...eventsApi
   } satisfies Context
