@@ -1,7 +1,14 @@
 import { Cause, Effect, Exit, Scope } from "effect"
-import type * as Instance from "../../../engine/Instance.ts"
+import * as Instance from "../../../engine/Instance.ts"
 import { Cleanup, CurrentCleanup } from "../../../engine/Instance/internal/current.ts"
-import { collectEffectResult, type CordisDisposable, runDisposable, runImmediate } from "../utils.ts"
+import {
+  collectEffectResult,
+  type CordisDisposable,
+  type CordisEffectResult,
+  isThenable,
+  runDisposable,
+  runImmediate
+} from "../utils.ts"
 import { detachDisposer, ownDisposer, ownsDisposer } from "./disposerOwnership.ts"
 import type { Context } from "./types.ts"
 import { contextRoot } from "./types.ts"
@@ -9,6 +16,40 @@ import { contextRoot } from "./types.ts"
 export type EffectApiOptions = {
   readonly fiber: Instance.Instance
   readonly scope: Scope.Scope
+}
+
+const addDisposer = (fiber: Instance.Instance, cleanup: Scope.Scope) => (finalize: CordisDisposable) => {
+  Effect.runSync(Scope.addFinalizer(
+    cleanup,
+    runDisposable(finalize).pipe(Effect.catchCause((cause) => {
+      if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
+      return Effect.sync(() => {
+        const current = (fiber as Instance.Instance & { readonly ctx?: Context }).ctx
+        const root = current === undefined ? undefined : current[contextRoot] ?? current
+        root?.logger.error(Cause.squash(cause))
+      })
+    }))
+  ))
+}
+
+/** The load can be interrupted while its JS promise is still producing resources. */
+const releaseLateResult = async (fiber: Instance.Instance, result: unknown) => {
+  const cleanup = Effect.runSync(Scope.make("sequential"))
+  try {
+    await collectEffectResult(result, addDisposer(fiber, cleanup), () => true)
+  } finally {
+    await Effect.runPromise(Scope.close(cleanup, Exit.void))
+  }
+}
+
+const isClosing = (fiber: Instance.Instance, scope: Scope.Scope) =>
+  scope.state._tag === "Closed" || Instance.isDisposeRequested(fiber)
+
+export const adoptPluginResult = (ctx: Context, scope: Scope.Scope, result: unknown): void | PromiseLike<unknown> => {
+  if (result == null) return
+  if (isClosing(ctx.fiber, scope)) return releaseLateResult(ctx.fiber, result)
+  const dispose = ctx.effect(() => result as CordisEffectResult)
+  if (isThenable(dispose)) return dispose
 }
 
 export const createEffectApi =
@@ -46,7 +87,11 @@ export const createEffectApi =
       return finished ? undefined : runImmediate(ownsDisposer(fiber, dispose) ? closeOwned : close)
     }
     // A leaked disposer stays callable, but this fiber's unload skips it.
-    const release = Effect.suspend(() => (detachDisposer(fiber, dispose) ? closeOwned : Effect.void))
+    const release = Effect.suspend(() => {
+      if (!detachDisposer(fiber, dispose)) return Effect.void
+      aborted = true
+      return closeOwned
+    })
     Effect.runSync(Scope.addFinalizer(scope, release))
 
     const settle = () => {
@@ -54,19 +99,11 @@ export const createEffectApi =
       setup.resolve()
     }
     try {
-      const pending = collectEffectResult(execute(cleanup), (finalize) => {
-        Effect.runSync(Scope.addFinalizer(
-          cleanup,
-          runDisposable(finalize).pipe(Effect.catchCause((cause) => {
-            if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
-            return Effect.sync(() => {
-              const current = (fiber as Instance.Instance & { readonly ctx?: Context }).ctx
-              const root = current === undefined ? undefined : current[contextRoot] ?? current
-              root?.logger.error(Cause.squash(cause))
-            })
-          }))
-        ))
-      }, () => aborted || fiber.reload.hasQueued)
+      const pending = collectEffectResult(
+        execute(cleanup),
+        addDisposer(fiber, cleanup),
+        () => aborted || fiber.reload.hasQueued || (isClosing(fiber, scope) && ownsDisposer(fiber, dispose))
+      )
       if (pending === undefined) {
         settle()
         ownDisposer(fiber, dispose)
