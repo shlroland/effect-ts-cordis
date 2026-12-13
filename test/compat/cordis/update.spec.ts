@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import { FiberState } from "../../../packages/core/src/bridge/FiberState.ts"
-import { type CompatContext, createRoot, destroyRoot } from "./harness.ts"
+import { type CompatContext, createRoot, destroyRoot, withRoot } from "./harness.ts"
 
 describe("Update", () => {
   test("skips superseded loads before executing the component", async () => {
@@ -239,6 +239,164 @@ describe("Update", () => {
       await destroyRoot(root)
     }
   })
+
+  test("stores the raw and resolved config after an async listener accepts an update", () =>
+    withRoot(async (root) => {
+      const applied: Array<unknown> = []
+      const received: Array<unknown> = []
+      const mount = await root.plugin({
+        Config: (raw: string) => ({ label: raw.toUpperCase() }),
+        apply(ctx: CompatContext, config: unknown) {
+          applied.push(config)
+          ctx.on("internal/update", async (resolved: unknown) => {
+            await Promise.resolve()
+            received.push(resolved)
+            return "accepted"
+          })
+        }
+      }, "old")
+
+      expect(await mount.update("new")).toBe("accepted")
+      expect(applied).toEqual([{ label: "OLD" }])
+      expect(received).toEqual([{ label: "NEW" }])
+      expect(mount.config).toBe("new")
+      expect(mount.rawConfig).toBe("new")
+      expect(mount.effectiveConfig).toBe(received[0])
+      await mount.restart()
+      expect(applied).toEqual([{ label: "OLD" }, { label: "NEW" }])
+    }))
+
+  for (const firstFinishesLast of [false, true]) {
+    test(`publishes only the latest accepted config (first finishes last: ${firstFinishesLast})`, () =>
+      withRoot(async (root) => {
+        const first = Promise.withResolvers<void>()
+        const second = Promise.withResolvers<void>()
+        const mount = await root.plugin((ctx) => {
+          ctx.on("internal/update", (value: string) => value === "first" ? first.promise : second.promise)
+        }, "initial")
+
+        const older = mount.update("first")
+        const newer = mount.update("second")
+        if (firstFinishesLast) {
+          second.resolve()
+          await newer
+        }
+        first.resolve()
+        await older
+        const current = firstFinishesLast ? "second" : "initial"
+        expect(mount.config).toBe(current)
+        expect(mount.effectiveConfig).toBe(current)
+        second.resolve()
+        await newer
+        expect(mount.config).toBe("second")
+        expect(mount.effectiveConfig).toBe("second")
+      }))
+  }
+
+  for (const accepted of [true, false]) {
+    test(`keeps the latest successful config over a queued reload (accepted: ${accepted})`, () =>
+      withRoot(async (root) => {
+        const loading = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        const applied: Array<string> = []
+        const mount = root.plugin(async (ctx, value: string) => {
+          applied.push(value)
+          if (value !== "initial") return
+          ctx.on("internal/update", async (config: string, next: () => unknown) => {
+            if (config === "queued") return next()
+            if (!accepted) throw new Error("rejected")
+          })
+          loading.resolve()
+          await release.promise
+        }, "initial")
+        await loading.promise
+        const queued = mount.update("queued")
+        try {
+          const latest = Promise.resolve(mount.update("latest"))
+          if (accepted) await latest
+          else await expect(latest).rejects.toThrow("rejected")
+        } finally {
+          release.resolve()
+        }
+        await queued
+        const expected = accepted ? "latest" : "queued"
+        expect(mount.config).toBe(expected)
+        expect(mount.effectiveConfig).toBe(expected)
+        expect(applied).toEqual(["initial", expected])
+      }))
+  }
+
+  test("ignores a delayed next after a newer update has been accepted", () =>
+    withRoot(async (root) => {
+      const release = Promise.withResolvers<void>()
+      const applied: Array<string> = []
+      const mount = await root.plugin((ctx, config: string) => {
+        applied.push(config)
+        ctx.on("internal/update", async (value: string, next: () => unknown) => {
+          if (value !== "delayed") return
+          await release.promise
+          return next()
+        })
+      }, "initial")
+      const older = mount.update("delayed")
+      await mount.update("accepted")
+      release.resolve()
+      await older
+      expect(mount.config).toBe("accepted")
+      expect(mount.effectiveConfig).toBe("accepted")
+      expect(applied).toEqual(["initial"])
+    }))
+
+  test("a delayed next shares a newer running reload's failure", () =>
+    withRoot(async (root) => {
+      const loading = Promise.withResolvers<void>()
+      const fail = Promise.withResolvers<void>()
+      const proceed = Promise.withResolvers<void>()
+      const forwarded = Promise.withResolvers<void>()
+      const mount = await root.plugin(async (ctx, value: string) => {
+        if (value === "latest") {
+          loading.resolve()
+          await fail.promise
+          throw new Error("reload failed")
+        }
+        ctx.on("internal/update", async (config: string, next: () => unknown) => {
+          if (config === "older") await proceed.promise
+          const result = next()
+          if (config === "older") forwarded.resolve()
+          return result
+        })
+      }, "initial")
+      const older = mount.update("older")
+      const latest = mount.update("latest")
+      const results = Promise.allSettled([older, latest])
+      await loading.promise
+      proceed.resolve()
+      await forwarded.promise
+      fail.resolve()
+      expect((await results).map((result) => result.status)).toEqual(["rejected", "rejected"])
+      expect(mount.config).toBe("latest")
+      expect(mount.effectiveConfig).toBeUndefined()
+    }))
+
+  test("does not publish rejected updates or restore effective config after disposal", () =>
+    withRoot(async (root) => {
+      const release = Promise.withResolvers<void>()
+      const mount = await root.plugin((ctx) => {
+        ctx.on("internal/update", async (value: string) => {
+          if (value === "invalid") throw new Error("rejected")
+          await release.promise
+        })
+      }, "initial")
+      await expect(Promise.resolve(mount.update("invalid"))).rejects.toThrow("rejected")
+      expect(mount.config).toBe("initial")
+      expect(mount.effectiveConfig).toBe("initial")
+      const pending = mount.update("late")
+      await mount.dispose()
+      release.resolve()
+      await pending
+      expect(mount.config).toBe("initial")
+      expect(mount.effectiveConfig).toBeUndefined()
+    }))
 
   test("does not restart when a listener accepts an update during loading", async () => {
     const root = await createRoot()
