@@ -112,6 +112,7 @@ export const createComponentRegistry = (
     if (!isCordisComponent(component)) throw invalidComponent()
     const target = forward(component).component
     const parent = this && "fiber" in this ? unwrapShadow(this) : getCtx()
+    if (parent.activeScope?.state._tag === "Closed") throw new Error("cannot mount plugin on inactive context")
     const { graph, config } = componentToGraph(target, parent, value, injectNames(options?.inject))
     const node = graph.nodes[0]
     if (node === undefined) throw new Error("component did not produce a plugin node")
