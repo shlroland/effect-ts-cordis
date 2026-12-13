@@ -40,3 +40,18 @@ test("a failing entry rolls back the child before returning to the caller", asyn
     expect(Effect.runSync(root.fiber.children)).toHaveLength(1)
   })
 })
+
+test("extending with the same instance retains its activation lifetime", async () => {
+  await withRoot(async (root) => {
+    const mounted = await root.plugin((ctx) => {
+      ctx.provide("state", 1)
+    })
+    const before = mounted.ctx.extend({ fiber: mounted.ctx.fiber })
+    before.set("state", 2)
+    expect(root.get("state")).toBe(2)
+    await mounted.restart()
+    expect(() => before.set("state", 3)).toThrow("inactive context")
+    expect(() => before.use(() => {})).toThrow("inactive context")
+    expect(root.get("state")).toBe(1)
+  })
+})
