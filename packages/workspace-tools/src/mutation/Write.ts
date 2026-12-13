@@ -1,5 +1,6 @@
 import { makeTool } from "@etsc/agent-runtime"
 import { Schema } from "effect"
+import type { FilePermission } from "../workspace/Permission.ts"
 import type { MutateFile } from "./FileMutation.ts"
 
 const WriteInput = Schema.Struct({
@@ -7,8 +8,9 @@ const WriteInput = Schema.Struct({
   content: Schema.String
 })
 
-export const makeWriteTool = (cwd: string, mutate: MutateFile) =>
+export const makeWriteTool = (cwd: string, mutate: MutateFile, permission: FilePermission) =>
   makeTool({
+    permission,
     name: "write",
     description:
       `Create or completely replace a UTF-8 file. Paths are relative to ${cwd} or absolute. Creates missing parent directories.`,

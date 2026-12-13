@@ -54,6 +54,19 @@ The plugin appends the baseline and subsequent changes as session context messag
 
 Omit `instructions` when automatic discovery is enough. The defaults are `maxFileBytes = 16384` per file and `maxTotalBytes = 65536` for the active rendered rules. A missing configured file or a budget violation fails instruction plugin startup. During a session, the plugin logs and skips sections that exceed the remaining total budget. Invalid or oversized individual instruction files fail request preparation until corrected.
 
+## Permission targets
+
+Enable the [runtime permissions plugin](../agent-runtime/README.md#tool-permissions) to evaluate the following actions.
+
+| Tool            | Action   | Resource                                                                                     |
+| --------------- | -------- | -------------------------------------------------------------------------------------------- |
+| `read`          | `read`   | Canonical absolute path                                                                      |
+| `write`, `edit` | `edit`   | Canonical destination, including missing components below an existing directory              |
+| `search`        | `search` | File or directory passed to ripgrep                                                          |
+| `shell`         | `shell`  | Full command, with the canonical working directory included in the request and session grant |
+
+A path outside the workspace root also requires `external_directory` for the same absolute target. A standalone tool configured with its own `cwd` uses that directory as the root. Configure search separately because an approved directory search can reveal matching lines from any included file. An approved command runs with host access. Use operating system isolation for untrusted processes. The policy controls tool dispatch. Host-side discovery of configured instructions remains a trusted operation.
+
 ## File tools
 
 `read({ path, offset?, limit? })` accepts relative or absolute paths. Offset starts at 1; offset and limit must be positive integers. Relative paths resolve against the fixed configured cwd. No shell expansion is performed. Absolute paths and symlinks follow the supplied filesystem's rules; cwd does not enforce confinement.

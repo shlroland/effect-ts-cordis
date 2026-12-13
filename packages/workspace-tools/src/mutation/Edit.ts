@@ -1,5 +1,6 @@
 import { makeTool } from "@etsc/agent-runtime"
 import { Schema } from "effect"
+import type { FilePermission } from "../workspace/Permission.ts"
 import { applyEdits, EditChange } from "./EditText.ts"
 import type { MutateFile } from "./FileMutation.ts"
 
@@ -14,8 +15,9 @@ const EditInput = Schema.Struct({
     || "Provide a non-empty edits array or both oldText and newText"
 }))
 
-export const makeEditTool = (cwd: string, mutate: MutateFile) =>
+export const makeEditTool = (cwd: string, mutate: MutateFile, permission: FilePermission) =>
   makeTool({
+    permission,
     name: "edit",
     description:
       `Edit an existing UTF-8 file. Paths are relative to ${cwd} or absolute. Pass edits as a list of oldText/newText pairs. Each oldText must identify a unique, non-overlapping region of the original file. Use an empty newText to delete the match.`,

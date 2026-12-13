@@ -1,7 +1,8 @@
 import { makeTool, ToolError, Tools } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Context, Effect, Layer, Schema } from "effect"
-import { Workspace, workspaceDependencies } from "../workspace/Workspace.ts"
+import { makeWorkspacePermission } from "../workspace/Permission.ts"
+import { workspaceDependencies } from "../workspace/Workspace.ts"
 import { Ripgrep } from "./Ripgrep.ts"
 
 const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
@@ -32,7 +33,7 @@ export const plugin = (entry: { readonly config?: unknown }) =>
         .decodeUnknownEffect(
           Options
         )(entry.config === undefined ? {} : entry.config)
-    const cwd = configuredCwd ?? (yield* Workspace).cwd
+    const { cwd, file } = yield* makeWorkspacePermission(configuredCwd)
     const tools = yield* Tools
     const services = yield* Layer.build(Ripgrep.layer({ cwd, rgPath, timeoutMs })).pipe(
       Effect.mapError((error) => new ToolError({ message: error.message }))
@@ -40,6 +41,7 @@ export const plugin = (entry: { readonly config?: unknown }) =>
     const ripgrep = Context.get(services, Ripgrep)
     yield* tools.register(makeTool({
       name: "search",
+      permission: file("search"),
       description:
         `Search file contents in ${cwd} with a ripgrep regular expression, or exact text with literal. Narrow with path or glob. Returns up to ${maxMatches} matching lines with paths and 1-based line numbers for read.`,
       inputSchema: Schema.toStandardSchemaV1(SearchInput),
