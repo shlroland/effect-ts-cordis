@@ -87,7 +87,10 @@ test("parallel reads append applicable instructions once after all results and p
       batches.push([read("a", "app/a.ts"), read("b", "app/a.ts")], [read("c", "app/a.ts")])
       yield* run()
       expect(requests).toHaveLength(3)
-      expect(requests[0]?.map((message) => message.role)).toEqual(["system", "user", "user"])
+      expect(requests[0]?.map((message) => message.role)).toEqual(["system", "user"])
+      expect(requests[0]?.[1]).toMatchObject({
+        content: [{ text: "Inspect" }, { text: expect.stringContaining("Base rule") }]
+      })
       expect(requests[0]).toEqual(requests[1]?.slice(0, requests[0]?.length))
       expect(requests[1]).toEqual(requests[2]?.slice(0, requests[1]?.length))
       expect(requests[1]?.slice(-3).map((message) => message.role)).toEqual(["assistant", "tool", "user"])

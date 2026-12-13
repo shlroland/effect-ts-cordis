@@ -43,6 +43,7 @@ export {
   ContextMessages,
   contextMessagesPlugin,
   type ContextProvider,
+  type InputContextProvider,
   type PrepareContext
 } from "./ContextMessages.ts"
 export { type Inbox, type InboxTarget, makeInbox, type PendingMessage, PendingMessageId } from "./Inbox.ts"

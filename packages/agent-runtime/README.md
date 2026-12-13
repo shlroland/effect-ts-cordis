@@ -35,4 +35,8 @@ export const environment = Plugin.gen(function*() {
 }).pipe(Plugin.requires(ContextMessages))
 ```
 
-For an individual notification, call `yield* session.enqueueContext({ source: "build", text: "Build finished." })`. The next step commits queued notifications after provider updates. Refreshing the same step leaves new notifications queued. Each enqueue represents one delivery, even for identical text. Pending notifications live in memory until the session commits them. The model receives the text as a user-role message. The session log also retains the source and metadata.
+For context tied to a new user input, register an `InputContextProvider` with `{ name, order, onInput }`. The handler receives `{ sessionId, text }` once per admitted input, including steering. Return text to contribute a one-time context message or `undefined` to skip the input. These messages join the same commit as state updates. Request refreshes and session replay never expand previous inputs.
+
+For an individual notification, call `yield* session.enqueueContext({ source: "build", text: "Build finished." })`. The next step commits queued notifications after provider updates. Refreshing the same step leaves new notifications queued. Each enqueue represents one delivery, even for identical text. Pending notifications live in memory until the session commits them.
+
+`toPrompt` groups adjacent user inputs and context messages into one `user` message with an ordered text part per entry. Each context part is wrapped in `<context>` tags. The source and metadata stay in the session log. Assistant messages and their tool results separate groups. Adapters for models that require plain strings should join the text parts in order with a separator.

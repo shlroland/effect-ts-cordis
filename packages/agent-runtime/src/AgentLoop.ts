@@ -70,14 +70,19 @@ export const agentLoopPlugin = () =>
     const runStep = Effect.fnUntraced(function*(
       { session, provider, model, reasoningEffort, maxSteps }: RunTurnOptions,
       turnId: TurnId,
-      step: number
+      step: number,
+      inputs: ReadonlyArray<string>
     ) {
       const onOutput = yield* TurnOutput
       const instructions = yield* systemPrompt.assemble({ sessionId: session.id, provider, model })
       const stepTools = yield* tools.snapshot
       const buildRequest = Effect.fnUntraced(function*(drain: boolean): Effect.fn.Return<LlmRequest, SessionError> {
         const history = yield* session.contextHistory
-        const messages = yield* contextMessages.prepare({ sessionId: session.id, history })
+        const messages = yield* contextMessages.prepare({
+          sessionId: session.id,
+          history,
+          ...(drain ? { inputs } : {})
+        })
         const committed = yield* session.commitContext(messages, { drain })
         const prompt = toPrompt([...history, ...committed])
         return {
@@ -264,15 +269,16 @@ export const agentLoopPlugin = () =>
 
     const runSteps = Effect.fnUntraced(function*(options: RunTurnOptions, turnId: TurnId) {
       const { session, takeSteering, maxSteps } = options
+      let inputs: ReadonlyArray<string> = [options.text]
       for (let step = 1;; step++) {
-        const { text, hasToolCalls } = yield* Effect.scoped(runStep(options, turnId, step))
+        const { text, hasToolCalls } = yield* Effect.scoped(runStep(options, turnId, step, inputs))
         const result = yield* events.bail("etsc/agent/finish-step", { session, turnId, step, text, hasToolCalls })
         const decision: StepDecision | undefined = Option.isSome(result) && isStepDecision(result.value)
           ? result.value
           : undefined
         if (decision?.action === "end" || step === maxSteps) return text
         const finishing = !hasToolCalls && decision?.action !== "continue"
-        const steering = takeSteering !== undefined
+        inputs = takeSteering !== undefined
           ? yield* takeSteering(finishing).pipe(
             Effect.tap((messages) =>
               Effect.forEach(messages, (text) => session.append({ kind: "user", text }), { discard: true })
@@ -280,7 +286,7 @@ export const agentLoopPlugin = () =>
             Effect.uninterruptible
           )
           : []
-        if (finishing && steering.length === 0) {
+        if (finishing && inputs.length === 0) {
           return text
         }
       }

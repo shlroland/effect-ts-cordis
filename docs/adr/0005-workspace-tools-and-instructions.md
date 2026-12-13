@@ -105,3 +105,11 @@ ContextMessages 的生命周期跟随 AgentLoop 插件，服务只保存按名�
 同一步内的 refreshRequest 重新检查声明式状态，后到的通知等下一步处理。通知的消费以会话写入成功为准。模型调用失败时，重试可复用已提交的历史。进程退出会丢失尚未提交的内存通知。已提交的通知遵循与其他历史消息相同的压缩和回退规则。
 
 实现见 [ContextMessages](../../packages/agent-runtime/src/ContextMessages.ts)、[Session](../../packages/agent-runtime/src/Session.ts) 和 [AgentLoop](../../packages/agent-runtime/src/AgentLoop.ts)。[上下文测试](../../test/agent/context-messages.test.ts) 覆盖 Provider 失败、写入失败、并发投递、重复刷新和跨会话隔离。
+
+## 11. 在模型请求中合并相邻的 user 消息
+
+有些聊天模板要求 user 和 assistant 交替出现。用户输入后注入工作区指令、连续投递多条通知，或在失败的 Turn 之后继续输入，都可能产生相邻的 user 消息。Session 需要保留每个事件的来源、版本和投递语义，所以只在 [toPrompt](../../packages/agent-runtime/src/AgentPrompt.ts) 构建模型请求时合并。
+
+每个事件对应一个独立的 TextPart。用户输入保持原样，自动注入的正文用 `<context>` 标记，内部 source 和 metadata 留在会话中。标记帮助模型区分内容，不赋予额外权限。仅支持字符串的适配器需要按顺序拼接各段并加上分隔符。
+
+分组以模型可见的消息为准。没有生成可见回复的失败记录不会打断分组。遇到可见的 assistant 消息就结束当前分组。工具结果按调用 ID 和名称与对应的调用配对，后续上下文在整组结果之后另起一条 user 消息。

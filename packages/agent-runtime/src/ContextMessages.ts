@@ -6,6 +6,8 @@ import { type ContextMessage, SessionError, type SessionEvent } from "./Session.
 export interface PrepareContext {
   readonly sessionId: string
   readonly history: ReadonlyArray<SessionEvent>
+  /** Newly admitted inputs only. Absent on request refresh and history replay. */
+  readonly inputs?: ReadonlyArray<string>
 }
 
 export type ContextChange =
@@ -20,8 +22,19 @@ export interface ContextProvider {
   readonly render?: (change: ContextChange) => string
 }
 
+export interface InputContextProvider {
+  readonly name: string
+  readonly order: number
+  readonly onInput: (input: {
+    readonly sessionId: string
+    readonly text: string
+  }) => Effect.Effect<string | undefined, SessionError>
+}
+
+type Provider = ContextProvider | InputContextProvider
+
 export const ContextMessages = Plugin.service("@etsc/agent-runtime/ContextMessages")<{
-  readonly register: (provider: ContextProvider) => Effect.Effect<void, SessionError, Scope.Scope>
+  readonly register: (provider: Provider) => Effect.Effect<void, SessionError, Scope.Scope>
   readonly prepare: (context: PrepareContext) => Effect.Effect<ReadonlyArray<ContextMessage>, SessionError>
 }>()
 
@@ -55,9 +68,9 @@ export const contextMessagesPlugin = () =>
   Plugin.effect(ContextMessages, function*() {
     const digest = yield* Effect.provide(Digest.Digest, Digest.layerWebCrypto)
     const encoder = new TextEncoder()
-    const providers = new Map<string, ContextProvider>()
+    const providers = new Map<string, Provider>()
 
-    const register = (provider: ContextProvider) =>
+    const register = (provider: Provider) =>
       Effect.acquireRelease(
         Effect.gen(function*() {
           const { name, order } = provider
@@ -75,6 +88,13 @@ export const contextMessagesPlugin = () =>
       const visible = visibleVersions(context.history)
       const messages: Array<ContextMessage> = []
       for (const provider of ordered) {
+        if ("onInput" in provider) {
+          for (const input of context.inputs ?? []) {
+            const text = yield* provider.onInput({ sessionId: context.sessionId, text: input })
+            if (text !== undefined) messages.push({ kind: "context", source: provider.name, text, delivery: "once" })
+          }
+          continue
+        }
         const current = yield* provider.prepare(context)
         const previous = visible.get(provider.name)
         const changes: Array<{ path: string; version: string | null }> = []

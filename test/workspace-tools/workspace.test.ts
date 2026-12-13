@@ -8,6 +8,7 @@ import { LanguageModel } from "effect/ai"
 import { join } from "node:path"
 import { layer } from "../../packages/loader/src/Live.ts"
 import { modelStream } from "../agent/model-stream.ts"
+import { awaitProfile } from "./profile.ts"
 
 test("one profile supplies the workspace to every tool and instructions to the first model request", () =>
   Effect.runPromise(
@@ -89,6 +90,7 @@ config = { rgPath = ${JSON.stringify(rgPath)} }
         profileDir,
         installAnchor: join(import.meta.dir, "../../packages/workspace-tools/package.json")
       })
+      yield* awaitProfile(launched.root)
       const workspace = yield* launched.registry.get(Workspace)
       expect(workspace).toEqual({ cwd: yield* fs.realPath(cwd), root: yield* fs.realPath(root) })
       const tools = yield* launched.registry.get(Tools)
@@ -101,12 +103,12 @@ config = { rgPath = ${JSON.stringify(rgPath)} }
           modelStream(Effect.sync(() => {
             expect(tools.map(({ name }) => name).sort()).toEqual(["edit", "read", "search", "shell", "write"])
             expect(prompt.content[0]).toMatchObject({ role: "system", content: "Runtime instructions." })
-            expect(prompt.content[1]).toMatchObject({ role: "user", content: [{ text: "Inspect the project." }] })
-            expect(prompt.content[2]).toMatchObject({
+            expect(prompt.content).toHaveLength(2)
+            expect(prompt.content[1]).toMatchObject({
               role: "user",
-              content: [{
+              content: [{ text: "Inspect the project." }, {
                 text: [
-                  "## Project instructions from \"AGENTS.md\"",
+                  "<context>\n## Project instructions from \"AGENTS.md\"",
                   "Root convention.",
                   "## Project instructions from \"app/CLAUDE.md\"",
                   "Application convention.",
@@ -115,7 +117,7 @@ config = { rgPath = ${JSON.stringify(rgPath)} }
                   "## Project instructions from \"GEMINI.md\"",
                   "Gemini convention.",
                   "## Project instructions from \".github/copilot-instructions.md\"",
-                  "Copilot convention."
+                  "Copilot convention.\n</context>"
                 ].join("\n\n")
               }]
             })

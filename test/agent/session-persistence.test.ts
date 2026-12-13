@@ -132,15 +132,19 @@ test("failed model responses survive reopening without replaying partial output 
           generateText: () => Effect.die("Expected a streaming request"),
           streamText: ({ prompt }) =>
             modelStream(Effect.sync(() => {
-              expect(prompt.content).toMatchObject([
+              const inputs = [
                 "Stream error",
                 "Stream length",
                 "Context overflow",
                 "Tool stream ended early",
                 "Buffered length",
                 "Continue"
-              ].map((text) => ({ role: "user", content: [{ type: "text", text }] })))
-              expect(prompt.content).toHaveLength(6)
+              ]
+              expect(prompt.content).toMatchObject([{
+                role: "user",
+                content: inputs.map((text) => ({ type: "text", text }))
+              }])
+              expect(prompt.content).toHaveLength(1)
               return [{ type: "text-delta", id: "reply", delta: "Recovered" }]
             }))
         })
@@ -219,10 +223,9 @@ for (const compression of ["none", "zstd"] as const) {
             streamText: ({ prompt }) =>
               modelStream(Effect.sync(() => {
                 expect(prompt.content).toMatchObject([
-                  { role: "user", content: [{ text: "A" }] },
-                  { role: "user", content: [{ text: "C" }] }
+                  { role: "user", content: [{ text: "A" }, { text: "C" }] }
                 ])
-                expect(prompt.content).toHaveLength(2)
+                expect(prompt.content).toHaveLength(1)
                 return [{ type: "text-delta", id: "reply", delta: "Done" }]
               }))
           })

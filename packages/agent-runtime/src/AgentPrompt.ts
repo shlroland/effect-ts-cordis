@@ -1,12 +1,26 @@
 import { Prompt } from "effect/ai"
 import type { SessionEvent } from "./Session.ts"
+
 type AssistantEvent = Extract<SessionEvent, { kind: "assistant" }>
 type ToolResultEvent = Extract<SessionEvent, { kind: "tool-result" }>
 const incompleteToolCall = "Tool call did not complete"
+
+function contextPart(text: string) {
+  const body = text.replace(/<(?=\/?context(?:\s|>))/g, "&lt;")
+  return Prompt.textPart({ text: `<context>\n${body}\n</context>` })
+}
+
 export function toPrompt(history: ReadonlyArray<SessionEvent>): Prompt.Prompt {
   const messages: Array<Prompt.Message> = []
+  let userParts: Array<Prompt.TextPart> = []
   let assistant: AssistantEvent | undefined
   const results = new Map<string, ToolResultEvent>()
+
+  function flushUser() {
+    if (userParts.length === 0) return
+    messages.push(Prompt.userMessage({ content: userParts }))
+    userParts = []
+  }
 
   function flushAssistant() {
     if (assistant === undefined) return
@@ -16,7 +30,10 @@ export function toPrompt(history: ReadonlyArray<SessionEvent>): Prompt.Prompt {
     for (const { id, name, input } of calls) {
       content.push(Prompt.toolCallPart({ id, name, params: input, providerExecuted: false }))
     }
-    if (content.length > 0) messages.push(Prompt.assistantMessage({ content }))
+    if (content.length > 0) {
+      flushUser()
+      messages.push(Prompt.assistantMessage({ content }))
+    }
     if (calls.length > 0) {
       messages.push(Prompt.toolMessage({
         content: calls.map(({ id, name }) => {
@@ -40,14 +57,12 @@ export function toPrompt(history: ReadonlyArray<SessionEvent>): Prompt.Prompt {
     switch (event.kind) {
       case "context-batch":
         flushAssistant()
-        for (const { text } of event.messages) {
-          messages.push(Prompt.userMessage({ content: [Prompt.textPart({ text })] }))
-        }
+        for (const { text } of event.messages) userParts.push(contextPart(text))
         break
       case "context":
       case "user":
         flushAssistant()
-        messages.push(Prompt.userMessage({ content: [Prompt.textPart({ text: event.text })] }))
+        userParts.push(event.kind === "context" ? contextPart(event.text) : Prompt.textPart({ text: event.text }))
         break
       case "assistant":
         flushAssistant()
@@ -65,5 +80,6 @@ export function toPrompt(history: ReadonlyArray<SessionEvent>): Prompt.Prompt {
     }
   }
   flushAssistant()
+  flushUser()
   return Prompt.fromMessages(messages)
 }

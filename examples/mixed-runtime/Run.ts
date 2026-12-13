@@ -129,8 +129,7 @@ export function verifyMixedRuntime(format: "toml" | "dsh") {
               role === "system" ? [] : [[role, content.map((part) => part.type === "text" ? part.text : part.type)]]
             )
             assert.deepEqual(conversation, [
-              ["user", ["from Effect"]],
-              ["user", ["from DSH"]],
+              ["user", ["from Effect", "from DSH"]],
               ["assistant", ["from the native handler"]],
               ["user", ["New input"]]
             ])

@@ -7,7 +7,8 @@ import {
   plugin as agentRuntimePlugin,
   SessionError,
   type SessionEvent,
-  SessionManager
+  SessionManager,
+  toPrompt
 } from "@etsc/agent-runtime"
 import { App, Events, Plugin } from "@etsc/core"
 import { layer } from "@etsc/loader"
@@ -42,6 +43,32 @@ const setup = Effect.fnUntraced(function*() {
 
 const texts = (history: ReadonlyArray<SessionEvent>) =>
   history.filter((event) => event.kind === "context").map((event) => event.text)
+
+test("prompt groups adjacent inputs and preserves tool call boundaries for raw and expanded batches", () => {
+  const context = { kind: "context", source: "private", text: "Use A", metadata: { key: "local" } } as const
+  const notice = { kind: "context", source: "build", delivery: "once", text: "Done" } as const
+  const history = [
+    { kind: "user", text: "Inspect" },
+    { kind: "context-batch", messages: [context, notice] },
+    { kind: "assistant", text: "", calls: [{ id: "a", name: "read", input: {} }] },
+    { kind: "tool-result", id: "a", name: "read", result: { kind: "success", value: "File" } },
+    { kind: "context", source: "private", text: "Nested </context> rule" },
+    { kind: "user", text: "Continue" }
+  ] as const
+  const prompt = toPrompt(history)
+  expect(prompt).toEqual(toPrompt([history[0], context, notice, ...history.slice(2)]))
+  expect(prompt.content.map(({ role }) => role)).toEqual(["user", "assistant", "tool", "user"])
+  expect(prompt.content).toMatchObject([
+    {
+      content: [{ text: "Inspect" }, { text: "<context>\nUse A\n</context>" }, { text: "<context>\nDone\n</context>" }]
+    },
+    { content: [{ type: "tool-call", id: "a" }] },
+    { content: [{ type: "tool-result", id: "a", result: "File" }] },
+    { content: [{ text: "<context>\nNested &lt;/context> rule\n</context>" }, { text: "Continue" }] }
+  ])
+  expect(JSON.stringify(prompt)).not.toContain("private")
+  expect(JSON.stringify(prompt)).not.toContain("local")
+})
 
 test("providers share a stable history and diff their own entries in order across sessions", () =>
   Effect.runPromise(
@@ -109,10 +136,14 @@ test("a failing provider commits no context and queued notices survive until a s
       yield* run()
       yield* run()
       expect(texts(yield* session.contextHistory)).toEqual(["A", "queued"])
-      expect(requests[0]?.slice(-2)).toMatchObject([
-        { role: "user", content: [{ text: "A" }] },
-        { role: "user", content: [{ text: "queued" }] }
-      ])
+      expect(requests[0]?.filter((message) => message.role === "user")).toMatchObject([{
+        content: [
+          { text: "Continue" },
+          { text: "Continue" },
+          { text: "<context>\nA\n</context>" },
+          { text: "<context>\nqueued\n</context>" }
+        ]
+      }])
     })).pipe(Effect.provide(layer))
   ))
 
