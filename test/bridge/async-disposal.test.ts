@@ -53,6 +53,28 @@ for (const timing of ["at unload", "during another cleanup", "during generator c
   })
 }
 
+test("dependency withdrawal stops a generator whose pending yield finishes during child cleanup", async () => {
+  await withRoot(async (root) => {
+    const withdraw = root.provide("db", "ready")
+    const parent = await root.inject(["db"], () => {})
+    const allowYield = Promise.withResolvers<void>()
+    const order: Array<string> = []
+    const ready = parent.ctx.effect(async function*() {
+      await allowYield.promise
+      yield () => {
+        order.push("closed")
+      }
+      order.push("continued")
+    })
+    await parent.ctx.plugin(() => async () => {
+      allowYield.resolve()
+      await ready
+    })
+    await withdraw()
+    expect(order).toEqual(["closed"])
+  })
+})
+
 test("a plugin can finish after unload and still release its returned resource once", async () => {
   await withRoot(async (root) => {
     const started = Promise.withResolvers<void>()

@@ -42,8 +42,9 @@ const releaseLateResult = async (fiber: Instance.Instance, result: unknown) => {
   }
 }
 
+// Withdrawal enters Unloading before child cleanup, while the parent's scope is still open.
 const isClosing = (fiber: Instance.Instance, scope: Scope.Scope) =>
-  scope.state._tag === "Closed" || Instance.isDisposeRequested(fiber)
+  scope.state._tag === "Closed" || Instance.isDisposeRequested(fiber) || Effect.runSync(fiber.status) === "Unloading"
 
 export const adoptPluginResult = (ctx: Context, scope: Scope.Scope, result: unknown): void | PromiseLike<unknown> => {
   if (result == null) return
