@@ -1,0 +1,123 @@
+---
+title: 系统提示词
+description: 组合应用指令、插件片段和会话规则，预览每个模型步骤使用的系统提示词。
+---
+
+笔记助手有一条通用规则，引用笔记时要保留原始键名。保存插件还希望模型在覆盖笔记前先确认。进入只读会话后，又需要提醒模型不要请求写入。
+
+`SystemPrompt` 让应用和插件分别维护这些指令。每个模型步骤开始时，`AgentLoop` 用当前会话和模型信息组装一次提示词。插件卸载后，它注册的片段会从后续请求中消失。
+
+## 先看模型会收到什么
+
+在仓库根目录运行下面的示例。它只启动 `systemPromptPlugin`，在本地预览文本，无需 API Key。
+
+```sh
+bun examples/quickstart/system-prompt/Run.ts
+```
+
+```text
+You are a notes assistant.
+
+Quote note keys exactly.
+
+Confirm before overwriting a note.
+
+This session is read-only. Do not request writes.
+
+Answer in one sentence. Model: deepseek-flash.
+After scope close: original prompt restored.
+```
+
+前五段是为只读会话组装的系统提示词。最后一行是程序的检查结果，表示临时片段已移除。示例还为编辑会话组装了一次提示词，断言其中没有只读指令。
+
+## 给指令选择合适的位置
+
+| 组装顺序 | 本例中的内容 | 配置位置 |
+| --- | --- | --- |
+| 1 | 笔记助手的角色 | `personaPrefix` |
+| 2 | 保留原始键名 | `systemPrompt` |
+| 3 | 覆盖前确认、只读会话限制 | 插件通过 `register` 注册的片段 |
+| 4 | 回复格式和当前模型名 | `personaSuffix` |
+
+`assemble` 会去掉每段首尾的空白，跳过空段，再用一个空行连接剩余内容。`order` 只控制注册片段之间的先后顺序。即使设成负数，片段也排在基础指令之后。顺序决定文本的位置，冲突的规则仍需由应用协调。
+
+## 注册静态和动态片段
+
+```ts title="examples/quickstart/system-prompt/Run.ts"
+import { SystemPrompt, systemPromptPlugin } from "@etsc/agent-runtime"
+import { App } from "@etsc/core"
+import { Console, Effect } from "effect"
+import assert from "node:assert/strict"
+
+const config = {
+  personaPrefix: "You are a notes assistant.",
+  systemPrompt: "Quote note keys exactly.",
+  personaSuffix: "Answer in one sentence. Model: {{model}}."
+}
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const app = yield* App.launch(systemPromptPlugin(config))
+  const prompt = yield* app.registry.get(SystemPrompt)
+  const context = { sessionId: "review", provider: "deepseek", model: "deepseek-flash" }
+  const base = yield* prompt.assemble(context)
+  const readOnly = "This session is read-only. Do not request writes."
+  const policy = "Confirm before overwriting a note."
+
+  yield* Effect.scoped(Effect.gen(function*() {
+    yield* prompt.register({
+      name: "notes/session",
+      order: 20,
+      text: ({ sessionId }) => Effect.succeed(sessionId === "review" ? readOnly : "")
+    })
+    yield* prompt.register({ name: "notes/overwrite", order: 10, text: policy })
+
+    const review = yield* prompt.assemble(context)
+    const edit = yield* prompt.assemble({ ...context, sessionId: "edit" })
+    assert.ok(review.includes([policy, readOnly].join("\n\n")))
+    assert.equal(edit, review.replace(readOnly + "\n\n", ""))
+    yield* Console.log(review)
+  }))
+
+  assert.equal(yield* prompt.assemble(context), base)
+  yield* Console.log("After scope close: original prompt restored.")
+}))
+
+await Effect.runPromise(program)
+```
+
+`notes/overwrite` 是固定文本。它后注册，但 `order` 为 10，所以排在 20 的 `notes/session` 前面。相同顺序的片段按注册先后排列。若插件并发启动且文案顺序有要求，给它们指定不同的 `order`。
+
+`notes/session` 的 `text` 是返回 Effect 的函数。每次组装都会重新调用它。示例用 `review` 和 `edit` 两个测试标识展示上下文差异。实际应用可以用 `sessionId` 查询会话策略，没有附加要求时返回空字符串。
+
+注册挂在当前 Scope 上。示例关闭内层 Scope 后，基础配置仍然有效。在插件初始化时注册片段，就会随[插件生命周期](/zh/docs/lifecycle)自动清理。同一份 `SystemPrompt` 服务上的注册对所有使用它的会话可见。要限定到某个会话，应在动态函数中判断上下文。
+
+## 接入现有 Agent
+
+在[快速开始](/zh/docs/quickstart)中，完整的 `plugin()` 已包含提示词服务。把原来的启动代码换成下面的片段，并从 `@etsc/agent-runtime` 导入 `SystemPrompt`。
+
+```ts
+const app = yield* App.launch(Plugin.mergeAll(
+  memorySessionPersistencePlugin(),
+  plugin({ config: { systemPrompt: "Keep answers concise." } })
+))
+const prompt = yield* app.registry.get(SystemPrompt)
+yield* prompt.register({
+  name: "uppercase/reply",
+  order: 10,
+  text: "When using uppercase, return only the tool result."
+})
+```
+
+保持这段代码与后续 `agent.send` 在同一个外层 Scope 中。调用 `agent.send` 时，无需手动把系统指令拼到用户消息里。`AgentLoop` 传入 `sessionId`、`provider` 和 `model`，把非空的组装结果放到对话上下文之前。一轮中模型请求工具后，下一步会再次组装。动态片段中的远端查询也会重复执行。
+
+直接使用 [`llm.generate` 或 `llm.stream`](/zh/docs/providers) 时，由调用方组装提示词并传入请求。要在发送前检查文本，可以在创建 Agent 后执行 `yield* prompt.assemble({ sessionId: agent.session.id, provider: "deepseek", model })`。预览会单独执行一次动态函数。
+
+## 排查缺失或重复的指令
+
+- **变量没有被替换**。只有 `personaPrefix` 和 `personaSuffix` 支持 `{{sessionId}}`、`{{provider}}` 和 `{{model}}`。变量名要精确匹配。`systemPrompt` 和静态片段中的占位符会原样保留。
+- **组装失败**。引用未知变量或缺少上下文值会产生 `SystemPromptError`。手动调用 `assemble()` 时，记得传入模板引用的字段。动态片段失败也会使本次组装失败。
+- **注册失败**。同一服务中的片段名必须唯一，`order` 必须是有限数值。使用 `notes/overwrite` 这样的名称能降低不同插件重名的概率。
+
+提示词能告诉模型只读会话的规则。要确保写入被拒绝，还需在[工具执行前](/zh/docs/tools)或存储层检查权限。
+
+接下来，跟着 [AgentLoop 执行一轮对话](/zh/docs/agent-loop)，看看运行时何时会重新组装提示词。
