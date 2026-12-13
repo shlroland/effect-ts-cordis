@@ -23,6 +23,7 @@ import {
   contextIsolate,
   contextRoot,
   type ExtendMeta,
+  type IsolateRecord,
   type MixinEntry
 } from "./types.ts"
 
@@ -45,7 +46,7 @@ export const assemble = (options: AssembleOptions): Context => {
       readonly activeScope?: Scope.Scope | undefined
       readonly mountSettings?: typeof mountSettings
       readonly parentContext: Context
-      readonly isolateRecord?: Record<string, symbol>
+      readonly isolateRecord?: IsolateRecord
     }
   ): Context => {
     const nextFiber = next.fiber ?? fiber
@@ -215,7 +216,7 @@ export const assemble = (options: AssembleOptions): Context => {
           writable: true,
           configurable: true
         }
-      }) as Record<string, symbol>
+      }) as IsolateRecord
       return reassemble({
         parentContext: unwrapShadow(this),
         mountSettings: MountSettings.isolate(this.mountSettings, name, realm),
