@@ -145,7 +145,12 @@ const makePlugin = (loadOptions: Effect.Effect<CompactionOptions, Schema.SchemaE
           const event = yield* Effect.fromResult(decodeSessionEvent(record.data)).pipe(
             Effect.mapError((e) => invalid(e.message))
           )
-          turnRecords.push(`Record ${record.seq}: ${JSON.stringify(event)}`)
+          const visible = event.kind === "context-batch"
+            ? { kind: event.kind, messages: event.messages.map(({ text }) => ({ text })) }
+            : event.kind === "context"
+            ? { kind: event.kind, text: event.text }
+            : event
+          turnRecords.push(`Record ${record.seq}: ${JSON.stringify(visible)}`)
           if (event.kind === "assistant") {
             identifiers.push(...(event.calls ?? []).map((call) => `${call.id}=${call.name}`))
           }

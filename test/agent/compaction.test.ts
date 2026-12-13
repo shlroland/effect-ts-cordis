@@ -110,10 +110,15 @@ test("manual compaction merges old summaries, retains raw history, drives model 
     const seen: Array<string> = []
     const model = yield* summaryModel("Retained goal and decisions", (p) => seen.push(JSON.stringify(p)))
     yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    yield* session.enqueueContext({ source: "notice", text: "Remember this", metadata: { id: "local-only" } })
+    yield* session.commitContext([{ kind: "context", source: "local", text: "Project rule" }], { drain: true })
     yield* addTurn(session, "A".repeat(500))
     yield* addTurn(session, "B".repeat(500))
     const raw = yield* session.history
     expect((yield* compact.compact(session, request, budget)).kind).toBe("committed")
+    expect(seen[0]).toContain("Project rule")
+    expect(seen[0]).toContain("Remember this")
+    expect(seen[0]).not.toContain("local-only")
     expect(yield* session.history).toEqual(raw)
     expect(yield* session.contextHistory).toHaveLength(3)
     yield* addTurn(session, "C".repeat(500))

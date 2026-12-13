@@ -46,9 +46,13 @@ id = "shell"
 name = "@etsc/workspace-tools/shell"
 ```
 
-The instructions plugin registers text with `SystemPrompt` at startup. It walks from `root` to `cwd`, taking `AGENTS.md` or falling back to `CLAUDE.md` in each directory. It then adds project Cursor `.mdc` rules under `.cursor/rules` with `alwaysApply: true` and any explicitly listed `instructions` in order. Listed paths resolve from the workspace root. Each source is labeled in the prompt, and a file that resolves to the same path is included once. Instruction files must resolve inside the workspace root.
+The instructions plugin validates the baseline at startup. It walks from `root` to `cwd`, taking `AGENTS.md` or falling back to `CLAUDE.md` in each directory. It includes Cursor `.cursor/rules/**/*.mdc` with `alwaysApply: true`, Claude `.claude/rules/**/*.md` without a `paths` filter and explicitly listed Markdown files in order. Paths resolve from the workspace root. Each source is labeled and deduplicated by its real path inside the root.
 
-Omit `instructions` when automatic discovery is enough. The defaults are `maxFileBytes = 16384` for each instruction file and `maxTotalBytes = 65536` for the rendered section. A missing configured file or a budget violation fails instruction plugin startup. Path-triggered rules and instructions below `cwd` are deferred.
+Each request uses successful `read`, `write` and `edit` results in the visible history to discover directory instructions and match Cursor `globs` and Claude `paths` against workspace-relative paths. Rules discovered by a write or edit apply from the next model request. Put requirements for the first write in the baseline.
+
+The plugin appends the baseline and subsequent changes as session context messages. The model sees the text in a user-role message. Source and version metadata stay in the session log. Reopening or reverting a session uses the visible history to determine which updates are needed. See the [design decisions](../../docs/adr/0005-workspace-tools-and-instructions.md).
+
+Omit `instructions` when automatic discovery is enough. The defaults are `maxFileBytes = 16384` per file and `maxTotalBytes = 65536` for the active rendered rules. A missing configured file or a budget violation fails instruction plugin startup. During a session, the plugin logs and skips sections that exceed the remaining total budget. Invalid or oversized individual instruction files fail request preparation until corrected.
 
 ## File tools
 

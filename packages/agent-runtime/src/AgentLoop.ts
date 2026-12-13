@@ -1,9 +1,10 @@
 import { Events, Plugin } from "@etsc/core"
 import * as Uuid from "@etsc/shared/Uuid"
-import { Cause, Context, Effect, Exit, Option, Result, Schema, Stream } from "effect"
+import { Cause, Context, Effect, Exit, Option, Result, Schema, Semaphore, Stream } from "effect"
 import { Prompt } from "effect/ai"
 import type { AgentLoopEvents, ModelRequestError, ModelStep, StepDecision } from "./AgentLoopEvents.ts"
 import { toPrompt } from "./AgentPrompt.ts"
+import { ContextMessages, contextMessagesPlugin } from "./ContextMessages.ts"
 import { Llm, LlmError, type LlmRequest, ModelLimitReason } from "./Llm.ts"
 import {
   type Session,
@@ -62,6 +63,7 @@ export const agentLoopPlugin = () =>
   Plugin.effect(AgentLoop, function*() {
     const llm = yield* Llm
     const systemPrompt = yield* SystemPrompt
+    const contextMessages = yield* ContextMessages
     const tools = yield* Tools
     const events = yield* Events.as<AgentLoopEvents>()
 
@@ -73,8 +75,11 @@ export const agentLoopPlugin = () =>
       const onOutput = yield* TurnOutput
       const instructions = yield* systemPrompt.assemble({ sessionId: session.id, provider, model })
       const stepTools = yield* tools.snapshot
-      const buildRequest = Effect.gen(function*(): Effect.fn.Return<LlmRequest, SessionError> {
-        const prompt = toPrompt(yield* session.contextHistory)
+      const buildRequest = Effect.fnUntraced(function*(drain: boolean): Effect.fn.Return<LlmRequest, SessionError> {
+        const history = yield* session.contextHistory
+        const messages = yield* contextMessages.prepare({ sessionId: session.id, history })
+        const committed = yield* session.commitContext(messages, { drain })
+        const prompt = toPrompt([...history, ...committed])
         return {
           provider,
           model,
@@ -83,18 +88,21 @@ export const agentLoopPlugin = () =>
           tools: stepTools.definitions
         }
       })
-      let request = yield* buildRequest
+      let request = yield* buildRequest(true)
+      const refresh = yield* Semaphore.make(1)
       const modelStep: ModelStep = {
         session,
         llm,
         get request() {
           return request
         },
-        refreshRequest: buildRequest.pipe(Effect.tap((next) =>
-          Effect.sync(() => {
-            request = next
-          })
-        ))
+        refreshRequest: refresh.withPermit(
+          buildRequest(false).pipe(Effect.tap((next) =>
+            Effect.sync(() => {
+              request = next
+            })
+          ))
+        )
       }
       yield* events.serial("etsc/agent/pre-step", modelStep)
       const batch = yield* stepTools.makeBatch<SessionError>()
@@ -306,4 +314,4 @@ export const agentLoopPlugin = () =>
         }))
       }
     }
-  }).pipe(Plugin.requires([Llm, SystemPrompt, Tools]))
+  }).pipe(Plugin.requires([Llm, SystemPrompt, Tools, ContextMessages]), Plugin.provide(contextMessagesPlugin()))

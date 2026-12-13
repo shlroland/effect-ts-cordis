@@ -1,4 +1,4 @@
-import { AgentLoop, Llm, SessionManager, systemPromptPlugin, Tools } from "@etsc/agent-runtime"
+import { AgentLoop, contextMessagesPlugin, Llm, SessionManager, Tools } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { App, Plugin } from "@etsc/core"
 import { Workspace, workspaceInstructionsPlugin, workspacePlugin } from "@etsc/workspace-tools"
@@ -100,21 +100,24 @@ config = { rgPath = ${JSON.stringify(rgPath)} }
         streamText: ({ prompt, tools }) =>
           modelStream(Effect.sync(() => {
             expect(tools.map(({ name }) => name).sort()).toEqual(["edit", "read", "search", "shell", "write"])
-            expect(prompt.content[0]).toMatchObject({
-              role: "system",
-              content: [
-                "Runtime instructions.",
-                "## Project instructions from \"AGENTS.md\"",
-                "Root convention.",
-                "## Project instructions from \"app/CLAUDE.md\"",
-                "Application convention.",
-                "## Project instructions from \".cursor/rules/project/always.mdc\"",
-                "Cursor convention.",
-                "## Project instructions from \"GEMINI.md\"",
-                "Gemini convention.",
-                "## Project instructions from \".github/copilot-instructions.md\"",
-                "Copilot convention."
-              ].join("\n\n")
+            expect(prompt.content[0]).toMatchObject({ role: "system", content: "Runtime instructions." })
+            expect(prompt.content[1]).toMatchObject({ role: "user", content: [{ text: "Inspect the project." }] })
+            expect(prompt.content[2]).toMatchObject({
+              role: "user",
+              content: [{
+                text: [
+                  "## Project instructions from \"AGENTS.md\"",
+                  "Root convention.",
+                  "## Project instructions from \"app/CLAUDE.md\"",
+                  "Application convention.",
+                  "## Project instructions from \".cursor/rules/project/always.mdc\"",
+                  "Cursor convention.",
+                  "## Project instructions from \"GEMINI.md\"",
+                  "Gemini convention.",
+                  "## Project instructions from \".github/copilot-instructions.md\"",
+                  "Copilot convention."
+                ].join("\n\n")
+              }]
             })
             return [{ type: "text-delta", id: "reply", delta: "Ready." }]
           }))
@@ -153,7 +156,7 @@ test("workspace instructions support plain directories and reject an oversized i
       yield* fs.writeFileString(join(cwd, "AGENTS.md"), "text larger than the budget")
       const graph = Plugin.mergeAll(
         workspacePlugin({ cwd }),
-        systemPromptPlugin(),
+        contextMessagesPlugin(),
         workspaceInstructionsPlugin({ maxFileBytes: 4 })
       )
       const error = yield* Effect.flip(App.launch(graph))

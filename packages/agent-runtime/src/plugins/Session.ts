@@ -1,5 +1,6 @@
 export { SessionId } from "@etsc/session-persistence"
 export {
+  ContextMessage,
   type HistorySegment,
   HistorySegmentId,
   nativeSessionManagerPlugin as plugin,

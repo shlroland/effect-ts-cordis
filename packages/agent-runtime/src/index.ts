@@ -38,9 +38,17 @@ export {
 } from "./Agents.ts"
 export type { DshSession, DshSessionsOptions } from "./compat/CordisSessions.ts"
 export type { DshToolsOptions } from "./compat/CordisTools.ts"
+export {
+  type ContextChange,
+  ContextMessages,
+  contextMessagesPlugin,
+  type ContextProvider,
+  type PrepareContext
+} from "./ContextMessages.ts"
 export { type Inbox, type InboxTarget, makeInbox, type PendingMessage, PendingMessageId } from "./Inbox.ts"
 export { Llm, LlmError, llmPlugin, type LlmProvider, type LlmRequest, type LlmResponse } from "./Llm.ts"
 export {
+  ContextMessage,
   type HistorySegment,
   HistorySegmentId,
   type Session,

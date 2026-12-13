@@ -15,3 +15,24 @@ name = "@etsc/session-persistence"
 Register an LLM provider with `Llm.registerProvider()` before sending a message. The persistence plugin in this profile keeps sessions in memory. For durable sessions, select `@etsc/session-persistence-jsonl` and configure its storage directory.
 
 For custom compositions, declare `@etsc/agent-runtime/tools`, `/llm`, `/system-prompt`, `/session`, `/agent-loop`, and `/agents` individually in TOML or in a DSH YAML profile launched by ETSC. The subpaths expose the same service definitions as the package root.
+
+## Context messages
+
+The agent loop supplies `ContextMessages`. Register a scoped provider for state that can change between steps. Each provider receives the same visible history and returns its complete current set of entries. Stable keys let the runtime append only additions, replacements and removals. An empty map withdraws all previously visible entries from that provider.
+
+```ts
+import { ContextMessages } from "@etsc/agent-runtime"
+import { Plugin } from "@etsc/core"
+import { Effect } from "effect"
+
+export const environment = Plugin.gen(function*() {
+  const contexts = yield* ContextMessages
+  yield* contexts.register({
+    name: "environment",
+    order: 20,
+    prepare: () => Effect.succeed(new Map([["platform", "The host runs Linux."]]))
+  })
+}).pipe(Plugin.requires(ContextMessages))
+```
+
+For an individual notification, call `yield* session.enqueueContext({ source: "build", text: "Build finished." })`. The next step commits queued notifications after provider updates. Refreshing the same step leaves new notifications queued. Each enqueue represents one delivery, even for identical text. Pending notifications live in memory until the session commits them. The model receives the text as a user-role message. The session log also retains the source and metadata.

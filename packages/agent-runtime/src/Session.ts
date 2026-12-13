@@ -8,7 +8,7 @@ import {
   type SessionPersistenceError
 } from "@etsc/session-persistence"
 import * as Uuid from "@etsc/shared/Uuid"
-import { Clock, Effect, Exit, Result, Schema, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
+import { Clock, Effect, Exit, Ref, Result, Schema, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
 import { CompactionCommit, compactionRecord, type CompactionSnapshot } from "./ContextCompaction.ts"
 import { ModelLimitReason } from "./Llm.ts"
 import { readMessageRecord } from "./SessionHistory.ts"
@@ -31,8 +31,20 @@ const AssistantContent = Schema.Array(Schema.Struct({
 export const TurnId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("TurnId"))
 export type TurnId = typeof TurnId.Type
 
+export const ContextMessage = Schema.Struct({
+  kind: Schema.Literal("context"),
+  source: Schema.NonEmptyString,
+  text: Schema.NonEmptyString,
+  delivery: Schema.optionalKey(Schema.Literal("once")),
+  metadata: Schema.optionalKey(Schema.Json)
+})
+export type ContextMessage = typeof ContextMessage.Type
+const ContextBatch = Schema.NonEmptyArray(ContextMessage)
+
 const Event = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("user"), text: Schema.String }),
+  ContextMessage,
+  Schema.Struct({ kind: Schema.Literal("context-batch"), messages: ContextBatch }),
   Schema.Struct({ kind: Schema.Literal("tool-call"), name: Schema.String, input: Schema.Json }),
   Schema.Struct({ kind: Schema.Literal("tool-queued"), ...AssistantToolCall.fields }),
   Schema.Struct({ kind: Schema.Literal("tool-started"), id: Schema.String }),
@@ -95,6 +107,13 @@ export const sessionError = (cause: unknown) =>
 export interface Session {
   readonly id: string
   readonly append: (event: SessionEvent) => Effect.Effect<void, SessionError>
+  /** Queue a notification for the next step of this live session. */
+  readonly enqueueContext: (message: Omit<ContextMessage, "kind" | "delivery">) => Effect.Effect<void, SessionError>
+  /** Commit one batch and acknowledge only the notifications included in it. */
+  readonly commitContext: (
+    messages: ReadonlyArray<ContextMessage>,
+    options: { readonly drain: boolean }
+  ) => Effect.Effect<ReadonlyArray<ContextMessage>, SessionError>
   readonly history: Effect.Effect<ReadonlyArray<SessionEvent>, SessionError>
   readonly contextHistory: Session["history"]
   readonly commitCompaction?: (
@@ -131,10 +150,29 @@ export const toolOutcomeUnknown =
   "Tool outcome unknown after interruption. Verify any external changes before retrying."
 
 export function sessionView(
-  session: Omit<Session, "history" | "contextHistory">
+  session: Omit<Session, "history" | "contextHistory" | "enqueueContext" | "commitContext">
 ): Session {
+  const pending = Ref.makeUnsafe<ReadonlyArray<ContextMessage>>([])
+  const commits = Semaphore.makeUnsafe(1)
   return {
     ...session,
+    enqueueContext: (message) =>
+      Schema.decodeUnknownEffect(ContextMessage)({ ...message, kind: "context", delivery: "once" }).pipe(
+        Effect.mapError(sessionError),
+        Effect.flatMap((notice) => Ref.update(pending, (queued) => [...queued, structuredClone(notice)]))
+      ),
+    commitContext: (messages, { drain }) =>
+      commits.withPermit(Effect.uninterruptible(Effect.gen(function*() {
+        const queued = drain ? yield* Ref.get(pending) : []
+        if (messages.length === 0 && queued.length === 0) return []
+        const batch = yield* Schema.decodeUnknownEffect(ContextBatch)([...messages, ...queued]).pipe(
+          Effect.mapError(sessionError)
+        )
+        yield* session.append(batch.length === 1 ? batch[0] : { kind: "context-batch", messages: batch })
+        // Enqueues may continue during the write. Acknowledge only its original prefix.
+        if (queued.length > 0) yield* Ref.update(pending, (current) => current.slice(queued.length))
+        return batch
+      }))),
     history: session.currentRecords.pipe(Effect.flatMap(projectSessionHistory)),
     contextHistory: session.currentRecords.pipe(Effect.flatMap(projectContextHistory))
   }
@@ -161,7 +199,10 @@ export function projectSessionHistory(log: ReadonlyArray<SessionRecord>) {
           ? Schema.decodeUnknownSync(Event)(record.data)
           : readMessageRecord(record)
         if (event === undefined || event.kind === "tool-started") continue
-        if (event.kind === "tool-queued") {
+        if (event.kind === "context-batch") {
+          flush()
+          history.push(...event.messages)
+        } else if (event.kind === "tool-queued") {
           const { id, name, input } = event
           calls.set(id, { id, name, input })
         } else if (event.kind === "tool-result" && event.id !== undefined && calls.has(event.id)) {

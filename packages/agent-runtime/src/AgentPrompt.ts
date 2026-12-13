@@ -38,6 +38,13 @@ export function toPrompt(history: ReadonlyArray<SessionEvent>): Prompt.Prompt {
 
   for (const event of history) {
     switch (event.kind) {
+      case "context-batch":
+        flushAssistant()
+        for (const { text } of event.messages) {
+          messages.push(Prompt.userMessage({ content: [Prompt.textPart({ text })] }))
+        }
+        break
+      case "context":
       case "user":
         flushAssistant()
         messages.push(Prompt.userMessage({ content: [Prompt.textPart({ text: event.text })] }))

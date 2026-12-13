@@ -7,3 +7,4 @@ export {
   withOutput
 } from "../AgentLoop.ts"
 export type { AgentLoopEvents, CompletedStep, ModelRequestError, ModelStep, StepDecision } from "../AgentLoopEvents.ts"
+export { type ContextChange, ContextMessages, type ContextProvider, type PrepareContext } from "../ContextMessages.ts"
