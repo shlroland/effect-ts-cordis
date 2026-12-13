@@ -28,7 +28,7 @@ describe("childCtx (extend fiber)", () => {
       expect(childCtx.fiber).not.toBe(ctx.fiber)
       expect(childCtx.serviceRegistry).toBe(ctx.serviceRegistry)
       expect(childCtx.events).toBe(ctx.events)
-      expect(childCtx.engineContext).toBe(ctx.engineContext)
+      expect(childCtx.mountSettings).toBe(ctx.mountSettings)
     })))
   })
 

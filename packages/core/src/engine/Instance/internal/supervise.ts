@@ -1,6 +1,6 @@
 import { Cause, Deferred, Effect, Exit, Option, Scope, Stream } from "effect"
-import * as EngineContext from "../../EngineContext.ts"
 import type * as Events from "../../Events.ts"
+import * as MountSettings from "../../MountSettings.ts"
 import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
 import type { Registry as RegistryService } from "../../Registry/internal/core.ts"
@@ -28,14 +28,14 @@ const reportLoadFailure = (child: Instance, cause: Cause.Cause<unknown>) => {
 const waitUntilStale = (
   registry: RegistryService,
   committed: CommittedView,
-  ctx: EngineContext.EngineContext
+  settings: MountSettings.MountSettings
 ) =>
   Effect.gen(function*() {
-    if (yield* isStale(registry, committed, ctx)) {
+    if (yield* isStale(registry, committed, settings)) {
       return
     }
     yield* registry.changes.pipe(
-      Stream.mapEffect(() => isStale(registry, committed, ctx)),
+      Stream.mapEffect(() => isStale(registry, committed, settings)),
       Stream.filter((stale) => stale),
       Stream.take(1),
       Stream.runDrain
@@ -48,14 +48,14 @@ const activateWhenReady = Effect.fnUntraced(function*(
   registry: RegistryService,
   child: Instance,
   committed: CommittedView,
-  ctx: EngineContext.EngineContext
+  settings: MountSettings.MountSettings
 ) {
   if (committed.length === 0) return yield* Effect.as(child.transition("Active"), true)
   const read = readRevision(registry)
   let revision = yield* read
   while (true) {
-    const stale = yield* isStale(registry, committed, ctx)
-    if (!stale && (yield* activateIf(child, activationGuard(registry, committed, ctx, revision)))) return true
+    const stale = yield* isStale(registry, committed, settings)
+    if (!stale && (yield* activateIf(child, activationGuard(registry, committed, settings, revision)))) return true
     const next = yield* read
     if (next === revision) return false
     revision = next
@@ -69,10 +69,10 @@ const waitReady = (
   registry: RegistryService,
   child: Instance,
   requirements: Requirements,
-  ctx: EngineContext.EngineContext
+  settings: MountSettings.MountSettings
 ) =>
   Effect.gen(function*() {
-    const initial = yield* missingKeys(registry, requirements, ctx)
+    const initial = yield* missingKeys(registry, requirements, settings)
     if (initial.length === 0) {
       yield* child.updateWaitReason(Option.none())
       return
@@ -80,7 +80,7 @@ const waitReady = (
     yield* child.updateWaitReason(Option.some(`waiting for service ${initial.join(", ")}`))
     yield* child.reload.complete(Exit.void)
     yield* registry.changes.pipe(
-      Stream.mapEffect(() => missingKeys(registry, requirements, ctx)),
+      Stream.mapEffect(() => missingKeys(registry, requirements, settings)),
       Stream.tap((missing) =>
         child.updateWaitReason(
           missing.length === 0
@@ -99,16 +99,16 @@ const awaitRequirements = Effect.fnUntraced(
     registry: RegistryService,
     child: Instance,
     node: PluginNode<any, any, any>,
-    ctx: EngineContext.EngineContext
+    settings: MountSettings.MountSettings
   ) {
     while (true) {
       const depsReady = yield* Effect.raceFirst(
-        Effect.as(waitReady(registry, child, node.requirements, ctx), true),
+        Effect.as(waitReady(registry, child, node.requirements, settings), true),
         Effect.as(child.reload.wait, false)
       )
       if (depsReady) break
       yield* child.reload.begin
-      const missing = yield* missingKeys(registry, node.requirements, ctx)
+      const missing = yield* missingKeys(registry, node.requirements, settings)
       // Deps are ready and a newer config is queued. Load it; do not settle the update yet.
       if (missing.length === 0) break
       yield* child.updateWaitReason(`waiting for service ${missing.join(", ")}`)
@@ -137,13 +137,13 @@ const registerDependents = (
   registry: RegistryService,
   child: Instance,
   requirements: Requirements,
-  ctx: EngineContext.EngineContext
+  settings: MountSettings.MountSettings
 ) =>
   Effect.forEach(requirements, (tag) =>
     Effect.acquireRelease(
       Effect.gen(function*() {
         const unloaded = yield* Deferred.make<void>()
-        const realm = EngineContext.realmFor(ctx, tag.pluginKey)
+        const realm = MountSettings.realmFor(settings, tag.pluginKey)
         yield* registry.registerDependent(tag, { id: child.id, unloaded }, realm)
         return { tag, unloaded, realm }
       }),
@@ -169,14 +169,14 @@ export const supervise = (
   registry: RegistryService,
   child: Instance,
   node: PluginNode<any, any, any>,
-  ctx: EngineContext.EngineContext,
+  settings: MountSettings.MountSettings,
   events: Events.Events
 ) =>
   Effect.forever(
     Effect.gen(function*() {
       // Cordis `_reload` yields once before execute, so update() calls in the same turn land first.
       yield* Effect.promise(() => Promise.resolve())
-      const ready = yield* attemptExit(awaitRequirements(registry, child, node, ctx))
+      const ready = yield* attemptExit(awaitRequirements(registry, child, node, settings))
       if (Exit.isFailure(ready)) {
         yield* clearWaitReason(child)
         if ((yield* child.status) === "Failed") yield* child.transition("Pending")
@@ -198,9 +198,9 @@ export const supervise = (
 
       const lifetime = yield* Scope.fork(child.scope)
       // Tickets before fork(activeScope): LIFO close runs close(active) first.
-      yield* registerDependents(registry, child, node.requirements, ctx).pipe(Scope.provide(lifetime))
+      yield* registerDependents(registry, child, node.requirements, settings).pipe(Scope.provide(lifetime))
       const activeScope = yield* Scope.fork(lifetime)
-      const view = yield* attemptExit(Effect.option(snapshot(registry, node.requirements, ctx, child.id)))
+      const view = yield* attemptExit(Effect.option(snapshot(registry, node.requirements, settings, child.id)))
       if (Exit.isFailure(view)) {
         yield* Scope.close(lifetime, view)
         return yield* failAndWait(registry, child, view.cause)
@@ -214,17 +214,17 @@ export const supervise = (
       const committed = view.value.value
 
       let exit = yield* attemptExit(
-        load(registry, node, activeScope, committed, ctx, events, child)
+        load(registry, node, activeScope, committed, settings, events, child)
       )
       if (Exit.isSuccess(exit)) {
         exit = yield* attemptExit(Effect.gen(function*() {
           // The load runs to the end. A dependency lost or replaced during it
           // never becomes Active; disposers run, then the loop loads again if ready.
-          if (yield* activateWhenReady(registry, child, committed, ctx)) {
+          if (yield* activateWhenReady(registry, child, committed, settings)) {
             // Strict inject waiters re-check after owner leaves Loading (Service.init done).
             yield* registry.notify()
             yield* child.reload.complete(Exit.void)
-            yield* Effect.raceFirst(waitUntilStale(registry, committed, ctx), child.reload.wait)
+            yield* Effect.raceFirst(waitUntilStale(registry, committed, settings), child.reload.wait)
           }
         }))
         yield* child.transition("Unloading")

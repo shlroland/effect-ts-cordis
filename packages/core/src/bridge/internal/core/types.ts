@@ -1,8 +1,8 @@
 import type { Scope } from "effect"
-import type * as EngineContext from "../../../engine/EngineContext.ts"
 import type * as Events from "../../../engine/Events.ts"
 import type * as Instance from "../../../engine/Instance.ts"
 import type * as KernelLogger from "../../../engine/Logger.ts"
+import type * as MountSettings from "../../../engine/MountSettings.ts"
 import type * as Registry from "../../../engine/Registry.ts"
 import type { CordisFiber, CordisFiberHandle } from "../fiberControl.ts"
 import type { CordisComponent, CordisInject, CordisPluginFunction, PluginOptions } from "../pluginEntry.ts"
@@ -19,7 +19,7 @@ export const RESERVED = new Set([
   "registry",
   "serviceRegistry",
   "events",
-  "engineContext",
+  "mountSettings",
   "provide",
   "set",
   "activeScope",
@@ -65,7 +65,7 @@ export interface ExtendMeta {
   readonly fiber?: Instance.Instance
   readonly activeScope?: Scope.Scope
   /** Override isolate/intercept snapshot (used by `isolate` / `intercept`). */
-  readonly engineContext?: EngineContext.EngineContext
+  readonly mountSettings?: MountSettings.MountSettings
   /**
    * Cordis bag / shadow props (`tag`, `[symbols.shadow]`, …).
    * Own properties are copied onto an Object.create wrapper (prototype = use site).
@@ -91,7 +91,7 @@ export interface Context {
   readonly events: Events.Events & {
     readonly dispatch: (mode: string, args: EventArguments) => ReadonlyArray<(...args: Array<unknown>) => unknown>
   }
-  readonly engineContext: EngineContext.EngineContext
+  readonly mountSettings: MountSettings.MountSettings
   /**
    * Register a service in the runtime Registry.
    * An active plugin Scope owns the registration and its cleanup.
@@ -104,7 +104,7 @@ export interface Context {
   readonly set: (name: string, value: unknown) => void
   readonly activeScope: Scope.Scope | undefined
   /**
-   * Cordis `extend({ fiber })` — same Registry/Events, optional fiber / engineContext.
+   * Cordis `extend({ fiber })` — same Registry/Events, optional fiber / mountSettings.
    * `ctx.on` listeners attach to a Scope forked from the new fiber.
    */
   readonly extend: (meta?: ExtendMeta) => Context
@@ -116,7 +116,7 @@ export interface Context {
   /**
    * Cordis `intercept(name, config)` — append a plain config fragment for `name`.
    */
-  readonly intercept: (name: string, config: EngineContext.InterceptFragment) => Context
+  readonly intercept: (name: string, config: MountSettings.InterceptFragment) => Context
   /**
    * Cordis `mixin(source, keys)` — project `ctx[source][key]` onto `ctx[key]`
    * (or renamed keys via a record). Registered as an effect; cleared on unload.
@@ -201,7 +201,7 @@ export interface AssembleOptions {
   readonly registry: Registry.Registry
   readonly events: Events.Events
   readonly logger: KernelLogger.Logger
-  readonly engineContext: EngineContext.EngineContext
+  readonly mountSettings: MountSettings.MountSettings
   /** Scope that owns `ctx.on` listener registrations. */
   readonly runtimes?: ComponentRuntimes
   readonly runtimeScope: Scope.Scope

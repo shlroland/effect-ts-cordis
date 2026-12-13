@@ -3,14 +3,14 @@
  */
 import { describe, expect, test } from "bun:test"
 import { type Duration, Effect } from "effect"
-import * as EngineContext from "../../packages/core/src/engine/EngineContext.ts"
 import * as Instance from "../../packages/core/src/engine/Instance.ts"
+import * as MountSettings from "../../packages/core/src/engine/MountSettings.ts"
 import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import * as Registry from "../../packages/core/src/engine/Registry.ts"
 import * as ServiceConfig from "../../packages/core/src/engine/ServiceConfig.ts"
 
 interface Probe {
-  readonly config: EngineContext.InterceptFragment
+  readonly config: MountSettings.InterceptFragment
 }
 
 const ProbeTag = Plugin.service("probe")<Probe>()
@@ -38,12 +38,12 @@ const awaitStatus = (
 const awaitActive = (instance: Instance.Instance) => awaitStatus(instance, "Active")
 
 describe("Instance.use (ServiceConfig)", () => {
-  test("plugin body sees empty config when context has no intercepts", async () => {
+  test("plugin body sees empty config when settings have no intercepts", async () => {
     await Effect.runPromise(withRegistry(Effect.gen(function*() {
       const registry = yield* Registry.Registry
       const root = yield* Instance.use(ProbeLive, {
         name: "probe",
-        context: EngineContext.make()
+        settings: MountSettings.make()
       })
       const child = (yield* root.children)[0]!
       yield* awaitActive(child)
@@ -51,15 +51,15 @@ describe("Instance.use (ServiceConfig)", () => {
     })))
   })
 
-  test("plugin body sees merged intercept for the mount context", async () => {
+  test("plugin body sees merged intercept for the mount", async () => {
     await Effect.runPromise(withRegistry(Effect.gen(function*() {
       const registry = yield* Registry.Registry
-      const ctx = EngineContext.intercept(
-        EngineContext.intercept(EngineContext.make(), "database", { timeout: 5 }),
+      const settings = MountSettings.intercept(
+        MountSettings.intercept(MountSettings.make(), "database", { timeout: 5 }),
         "database",
         { retries: 2 }
       )
-      const root = yield* Instance.use(ProbeLive, { name: "probe", context: ctx })
+      const root = yield* Instance.use(ProbeLive, { name: "probe", settings })
       const child = (yield* root.children)[0]!
       yield* awaitActive(child)
       expect((yield* registry.get(ProbeTag)).config).toEqual({
@@ -72,25 +72,25 @@ describe("Instance.use (ServiceConfig)", () => {
   test("sibling mounts with different intercepts see different configs", async () => {
     await Effect.runPromise(withRegistry(Effect.gen(function*() {
       const registry = yield* Registry.Registry
-      const ctxA = EngineContext.intercept(EngineContext.make(), "database", { timeout: 5 })
-      const ctxB = EngineContext.intercept(EngineContext.make(), "database", { timeout: 10 })
+      const settingsA = MountSettings.intercept(MountSettings.make(), "database", { timeout: 5 })
+      const settingsB = MountSettings.intercept(MountSettings.make(), "database", { timeout: 10 })
 
       // Isolate probe provides so two mounts do not overwrite the same DefaultRealm slot.
-      const ctxAMount = EngineContext.isolate(ctxA, "probe")
-      const ctxBMount = EngineContext.isolate(ctxB, "probe")
+      const mountA = MountSettings.isolate(settingsA, "probe")
+      const mountB = MountSettings.isolate(settingsB, "probe")
 
-      const rootA = yield* Instance.use(ProbeLive, { name: "probe-a", context: ctxAMount })
-      const rootB = yield* Instance.use(ProbeLive, { name: "probe-b", context: ctxBMount })
+      const rootA = yield* Instance.use(ProbeLive, { name: "probe-a", settings: mountA })
+      const rootB = yield* Instance.use(ProbeLive, { name: "probe-b", settings: mountB })
       yield* awaitActive((yield* rootA.children)[0]!)
       yield* awaitActive((yield* rootB.children)[0]!)
 
       const probeA = yield* registry.get(
         ProbeTag,
-        EngineContext.realmFor(ctxAMount, "probe")
+        MountSettings.realmFor(mountA, "probe")
       )
       const probeB = yield* registry.get(
         ProbeTag,
-        EngineContext.realmFor(ctxBMount, "probe")
+        MountSettings.realmFor(mountB, "probe")
       )
       expect(probeA.config).toEqual({ timeout: 5 })
       expect(probeB.config).toEqual({ timeout: 10 })

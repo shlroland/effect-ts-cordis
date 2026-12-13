@@ -19,7 +19,7 @@ import {
   resolvePluginMountName
 } from "../pluginEntry.ts"
 import { withCheckContext } from "../traceable.ts"
-import { loaderContext } from "./realm.ts"
+import { loaderMountSettings } from "./realm.ts"
 import type { Context } from "./types.ts"
 
 export interface ComponentRuntime {
@@ -125,7 +125,7 @@ export const createComponentRegistry = (
         name: displayName ?? "anonymous#0",
         parent: fiber,
         holdRetry: true,
-        context: loaderContext(parent.engineContext, () => parent),
+        settings: loaderMountSettings(parent.mountSettings, () => parent),
         events
       }, (instance) =>
         Effect.gen(function*() {

@@ -1,16 +1,17 @@
 import { type Duration, Effect, Scheduler, Schema, type Scope, Stream } from "effect"
-import * as EngineContext from "../../engine/EngineContext.ts"
 import * as Events from "../../engine/Events.ts"
 import * as Instance from "../../engine/Instance.ts"
 import { mountGraph } from "../../engine/Instance/internal/use.ts"
 import * as Logger from "../../engine/Logger.ts"
+import * as MountSettings from "../../engine/MountSettings.ts"
 import type * as Plugin from "../../engine/Plugin.ts"
 import * as Registry from "../../engine/Registry.ts"
 import type * as ServiceConfig from "../../engine/ServiceConfig.ts"
 
 export interface LaunchOptions {
   readonly name?: string | undefined
-  readonly context?: EngineContext.EngineContext | undefined
+  /** Realm selections and service configuration shared by the graph and its Cordis facade. */
+  readonly settings?: MountSettings.MountSettings | undefined
   readonly events?: Events.Events | undefined
   readonly logger?: Logger.Logger | undefined
   /** How long to wait for each child to become Active. Default: `"5 seconds"`. */
@@ -76,7 +77,7 @@ export interface Launched {
   readonly registry: Registry.Registry
   readonly events: Events.Events
   readonly logger: Logger.Logger
-  readonly engineContext: EngineContext.EngineContext
+  readonly mountSettings: MountSettings.MountSettings
 }
 
 /**
@@ -106,11 +107,11 @@ export const launch = <P, E, R, Unlisted>(
   Effect.gen(function*() {
     const within = options?.within ?? "5 seconds"
     const registry = yield* Registry.Registry
-    const engineContext = options?.context ?? EngineContext.make()
+    const mountSettings = options?.settings ?? MountSettings.make()
     const events = options?.events ?? (yield* Events.make())
     const logger = options?.logger ?? (yield* Logger.make())
     const root = yield* Effect.acquireRelease(Instance.make({ name: options?.name ?? "app" }), Instance.dispose)
-    const children = yield* mountGraph(root, graph, engineContext, events)
+    const children = yield* mountGraph(root, graph, mountSettings, events)
     yield* awaitChildrenActive(children, within)
-    return { root, registry, events, logger, engineContext } satisfies Launched
+    return { root, registry, events, logger, mountSettings } satisfies Launched
   }).pipe(Effect.provide(Registry.layer))

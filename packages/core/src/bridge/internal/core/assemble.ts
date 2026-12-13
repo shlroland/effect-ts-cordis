@@ -1,6 +1,6 @@
 import { Effect, Exit, Option, type Scope } from "effect"
-import * as EngineContext from "../../../engine/EngineContext.ts"
 import type * as Instance from "../../../engine/Instance.ts"
+import * as MountSettings from "../../../engine/MountSettings.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import { createShadowContext, locateFiberCtx, shadowOf, unwrapShadow } from "../contextShadow.ts"
 import { asCordisFiber, type CordisFiber, resolveCordisConfig } from "../fiberControl.ts"
@@ -14,7 +14,7 @@ import { createMixinApi } from "./mixin.ts"
 import { createComponentRegistry } from "./plugin.ts"
 import { createProvideApi } from "./provide.ts"
 import { createContextProxy } from "./proxy.ts"
-import { createRealmStore, loaderContext, realmForContext } from "./realm.ts"
+import { createRealmStore, loaderMountSettings, realmForContext } from "./realm.ts"
 import {
   type AccessorEntry,
   type AssembleOptions,
@@ -31,7 +31,7 @@ import {
  * Does not create Registry / Events / root — use {@link from} or {@link make}.
  */
 export const assemble = (options: AssembleOptions): Context => {
-  const { fiber, registry, events, logger, engineContext, runtimeScope, activeScope, parentContext } = options
+  const { fiber, registry, events, logger, mountSettings, runtimeScope, activeScope, parentContext } = options
   const runtimes = options.runtimes ?? new Map()
   const mixinProps = options.mixinProps ?? new Map<string, MixinEntry>()
   const accessorProps = options.accessorProps ?? new Map<string, AccessorEntry>()
@@ -43,7 +43,7 @@ export const assemble = (options: AssembleOptions): Context => {
     next: {
       readonly fiber?: typeof fiber
       readonly activeScope?: Scope.Scope | undefined
-      readonly engineContext?: typeof engineContext
+      readonly mountSettings?: typeof mountSettings
       readonly parentContext: Context
       readonly isolateRecord?: Record<string, symbol>
     }
@@ -53,7 +53,7 @@ export const assemble = (options: AssembleOptions): Context => {
       fiber: nextFiber,
       registry,
       events,
-      engineContext: next.engineContext ?? engineContext,
+      mountSettings: next.mountSettings ?? mountSettings,
       logger,
       runtimeScope: next.fiber === undefined ? runtimeScope : nextFiber.scope,
       activeScope: next.activeScope ?? (next.fiber === undefined ? activeScope : undefined),
@@ -66,10 +66,10 @@ export const assemble = (options: AssembleOptions): Context => {
     })
   }
 
-  const resolvedContext = loaderContext(engineContext, () => ctx)
+  const resolvedSettings = loaderMountSettings(mountSettings, () => ctx)
   const provideApi = createProvideApi({
     registry,
-    engineContext: resolvedContext,
+    mountSettings: resolvedSettings,
     getContext: () => ctx,
     fiber,
     activeScope
@@ -162,7 +162,7 @@ export const assemble = (options: AssembleOptions): Context => {
       }
     },
     serviceRegistry: registry,
-    engineContext,
+    mountSettings,
     provide,
     set: provideApi.set,
     activeScope,
@@ -170,19 +170,19 @@ export const assemble = (options: AssembleOptions): Context => {
     // `this` may be a shadow Context (Object.create(useSite)); do not close over assemble `ctx`.
     extend(this: Context, meta: ExtendMeta = {}) {
       const nextFiber = meta.fiber as Instance.Instance | undefined
-      const nextEngine = meta.engineContext as EngineContext.EngineContext | undefined
+      const nextSettings = meta.mountSettings as MountSettings.MountSettings | undefined
       const metaShadow = meta[symbols.shadow] as Context | undefined
       const bagKeys = Reflect.ownKeys(meta).filter(
-        (key) => key !== "fiber" && key !== "engineContext" && key !== "activeScope" && key !== symbols.shadow
+        (key) => key !== "fiber" && key !== "mountSettings" && key !== "activeScope" && key !== symbols.shadow
       )
 
-      // Structural reassemble when fiber / engineContext change; else keep use-site.
-      let useBase: Context = nextFiber !== undefined || nextEngine !== undefined || meta.activeScope !== undefined
+      // Structural reassemble when fiber / mountSettings change; else keep use-site.
+      let useBase: Context = nextFiber !== undefined || nextSettings !== undefined || meta.activeScope !== undefined
         ? reassemble({
           parentContext: unwrapShadow(this),
           ...(nextFiber !== undefined ? { fiber: nextFiber } : {}),
           activeScope: meta.activeScope,
-          ...(nextEngine !== undefined ? { engineContext: nextEngine } : {})
+          ...(nextSettings !== undefined ? { mountSettings: nextSettings } : {})
         })
         : unwrapShadow(this)
 
@@ -210,14 +210,14 @@ export const assemble = (options: AssembleOptions): Context => {
       if (typeof realm === "symbol") realms[name] = realm
       return reassemble({
         parentContext: unwrapShadow(this),
-        engineContext: EngineContext.isolate(this.engineContext, name, realm),
+        mountSettings: MountSettings.isolate(this.mountSettings, name, realm),
         isolateRecord: realms
       })
     },
-    intercept(this: Context, name: string, config: EngineContext.InterceptFragment): Context {
+    intercept(this: Context, name: string, config: MountSettings.InterceptFragment): Context {
       return reassemble({
         parentContext: unwrapShadow(this),
-        engineContext: EngineContext.intercept(engineContext, name, config)
+        mountSettings: MountSettings.intercept(mountSettings, name, config)
       })
     },
     mixin,

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Option, Stream } from "effect"
-import * as EngineContext from "../../packages/core/src/engine/EngineContext.ts"
 import * as Instance from "../../packages/core/src/engine/Instance.ts"
+import * as MountSettings from "../../packages/core/src/engine/MountSettings.ts"
 import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import * as Registry from "../../packages/core/src/engine/Registry.ts"
 import { run } from "../utils/run.ts"
@@ -23,7 +23,7 @@ describe("Registry realms", () => {
         })
         const install = (realm: string) =>
           Effect.acquireRelease(
-            Instance.use(graph, { context: EngineContext.isolate(EngineContext.make(), db.pluginKey, realm) }),
+            Instance.use(graph, { settings: MountSettings.isolate(MountSettings.make(), db.pluginKey, realm) }),
             Instance.dispose
           )
         const generation = yield* registry.provide(db, "same connection", "A")

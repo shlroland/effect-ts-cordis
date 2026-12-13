@@ -100,12 +100,14 @@ flowchart LR
 - `Impl` 以后可附：`ownerInstance`、可选 `check`。
 - 就绪广播可用 `SubscriptionRef` / `PubSub`；**消费方是 Instance 监督逻辑**，不是直接改已 Active 插件的 `get` 结果。
 
-### 3. Isolate / Intercept — per-context 不可变快照
+### 3. MountSettings
 
-- **Isolate**：每个上下文持有 `HashMap<ServiceName, RealmLabel>`（等价 Cordis 原型链 shadow）。`isolate(name, label?)` 派生子上下文，改写该 name 的 realm；同 label 则共享实现空间。
-- **Intercept**：**配置合并**，不是方法 AOP。`EngineContext.intercept(name, fragment)` 追加 plain-object 片段；`resolveConfig` 浅合并（后者覆盖同键）。正文通过 `yield* ServiceConfig.ServiceConfig` 再 `.get(name)` 读取（Loading 注入；**不是** Effect `Config`）。自定义 `Config.merge` / Plugin 自身 schema 后置。
+`App.launch(graph, { settings })` 和 `Instance.use(graph, { settings })` 将同一份挂载设置传给图中的每个插件节点。单独调用 `Instance.use` 时，`parent` 决定销毁关系，省略 `settings` 会使用空设置。
 
-上下文派生是廉价的不可变更新（`isolate` / `intercept`），不做全局 `IsolateTable`。
+- `MountSettings.isolate(settings, name, label?)` 为服务选择 realm。在同一个 Registry 中，同名服务使用相同标签时共享绑定。省略标签会创建独立的 realm。
+- `MountSettings.intercept(settings, name, fragment)` 追加服务配置片段。插件通过 `ServiceConfig.ServiceConfig` 的 `get(name)` 读取浅合并结果，后面的同名字段覆盖前面的字段。
+
+这两个操作都会派生新的设置。Cordis 的 `ctx.isolate()` 和 `ctx.intercept()` 因此可以在同一个 Instance 上派生多个 Context。
 
 ### 4. Events — 调度模式（S5 已落地）
 
@@ -316,15 +318,15 @@ Registry 按 realm 持有服务值、提供者和绑定身份。Cordis 的 `ctx.
 
 ```text
 packages/core/src/
-  index.ts                 # Phase1: export * as App / EngineContext / Events / Instance / Plugin / Registry / ServiceConfig
+  index.ts                 # Phase1: export * as App / MountSettings / Events / Instance / Plugin / Registry / ServiceConfig
   engine/
-    EngineContext.ts       # 公共门面：isolate + intercept maps
+    MountSettings.ts       # 公共门面：isolate + intercept maps
     Events.ts              # 公共门面：on / emit / parallel / serial / bail / waterfall
     Instance.ts            # 公共门面（对齐 Effect Layer.ts 形态）
     Plugin.ts
     Registry.ts
     ServiceConfig.ts       # 公共门面：yield* ServiceConfig 再 .get
-    EngineContext/internal/
+    MountSettings/internal/
     Events/EventMap.ts     # ambient { payload, error } 表
     Events/internal/       # hub + dispatch
     Instance/internal/     # 状态机 + Scope + use / load / supervise
@@ -345,9 +347,9 @@ test/
   compat/                  # Phase2
 ```
 
-根导出对齐 Effect：消费方 `import { App, EngineContext, Events, Instance, Plugin, Registry, ServiceConfig } from "@etsc/core"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `App.launch` / `Plugin.service` / `EngineContext.isolate|intercept` / `yield* ServiceConfig.ServiceConfig` / `yield* Events.Events` / `Instance.use` / `Registry.layer`（类型写作 `App.Launched`、`EngineContext.EngineContext`、`Events.Events`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`、`ServiceConfig.ServiceConfig`）。
+根导出对齐 Effect：消费方 `import { App, MountSettings, Events, Instance, Plugin, Registry, ServiceConfig } from "@etsc/core"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `App.launch` / `Plugin.service` / `MountSettings.isolate|intercept` / `yield* ServiceConfig.ServiceConfig` / `yield* Events.Events` / `Instance.use` / `Registry.layer`（类型写作 `App.Launched`、`MountSettings.MountSettings`、`Events.Events`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`、`ServiceConfig.ServiceConfig`）。
 
-**原生启动（已落地）**：`App.launch(graph, { name?, context?, events?, within? })` = 默认 `Registry.layer` + `Instance.use` + 等待每个 **子** Instance Active，返回 `{ root, registry }`；`Effect.addFinalizer` → `Instance.dispose(root)`（调用方 `Effect.scoped`）。超时 → `LaunchTimeout`；子节点 Failed → `ChildFailed`。应用边界仍自己 `Effect.runPromise` / `ManagedRuntime`（内核不 `run*`）。
+**原生启动（已落地）**：`App.launch(graph, { name?, settings?, events?, logger?, within? })` = 默认 `Registry.layer` + `Instance.use` + 等待每个 **子** Instance Active，返回 `{ root, registry, events, logger, mountSettings }`；`Effect.addFinalizer` → `Instance.dispose(root)`（调用方 `Effect.scoped`）。超时 → `LaunchTimeout`；子节点 Failed → `ChildFailed`。应用边界仍自己 `Effect.runPromise` / `ManagedRuntime`（内核不 `run*`）。
 
 **Mount root**：`use` / `launch` 创建的父 Instance 只做 Scope / dispose 级联，**不**经 supervise，children Active 时 root 仍可停在 Pending。
 
@@ -371,8 +373,8 @@ flowchart LR
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | S1   | 根上下文、`provide`/`get`、Instance 挂载、Scope finalizer 在 dispose 时必跑                                                                                                                                                          |
 | S2   | 按 Plugin `requirements` 就绪才 Loading→Active；依赖消失走 Unloading；**硬**：L-Unload、父子级联、committed view、inertia                                                                                                            |
-| S3   | `EngineContext.isolate` + realm-keyed Registry；`Instance.use({ context })`（**已落地**）                                                                                                                                            |
-| S4   | `EngineContext.intercept` + `ServiceConfig`（`yield*` 实例再 `.get`）；浅合并 plain fragments（**已落地**）                                                                                                                          |
+| S3   | `MountSettings.isolate` + realm-keyed Registry；`Instance.use(graph, { settings })`（**已落地**）                                                                                                                                    |
+| S4   | `MountSettings.intercept` + `ServiceConfig`（`yield*` 实例再 `.get`）；浅合并 plain fragments（**已落地**）                                                                                                                          |
 | S5   | Events 六模式 + `{payload,error}` EventMap + `Instance.use` 共享 hub（**已落地**）                                                                                                                                                   |
 | S5.x | 原生 `App.launch` + example + 文档（**已落地**）；内置生命周期事件留给 S6                                                                                                                                                            |
 | S6   | Cordis 门面：**已收尾** — R0–R4、P1 callable、childCtx、`plugin(Class\|fn\|{apply})`、`effect`（同步和异步清理）、`isolate`/`intercept`/`mixin`、`internal/get\|set`、Service traceable。仍开放：Cordis spec 子集对照、accessor 全量 |
@@ -417,7 +419,7 @@ S6 解决「别人的 Cordis 插件怎么跑进来」。S7 解决 **我们自己
 | 旧表述                                | 修正                                                                                         |
 | ------------------------------------- | -------------------------------------------------------------------------------------------- |
 | InterceptChain = 方法 AOP             | 配置合并链                                                                                   |
-| 全局 IsolateTable Ref                 | per-context 不可变 isolate 快照                                                              |
+| 全局 IsolateTable Ref                 | 每次挂载的不可变 isolate 映射                                                                |
 | ScopeTree ≈ forks                     | Instance 状态机 + 父子 effect 级联；Scope 仅管资源                                           |
 | 领域模型叫 Fiber                      | 改称 **Instance**，避免与 Effect Fiber 混淆                                                  |
 | SubscriptionRef 直接热换 get          | 只驱动 epoch；Active 期读 committed view                                                     |

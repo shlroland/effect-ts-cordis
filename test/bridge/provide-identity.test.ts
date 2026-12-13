@@ -4,10 +4,10 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import * as Context from "../../packages/core/src/bridge/Context.ts"
-import * as EngineContext from "../../packages/core/src/engine/EngineContext.ts"
 import * as Events from "../../packages/core/src/engine/Events.ts"
 import * as Instance from "../../packages/core/src/engine/Instance.ts"
 import { make as makeKernelLogger } from "../../packages/core/src/engine/Logger.ts"
+import * as MountSettings from "../../packages/core/src/engine/MountSettings.ts"
 import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import * as Registry from "../../packages/core/src/engine/Registry.ts"
 import type * as App from "../../packages/core/src/runtime/App.ts"
@@ -80,13 +80,13 @@ describe("provide identity (S6.R1)", () => {
   test("facade provide wakes a native requires(Plugin.service) plugin", async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const events = yield* Events.make()
-      const engineContext = EngineContext.make()
+      const mountSettings = MountSettings.make()
       const launched = yield* Effect.gen(function*() {
         const registry = yield* Registry.Registry
         const root = yield* Instance.use(BotLive, {
           name: "app",
           events,
-          context: engineContext
+          settings: mountSettings
         })
         yield* Effect.addFinalizer(() => Instance.dispose(root))
         return {
@@ -94,7 +94,7 @@ describe("provide identity (S6.R1)", () => {
           registry,
           events,
           logger: yield* makeKernelLogger(),
-          engineContext
+          mountSettings
         } satisfies App.Launched
       }).pipe(Effect.provide(Registry.layer))
 

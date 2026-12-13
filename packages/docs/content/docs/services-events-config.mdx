@@ -11,11 +11,13 @@ Registry owns service bindings. Native and Cordis plugins share it, allowing bot
 
 `Plugin.service` creates an identifier. A plugin or Registry supplies its implementation. Each binding belongs to a realm. Without an explicit realm, service names resolve in the default realm.
 
-`EngineContext.isolate` derives a context with a realm selection for a service name. Contexts using the same label share the implementation space. Different labels allow independent bindings. The isolate map belongs to the context rather than a mutable global table.
+`MountSettings.isolate` derives mount settings with a realm selection for one service name. Within the same Registry, mounts that use the same label for that name share the binding. Different labels allow independent bindings.
+
+Pass the result as `settings` to `App.launch(graph, { settings })` or `Instance.use(graph, { settings })`. Every node in the graph uses those settings. A separate call to `Instance.use(graph, { parent })` starts with empty settings.
 
 ## Configuration interception
 
-`EngineContext.intercept` adds plain-object configuration fragments for a service. Fragments are shallow-merged in order; later fields override earlier fields. Plugin bodies read the result through `ServiceConfig.ServiceConfig`.
+`MountSettings.intercept` adds plain-object configuration fragments for a service. Fragments are shallow-merged in order; later fields override earlier fields. Plugin bodies read the result through `ServiceConfig.ServiceConfig`.
 
 These fragments are mount-time service configuration, separate from Effect Config and ConfigProvider.
 

@@ -1,10 +1,10 @@
 export {
-  type EngineContext,
   intercept,
   type InterceptFragment,
   interceptFragments,
   isolate,
   make,
+  type MountSettings,
   realmFor,
   resolveConfig
-} from "./EngineContext/internal/core.ts"
+} from "./MountSettings/internal/core.ts"

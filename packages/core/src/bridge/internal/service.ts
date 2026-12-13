@@ -1,5 +1,5 @@
 import { Effect, HashMap, Option, Predicate } from "effect"
-import * as EngineContext from "../../engine/EngineContext.ts"
+import * as MountSettings from "../../engine/MountSettings.ts"
 import * as Plugin from "../../engine/Plugin.ts"
 import { locateFiberCtx } from "./contextShadow.ts"
 import { entryRealm, realmForContext } from "./core/realm.ts"
@@ -179,7 +179,7 @@ Object.defineProperty(Service.prototype, symbols.resolveIntercept, {
     const realm = realmForContext(useCtx, name)
     const owner = Effect.runSync(useCtx.serviceRegistry.ownerOf(Plugin.service(name)(), realm))
     const ownOnFiber = Option.isSome(owner) && owner.value.id === locateCtx.fiber.id
-    const shadowed = entryRealm(useCtx, name) !== undefined || HashMap.has(useCtx.engineContext.isolateMap, name)
+    const shadowed = entryRealm(useCtx, name) !== undefined || HashMap.has(useCtx.mountSettings.isolateMap, name)
 
     // Cordis: inject config only when locate returns `{ fiber, … }`, not own `{ impl }`.
     if (!ownOnFiber && !shadowed) {
@@ -189,7 +189,7 @@ Object.defineProperty(Service.prototype, symbols.resolveIntercept, {
       }
     }
 
-    for (const frag of EngineContext.interceptFragments(useCtx.engineContext, name)) {
+    for (const frag of MountSettings.interceptFragments(useCtx.mountSettings, name)) {
       fragments.push({ ...frag })
     }
     const entryFragments: Array<Record<string, unknown>> = []

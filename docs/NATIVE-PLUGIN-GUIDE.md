@@ -24,8 +24,8 @@ bun examples/mixed-plugin-demo.ts
 
 ## 在同一宿主中挂载两个 realm
 
-1. 用 `EngineContext.isolate` 为 `Database` 和 `Bot` 选择 realm。用 `EngineContext.intercept` 给各 realm 的监听插件提供标签，用 `ServiceConfig.ServiceConfig` 读取并用 Schema 校验。
-2. 用 `Instance.use` 挂载两套插件。传入同一个宿主的 Registry、事件总线和父实例，再为每套插件传入自己的 EngineContext。监听插件通过 `Plugin.requires(Bot)` 声明动态等待，同时从引擎上下文获取配置和事件服务。
+1. 用 `MountSettings.isolate` 为 `Database` 和 `Bot` 选择 realm。用 `MountSettings.intercept` 给各 realm 的监听插件提供标签，用 `ServiceConfig.ServiceConfig` 读取并用 Schema 校验。
+2. 用 `Instance.use` 挂载两套插件。两套插件共用宿主的 Registry、事件总线和父实例，各自通过 `settings` 传入挂载设置。监听插件通过 `Plugin.requires(Bot)` 等待 Bot，并从 Effect 环境读取配置和事件服务。
 3. 用 `events.parallel` 派发带 realm 的类型化事件并等待处理完成。卸载 East 的 Database 后，East 的 Bot 和监听插件进入 `Pending`，West 仍然响应。重新挂载 East 的 Database 后，East 对下一条事件只响应一次。[双 realm 示例](../examples/native-plugin-lifecycle.ts)
 
 ## 挂载现有 Cordis 插件
