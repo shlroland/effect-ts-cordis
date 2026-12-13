@@ -239,3 +239,20 @@ describe("Logger", () => {
     }
   })
 })
+
+test("logging stops at circular causes and aggregate members but keeps sibling entries", async () => {
+  const { ctx, captured } = await setup()
+  try {
+    const cycle = new Error("cycle")
+    cycle.cause = cycle
+    ctx.logger.error(cycle)
+    const inner = new Error("inner")
+    const outer = new Error("outer", { cause: inner })
+    const aggregate = new AggregateError([outer])
+    aggregate.errors.push(aggregate, inner)
+    ctx.logger.error(aggregate)
+    expect(captured.map(({ args }) => (args[0] as Error).message)).toEqual(["cycle", "inner", "outer", "inner"])
+  } finally {
+    await destroyRoot(ctx)
+  }
+})
