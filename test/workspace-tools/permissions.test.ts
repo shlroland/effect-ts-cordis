@@ -1,6 +1,8 @@
 import {
   Approval,
   type ApprovalRequest,
+  ContextMessages,
+  contextMessagesPlugin,
   type PermissionEvents,
   permissionsPlugin,
   Tools,
@@ -8,7 +10,7 @@ import {
 } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { App, Events, Plugin } from "@etsc/core"
-import { shellToolsPlugin, workspaceToolsPlugin } from "@etsc/workspace-tools"
+import { shellToolsPlugin, skillsPlugin, workspacePlugin, workspaceToolsPlugin } from "@etsc/workspace-tools"
 import { expect, test } from "bun:test"
 import { Effect, Fiber, FileSystem, Queue } from "effect"
 import { join } from "node:path"
@@ -130,5 +132,39 @@ test("approval rechecks symlinks, omits file bodies, and reports shell cwd and c
       expect(call.targets).toEqual([{ action: "shell", resource: command, cwd }])
       expect(yield* approval.respond({ ...call, decision: "allow-once" })).toBe(true)
       expect(yield* Fiber.join(shell)).toMatchObject({ exitCode: 0 })
+    })).pipe(Effect.provide(layer))
+  ))
+
+test("skill policy filters the catalog before budgeting and applies to both explicit and model invocation", () =>
+  Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { fs, root, cwd } = yield* fixture()
+      for (const name of ["denied", "listed"]) {
+        const dir = join(root, ".agents/skills", name)
+        yield* fs.makeDirectory(dir, { recursive: true })
+        yield* fs.writeFileString(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: Demo\n---\nBody`)
+      }
+      const app = yield* App.launch(Plugin.mergeAll(
+        toolsPlugin(),
+        contextMessagesPlugin(),
+        workspacePlugin({ root, cwd }),
+        skillsPlugin({ maxCatalogBytes: 70 }),
+        permissionsPlugin({
+          rules: [
+            { action: "skill", resource: "*", effect: "deny" },
+            { action: "skill", resource: "listed", effect: "allow" }
+          ]
+        })
+      ))
+      const contexts = yield* app.registry.get(ContextMessages)
+      const tools = yield* app.registry.get(Tools)
+      const prepare = (inputs: Array<string>) => contexts.prepare({ sessionId: "one", history: [], inputs })
+      const entries = yield* prepare(["/skill:listed"])
+      expect(entries[0]?.text).toContain("listed")
+      expect(entries[0]?.text).not.toContain("denied")
+      expect(entries[1]?.text).toContain("Body")
+      expect((yield* Effect.flip(prepare(["/skill denied"]))).message).toContain("Permission denied")
+      expect((yield* Effect.flip(tools.execute("skill", { name: "denied" }))).message).toContain("Permission denied")
+      expect(yield* tools.execute("skill", { name: "listed" })).toMatchObject({ content: "Body" })
     })).pipe(Effect.provide(layer))
   ))

@@ -113,3 +113,17 @@ ContextMessages 的生命周期跟随 AgentLoop 插件，服务只保存按名�
 每个事件对应一个独立的 TextPart。用户输入保持原样，自动注入的正文用 `<context>` 标记，内部 source 和 metadata 留在会话中。标记帮助模型区分内容，不赋予额外权限。仅支持字符串的适配器需要按顺序拼接各段并加上分隔符。
 
 分组以模型可见的消息为准。没有生成可见回复的失败记录不会打断分组。遇到可见的 assistant 消息就结束当前分组。工具结果按调用 ID 和名称与对应的调用配对，后续上下文在整组结果之后另起一条 user 消息。
+
+## 12. Skills 的发现和调用
+
+项目指令随工作区生效，Skill 由用户点名或由模型根据任务选择。两者共享 Workspace 的目录边界。Skills 插件启动时只解析 SKILL.md 开头有界的 YAML 元数据。工具描述列出名称和用途，正文按需加载。目录顺序固定，正文更新不会改变工具定义。新增文件或修改元数据后需要重载插件。
+
+用户主目录中的 Skill 可能包含其他项目的约定，也可能与项目内的 Skill 重名。默认只查工作区，额外目录由配置指定。多条路径指向同一目录时按真实路径去重。
+
+同名时选第一份元数据有效的定义，让子项目可以覆盖上层约定。优先级从 cwd 逐层向上到 root，同一层依次查找 .agents、.claude、.opencode、.pi，最后按配置顺序查找额外目录。同一个来源内按子目录名排序后深度优先遍历。默认静默选用，开启 `warnOnConflict` 后才在诊断和日志中列出选中与忽略的路径。先确定唯一来源再应用调用限制和目录预算，避免切换入口绕过高优先级定义的限制。
+
+模型调用 skill 工具时，由 Tools 执行参数校验和审批，正文随 ToolResult 返回。用户输入以 `/skill:name` 或 `/skill name` 开头时，插件通过 InputContextProvider 提供一次性上下文，原始任务文本保留在用户消息里。两种入口分别检查 disable-model-invocation 和 user-invocable。显式展开只读取已发现的指令文件，不走模型工具审批。两种方式都不执行脚本，不会从 allowed-tools 获得额外权限。相对资源以返回的 baseDir 为基准，后续访问继续走相应工具的权限检查。
+
+如果每次扫描 history 寻找调用命令，恢复旧会话时就可能用今天的 Skill 改写过去的任务。AgentLoop 只在每步首次准备请求时传入本次新接收的用户输入，包括中途追加的 steering。InputContextProvider 和其他 Provider 一起准备，整批成功后才提交。重复点名会再次加载，同一步刷新或历史回放只使用已经写入会话的正文。压缩后这段正文与普通历史一起参与摘要。
+
+实现见 [Skills](../../packages/workspace-tools/src/skills/Skills.ts)、[SkillCatalog](../../packages/workspace-tools/src/skills/SkillCatalog.ts) 和 [SkillFile](../../packages/workspace-tools/src/skills/SkillFile.ts)。[集成测试](../../test/workspace-tools/skills.test.ts) 覆盖两种调用、目录与字节预算、冲突、卸载、刷新和 JSONL 恢复。

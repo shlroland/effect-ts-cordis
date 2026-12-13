@@ -1,6 +1,6 @@
 # Workspace tools
 
-Native Effect tools registered with `@etsc/agent-runtime` Tools. Provides UTF-8 `read`, `write`, and `edit`, plus optional `search` and `shell` tools.
+Native Effect tools registered with `@etsc/agent-runtime` Tools. Provides UTF-8 `read`, `write`, and `edit`, plus optional `search`, `shell`, and `skill` tools.
 
 ```ts
 import { toolsPlugin } from "@etsc/agent-runtime"
@@ -54,18 +54,53 @@ The plugin appends the baseline and subsequent changes as session context messag
 
 Omit `instructions` when automatic discovery is enough. The defaults are `maxFileBytes = 16384` per file and `maxTotalBytes = 65536` for the active rendered rules. A missing configured file or a budget violation fails instruction plugin startup. During a session, the plugin logs and skips sections that exceed the remaining total budget. Invalid or oversized individual instruction files fail request preparation until corrected.
 
+## Skills
+
+Add the skills plugin to a profile with the agent runtime and shared workspace. For programmatic composition, use `skillsPlugin(options)` with `Workspace`, `Tools`, and `ContextMessages`.
+
+```toml
+[[plugins]]
+id = "skills"
+name = "@etsc/workspace-tools/skills"
+```
+
+Create `.agents/skills/review/SKILL.md` in the project.
+
+```markdown
+---
+name: review
+description: Review a change for regressions and missing tests.
+---
+
+Read references/checklist.md and report the most important findings first.
+```
+
+The plugin recursively scans `.agents/skills`, `.claude/skills`, `.opencode/skills`, and `.pi/skills` at each directory from `cwd` up to the workspace root. It stops descending at a directory with `SKILL.md` and skips hidden subdirectories and `node_modules`. Add extra roots with `config.directories`. Relative paths resolve inside the workspace root. An absolute directory explicitly opts into a separate tree, such as a trusted personal skills directory. Nested links must stay within their skill tree. The plugin deduplicates real directories and rejects symlinked `SKILL.md` files.
+
+The YAML header must fit in 8 KiB. Use a name of up to 64 lowercase ASCII letters and digits with optional single hyphens between words, and a nonempty description of up to 1024 characters. Inspect `Skills.catalog` and `Skills.diagnostics` on the registered service for paths, invocation settings, and invalid files. Reload the plugin after changing metadata or adding or removing skills.
+
+The first valid definition of each name wins. The nearest workspace directory takes priority. Within each directory the order is `.agents`, `.claude`, `.opencode`, then `.pi`. Extra `directories` come last in configuration order. The scan visits children in sorted name order, depth first. Both invocation paths use the same definition even if one path is disabled. Set `config.warnOnConflict = true` to log selected and ignored paths and include them in `Skills.diagnostics`. Conflicts are silent by default.
+
+- **Model invocation** uses `skill({ name: "review" })`. The model receives eligible summaries as context. The tool goes through normal approval and returns `{ name, path, baseDir, content }` as its result. Set `disable-model-invocation: true` to hide a skill and reject calls by name.
+- **Explicit invocation** starts a user input with `/skill:review check the parser` or `/skill review check the parser`. The original input stays intact. The plugin adds the body and base directory as a one-time context message before the model request. This expansion checks the same skill permission as the model tool, including for user-only skills. Set `user-invocable: false` to disable this form. Unknown or unavailable names fail the step before requesting the model.
+
+Both paths load the current body on demand. Resolve relative resources such as `references/checklist.md` against `baseDir` and use the ordinary file tools to access them. Loading a skill never runs scripts or changes permissions. The plugin ignores `allowed-tools`. Enable discovery only for trusted sources.
+
+The default `maxFileBytes` is 65536 for the entire file. Set `maxCatalogBytes` to cap the sorted model catalog in UTF-8 bytes after filtering denied entries. An entry that does not fit remains available for explicit invocation if allowed. An empty model catalog registers no tool.
+
 ## Permission targets
 
 Enable the [runtime permissions plugin](../agent-runtime/README.md#tool-permissions) to evaluate the following actions.
 
-| Tool            | Action   | Resource                                                                                     |
-| --------------- | -------- | -------------------------------------------------------------------------------------------- |
-| `read`          | `read`   | Canonical absolute path                                                                      |
-| `write`, `edit` | `edit`   | Canonical destination, including missing components below an existing directory              |
-| `search`        | `search` | File or directory passed to ripgrep                                                          |
-| `shell`         | `shell`  | Full command, with the canonical working directory included in the request and session grant |
+| Tool              | Action   | Resource                                                                                     |
+| ----------------- | -------- | -------------------------------------------------------------------------------------------- |
+| `read`            | `read`   | Canonical absolute path                                                                      |
+| `write`, `edit`   | `edit`   | Canonical destination, including missing components below an existing directory              |
+| `search`          | `search` | File or directory passed to ripgrep                                                          |
+| `shell`           | `shell`  | Full command, with the canonical working directory included in the request and session grant |
+| `skill`, `/skill` | `skill`  | Skill name                                                                                   |
 
-A path outside the workspace root also requires `external_directory` for the same absolute target. A standalone tool configured with its own `cwd` uses that directory as the root. Configure search separately because an approved directory search can reveal matching lines from any included file. An approved command runs with host access. Use operating system isolation for untrusted processes. The policy controls tool dispatch. Host-side discovery of configured instructions remains a trusted operation.
+A path outside the workspace root also requires `external_directory` for the same absolute target. A standalone tool configured with its own `cwd` uses that directory as the root. Configure search separately because an approved directory search can reveal matching lines from any included file. An approved command runs with host access. Use operating system isolation for untrusted processes. The policy controls tool dispatch and explicit skill expansion. Host-side discovery of configured instructions and skill metadata remains a trusted operation.
 
 ## File tools
 

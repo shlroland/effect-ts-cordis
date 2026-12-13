@@ -8,11 +8,13 @@
     "./instructions": "./src/workspace/Instructions.ts",
     "./search": "./src/search/Search.ts",
     "./shell": "./src/shell/Shell.ts",
+    "./skills": "./src/skills/Skills.ts",
     "./workspace": "./src/workspace/Workspace.ts"
   },
   "dependencies": {
-    "@etsc/core": "workspace:*",
     "@etsc/agent-runtime": "workspace:*",
+    "@etsc/core": "workspace:*",
+    "gray-matter": "4.0.3",
     "yaml": "^2.8.2"
   },
   "peerDependencies": {
