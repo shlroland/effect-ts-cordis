@@ -33,7 +33,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
 
       - name: Upgrade npm for OIDC trusted publishing
         run: npm install -g npm@latest
@@ -53,6 +52,8 @@ jobs:
           fi
 
       - name: Publish to npm
+        env:
+          NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
         if: >-
           (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
           (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
@@ -60,20 +61,41 @@ jobs:
           set -euo pipefail
 
           version="$(bun -p 'require("./packages/core/package.json").version')"
+          check_dir="$(mktemp -d "$RUNNER_TEMP/npm-readback-XXXXXX")"
+
+          # Metadata and tarballs propagate separately. Retry the public download only.
+          wait_for_download() {
+            local spec="$1" result attempt
+            # Allow up to six minutes of waiting per package, with one immediate attempt.
+            local max_attempts=37
+            for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+              if result="$(npm pack "$spec" --json --ignore-scripts --prefer-online \
+                --cache "$check_dir/cache" --pack-destination "$check_dir")"; then
+                echo "$spec is available from npm."
+                return
+              fi
+              if ! jq -e '.error.code == "E404" or .error.code == "ETARGET"' <<<"$result" >/dev/null; then
+                echo "Could not download $spec from npm." >&2
+                return 1
+              fi
+              if ((attempt < max_attempts)); then sleep 10; fi
+            done
+            echo "Timed out waiting for $spec to become available on npm." >&2
+            return 1
+          }
 
           publish() {
             local package="$1" tarball="$2" result
             if result="$(npm view "$package@$version" version --json --prefer-online)"; then
               echo "$package@$version is already published."
-              return
-            fi
-            if ! jq -e '.error.code == "E404"' <<<"$result" >/dev/null; then
+            elif jq -e '.error.code == "E404"' <<<"$result" >/dev/null; then
+              npm publish "$tarball" --access public --tag alpha
+            else
               echo "Could not check $package@$version on npm." >&2
               return 1
             fi
-            npm publish "$tarball" --access public --tag alpha
+            wait_for_download "$package@$version"
           }
 
           publish @etsc/core ./dist/release/etsc-core.tgz
-          npm view "@etsc/core@$version" version --prefer-online
           publish effect-ts-cordis ./dist/release/effect-ts-cordis.tgz
