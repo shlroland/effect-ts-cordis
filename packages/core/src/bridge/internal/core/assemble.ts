@@ -2,9 +2,10 @@ import { Effect, Exit, Option, type Scope } from "effect"
 import type * as Instance from "../../../engine/Instance.ts"
 import * as MountSettings from "../../../engine/MountSettings.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
+import { DefaultRealm } from "../../../engine/Registry.ts"
 import { createShadowContext, locateFiberCtx, shadowOf, unwrapShadow } from "../contextShadow.ts"
 import { asCordisFiber, type CordisFiber, resolveCordisConfig } from "../fiberControl.ts"
-import { symbols } from "../service.ts"
+import { interceptLayer, symbols } from "../service.ts"
 import { getTraceable, withCheckContext } from "../traceable.ts"
 import { createAccessorApi } from "./accessor.ts"
 import { createEffectApi, registrationScope } from "./effect.ts"
@@ -193,21 +194,26 @@ export const assemble = (options: AssembleOptions): Context => {
       const nextSettings = meta.mountSettings as MountSettings.MountSettings | undefined
       const metaShadow = meta[symbols.shadow] as Context | undefined
       const bagKeys = Reflect.ownKeys(meta).filter(
-        (key) => key !== "fiber" && key !== "mountSettings" && key !== "activeScope" && key !== symbols.shadow
+        (key) =>
+          key !== contextIsolate && key !== "fiber" && key !== "mountSettings" && key !== "activeScope" &&
+          key !== symbols.shadow
       )
 
-      // Structural reassemble when fiber / mountSettings change; else keep use-site.
-      let useBase: Context = nextFiber !== undefined || nextSettings !== undefined || meta.activeScope !== undefined
-        ? reassemble({
-          parentContext: unwrapShadow(this),
-          ...(nextFiber !== undefined ? { fiber: nextFiber } : {}),
-          activeScope: meta.activeScope,
-          ...(nextSettings !== undefined
-            ? { mountSettings: nextSettings, isolateRecord: overrideRealms(unwrapShadow(this), nextSettings) }
-            : {})
-        })
-        : unwrapShadow(this)
+      // A loader table changes both reads and the write closures on this context.
+      const table = Reflect.getOwnPropertyDescriptor(meta, contextIsolate)
+      let useBase: Context =
+        nextFiber !== undefined || nextSettings !== undefined || meta.activeScope !== undefined || table !== undefined
+          ? reassemble({
+            parentContext: unwrapShadow(this),
+            ...(nextFiber !== undefined ? { fiber: nextFiber } : {}),
+            activeScope: meta.activeScope,
+            ...(nextSettings !== undefined
+              ? { mountSettings: nextSettings, isolateRecord: overrideRealms(unwrapShadow(this), nextSettings) }
+              : {})
+          })
+          : unwrapShadow(this)
 
+      if (table !== undefined) Object.defineProperty(useBase, contextIsolate, table)
       if (bagKeys.length > 0) {
         const withBag = Object.create(useBase) as Context
         for (const key of bagKeys) {
@@ -240,15 +246,19 @@ export const assemble = (options: AssembleOptions): Context => {
       }) as IsolateRecord
       return reassemble({
         parentContext: this,
-        mountSettings: MountSettings.isolate(this.mountSettings, name, realm),
+        mountSettings: MountSettings.isolate(
+          this.mountSettings,
+          name,
+          realm === this[contextRoot][contextIsolate][name] ? DefaultRealm : realm
+        ),
         isolateRecord: realms
       })
     },
     intercept(this: Context, name: string, config: MountSettings.InterceptFragment): Context {
-      return reassemble({
-        parentContext: this,
-        mountSettings: MountSettings.intercept(mountSettings, name, config)
-      })
+      const settings = MountSettings.intercept(this.mountSettings, name, config)
+      const derived = reassemble({ parentContext: this, mountSettings: settings })
+      Reflect.set(unwrapShadow(derived), contextIntercept, interceptLayer(this, name, settings))
+      return derived
     },
     mixin,
     accessor,

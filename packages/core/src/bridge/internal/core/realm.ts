@@ -8,8 +8,15 @@ import type { Context, IsolateRecord } from "./types.ts"
 import { contextIsolate, contextRoot } from "./types.ts"
 
 export const entryRealm = (ctx: Context, name: string): symbol | undefined => {
-  const symbol = ctx[contextIsolate][name]
-  return symbol === ctx[contextRoot][contextIsolate][name] ? undefined : symbol
+  const defaults = ctx[contextRoot][contextIsolate]
+  const table = ctx[contextIsolate]
+  const symbol = table[name]
+  if (symbol === undefined || symbol !== defaults[name]) return symbol
+  // An explicit return to the root symbol overrides a private MountSettings realm.
+  for (let layer: object | null = table; layer !== null && layer !== defaults; layer = Object.getPrototypeOf(layer)) {
+    if (Object.hasOwn(layer, name)) return Registry.DefaultRealm
+  }
+  return undefined
 }
 
 export const realmForContext = (ctx: Context, name: string): Registry.RealmLabel =>

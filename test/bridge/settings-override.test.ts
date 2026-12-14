@@ -75,3 +75,64 @@ test("a retained registry from a derived context exposes a live size", () =>
     await mounted.dispose()
     expect(registry.size).toBe(0)
   }))
+
+test("a loader table affects provide, set, reflection, assignment and mounting in the same realm", () =>
+  withRoot(async (root) => {
+    const key: typeof Cordis.Context.isolate = Cordis.Context.isolate
+    const realms = Object.assign(Object.create(root[key]), { db: Symbol("private"), cache: Symbol("cache") })
+    const child = root.extend({ [key]: realms, tag: "tenant" })
+    child.provide("db", "initial")
+    expect(root.get("db")).toBeUndefined()
+    expect(child.get("db")).toBe("initial")
+    root.provide("db", "public")
+    child.set("db", "edited")
+    expect(child.get("db")).toBe("edited")
+    expect(Reflect.set(child, "db", "private")).toBe(true)
+    expect(root.get("db")).toBe("public")
+    child.reflect.provide("cache", "local")
+    expect(root.get("cache")).toBeUndefined()
+    const notes: Array<unknown> = []
+    child.on("internal/service", (_name, value) => notes.push(value))
+    child.reflect.notify(["db"])
+    expect(notes).toEqual(["private"])
+    const consumer = await child.inject(["db", "cache"], () => {})
+    expect(consumer.ctx.get("db")).toBe("private")
+    expect(consumer.ctx.get("cache")).toBe("local")
+    expect(Reflect.get(consumer.ctx, "tag")).toBe("tenant")
+  }))
+
+test("returning to the root's isolate symbol selects its registry binding for reads, writes and inject", () =>
+  withRoot(async (root) => {
+    root.provide("db", "public")
+    const key: typeof Cordis.Context.isolate = Cordis.Context.isolate
+    const original = root[key].db!
+    const privateRoom = root.isolate("db")
+    privateRoom.provide("db", "private")
+    const realms = Object.assign(Object.create(privateRoom[key]), { db: original })
+    for (const ctx of [privateRoom.isolate("db", original), privateRoom.extend({ [key]: realms })]) {
+      expect(ctx[key].db).toBe(original)
+      expect(ctx.get("db")).toBe("public")
+      const reader = await ctx.inject(["db"], () => {})
+      expect(Reflect.get(reader.ctx, "db")).toBe("public")
+      ctx.set("db", "changed")
+      expect(root.get("db")).toBe("changed")
+      expect(privateRoom.get("db")).toBe("private")
+      root.set("db", "public")
+    }
+  }))
+
+test("loader and context intercepts merge in nesting order and remain visible via the intercept table", () =>
+  withRoot(async (root) => {
+    await root.plugin(Probe)
+    const key: typeof Cordis.Context.intercept = Cordis.Context.intercept
+    const outer = root.intercept("probe", { base: true, color: "base" })
+    const table = Object.assign(Object.create(outer[key]), { probe: { color: "red", fromLoader: 1 } })
+    const middle = outer.extend({ [key]: table })
+    const inner = middle.intercept("probe", { color: "blue", more: true })
+    const config = (ctx: CompatContext) => (ctx.get("probe") as Probe).config()
+    expect(config(middle)).toEqual({ base: true, color: "red", fromLoader: 1 })
+    expect(config(inner)).toEqual({ base: true, color: "blue", fromLoader: 1, more: true })
+    expect(inner[key].probe).toEqual({ color: "blue", more: true })
+    table.probe = { color: "green", fromLoader: 2 }
+    expect(config(inner)).toEqual({ base: true, color: "blue", fromLoader: 2, more: true })
+  }))
