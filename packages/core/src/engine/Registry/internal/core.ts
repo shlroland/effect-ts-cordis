@@ -146,6 +146,8 @@ export interface Registry {
     tag: Context.Key<unknown, S>,
     realm?: Realm.RealmLabel
   ) => Effect.Effect<Option.Option<Binding<S>>>
+  /** Current location of an installed generation, including during its unload drain. */
+  readonly realmOfGeneration?: (tag: Context.Key<any, any>, generation: number) => Realm.RealmLabel | undefined
   /** Checks the binding's generation and retirement flag in the given realm. */
   readonly isCurrentGeneration?: (
     tag: Context.Key<any, any>,
@@ -362,6 +364,11 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
   return {
     provide,
     lookupBinding,
+    realmOfGeneration: (tag, generation) => {
+      const entry = slotsByGeneration.get(generation)
+      if (entry?.key !== tag.key || current(entry.slot.realm, tag.key) !== entry.slot) return undefined
+      return entry.slot.realm
+    },
     isCurrentGeneration: (tag, realm, generation) => {
       const slot = current(realm, tag.key)
       return slot?.generation === generation && !slot.retiring

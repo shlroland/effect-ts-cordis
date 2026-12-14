@@ -75,6 +75,7 @@ export const assemble = (options: AssembleOptions): Context => {
     registry,
     mountSettings: resolvedSettings,
     getContext: () => ctx,
+    declaredServices,
     fiber,
     getScope
   })
@@ -98,9 +99,7 @@ export const assemble = (options: AssembleOptions): Context => {
     if (mixinProps.has(name)) {
       throw new Error(`property "${name}" is already declared as mixin`)
     }
-    const dispose = provideApi.provide(name, value, check)
-    declaredServices.add(name)
-    return dispose
+    return provideApi.provide(name, value, check)
   }
 
   const eventsApi = createEventsBridge(events, scopedEffect)
@@ -178,9 +177,7 @@ export const assemble = (options: AssembleOptions): Context => {
       provide,
       props: reflectProps,
       store: createRealmStore(registry, () => ctx[contextRoot], components),
-      notify: (names: ReadonlyArray<string>) => {
-        if (names.length > 0) Effect.runSync(registry.notify())
-      }
+      notify: provideApi.notify
     },
     serviceRegistry: registry,
     mountSettings,
