@@ -96,6 +96,7 @@
       "dependencies": {
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/core": "workspace:*",
+        "@etsc/event": "workspace:*",
         "@etsc/shared": "workspace:*",
       },
       "peerDependencies": {
@@ -107,6 +108,7 @@
       "version": "0.1.0-alpha.1",
       "dependencies": {
         "@etsc/core": "workspace:*",
+        "@etsc/event": "workspace:*",
         "@etsc/session-persistence": "workspace:*",
         "@etsc/shared": "workspace:*",
       },

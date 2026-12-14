@@ -15,12 +15,11 @@ import {
   memorySessionPersistencePlugin,
   plugin as runtime,
   ToolError,
-  type ToolEvents,
   Tools,
   toolsPlugin
 } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
-import { App, Cordis, Events, Plugin } from "@etsc/core"
+import { App, Cordis, type Events, Plugin } from "@etsc/core"
 import { expect, test } from "bun:test"
 import { Effect, Exit, Fiber, Queue, Result, Schema, Scope } from "effect"
 import { LanguageModel } from "effect/ai"
@@ -67,7 +66,7 @@ test("noninteractive ask fails closed, a denial beats ask, and hooks can still v
     const tools = yield* app.registry.get(Tools)
     const approval = yield* app.registry.get(Approval)
     const decisions: Array<string> = []
-    yield* Events.typed<PermissionEvents>(app.events).on("etsc/permission/decision", (event) =>
+    yield* app.events.on("etsc/permission/decision", (event) =>
       Effect.sync(() => {
         decisions.push(event.outcome)
       }))
@@ -92,7 +91,7 @@ test("noninteractive ask fails closed, a denial beats ask, and hooks can still v
     ).toContain("denied")
     expect(yield* approval.pending).toEqual([])
     expect(yield* tools.execute("ok", "works")).toBe("works")
-    yield* Events.typed<ToolEvents>(app.events).on(
+    yield* app.events.on(
       "etsc/tools/pre-execute",
       () => Effect.fail(new ToolError({ message: "veto" }))
     )
@@ -105,7 +104,7 @@ test("headless approvals bind id, session, full resource and cwd, with no grants
     const app = yield* App.launch(Plugin.mergeAll(toolsPlugin(), permissionsPlugin({ interactive: true })))
     const policy = yield* app.registry.get(Permission)
     const approval = yield* app.registry.get(Approval)
-    const next = yield* listen(Events.typed<PermissionEvents>(app.events))
+    const next = yield* listen(app.events)
     const check = (sessionId: string, cwd = "/a", resource = "pwd") =>
       policy.authorize({ tool: "shell", sessionId, targets: [{ action: "shell", resource, cwd }] })
     const first = yield* check("a").pipe(Effect.forkChild)
@@ -143,7 +142,7 @@ test("interactive approvals expire and drop late replies", () =>
     )
     const policy = yield* app.registry.get(Permission)
     const approval = yield* app.registry.get(Approval)
-    const next = yield* listen(Events.typed<PermissionEvents>(app.events))
+    const next = yield* listen(app.events)
     const failure = yield* Effect.flip(policy.authorize({ tool: "read", targets: [{ action: "read", resource: "a" }] }))
     expect(failure.message).toContain("timeout")
     expect(yield* approval.pending).toEqual([])
@@ -156,7 +155,7 @@ test("agent cancellation closes pending approvals, only approved calls start, an
       Plugin.mergeAll(memorySessionPersistencePlugin(), runtime(), permissionsPlugin({ interactive: true }))
     )
     const approval = yield* app.registry.get(Approval)
-    const events = Events.typed<PermissionEvents>(app.events)
+    const events = app.events
     const next = yield* listen(events)
     const outcomes: Array<string> = []
     yield* events.on("etsc/approval/resolved", ({ outcome }) =>
@@ -284,7 +283,7 @@ test("disposing the approval service releases all concurrent waiters", () =>
       Scope.provide(scope)
     )
     const approval = yield* app.registry.get(Approval)
-    const next = yield* listen(Events.typed<PermissionEvents>(app.events))
+    const next = yield* listen(app.events)
     const ask = (resource: string) => approval.request({ tool: "read", targets: [{ action: "read", resource }] })
     const left = yield* Effect.forkChild(ask("a"))
     const right = yield* Effect.forkChild(ask("b"))

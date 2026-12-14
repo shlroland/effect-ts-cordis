@@ -6,7 +6,14 @@ export {
   type RunTurnOptions,
   withOutput
 } from "../AgentLoop.ts"
-export type { AgentLoopEvents, CompletedStep, ModelRequestError, ModelStep, StepDecision } from "../AgentLoopEvents.ts"
+export {
+  AgentEvents,
+  type AgentLoopEvents,
+  type CompletedStep,
+  type ModelRequestError,
+  type ModelStep,
+  type StepDecision
+} from "../AgentLoopEvents.ts"
 export {
   type ContextChange,
   ContextMessages,

@@ -16,6 +16,22 @@ Register an LLM provider with `Llm.registerProvider()` before sending a message.
 
 For custom compositions, declare `@etsc/agent-runtime/tools`, `/llm`, `/system-prompt`, `/session`, `/agent-loop`, and `/agents` individually in TOML or in a DSH YAML profile launched by ETSC. The subpaths expose the same service definitions as the package root.
 
+## Public hooks
+
+Importing the runtime brings `ToolEvents` and `AgentLoopEvents` into the default event map. Use `yield* Events.Events` inside a plugin or `launched.events` in a host. Both local interfaces remain available for explicitly typed listeners.
+
+```ts
+import { AgentEvents, ToolEvents } from "@etsc/agent-runtime"
+import { Effect } from "effect"
+
+yield* launched.events.on(AgentEvents.PreStep, (step) => Effect.log(step.session.id))
+yield* launched.events.on(ToolEvents.PreExecute, (call) => Effect.log(call.name))
+```
+
+`ToolEvents.PreExecute` receives a tool call and may fail with `ToolError`. `AgentEvents.PreStep` receives the model step. `AgentEvents.FinishStep` receives the committed step before steering and accepts the first decision to continue or end. `AgentEvents.RequestError` receives the step and the request error. The original string keys still work.
+
+The optional `@etsc/agent-permissions` package contributes its own approval and decision events. See [public plugin hooks](../event/README.md#public-plugin-hooks) for declaration and scope rules.
+
 ## Context messages
 
 The agent loop supplies `ContextMessages`. Register a scoped provider for state that can change between steps. Each provider receives the same visible history and returns its complete current set of entries. Stable keys let the runtime append only additions, replacements and removals. An empty map withdraws all previously visible entries from that provider.

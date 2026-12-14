@@ -6,6 +6,7 @@
   "dependencies": {
     "@etsc/agent-runtime": "workspace:*",
     "@etsc/core": "workspace:*",
+    "@etsc/event": "workspace:*",
     "@etsc/shared": "workspace:*"
   },
   "peerDependencies": {

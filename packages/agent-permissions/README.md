@@ -33,14 +33,12 @@ For each target the last matching rule wins. An action matches its exact name or
 The default noninteractive mode rejects pending questions immediately. Set `interactive = true` for a host that handles requests. The default timeout is 60,000 ms. Configure `timeoutMs` to change it. The host can subscribe before starting a turn or recover outstanding requests from `approval.pending`.
 
 ```ts
-import { Approval, type ApprovalDecision, type ApprovalRequest, type PermissionEvents } from "@etsc/agent-permissions"
-import { Events } from "@etsc/core"
+import { Approval, type ApprovalDecision, type ApprovalRequest, PermissionEvents } from "@etsc/agent-permissions"
 import { Effect } from "effect"
 
 // Inside the host's scoped Effect, showApproval presents the targets to a trusted operator.
 const approval = yield* launched.registry.get(Approval)
-const events = Events.typed<PermissionEvents>(launched.events)
-yield* events.on("etsc/approval/requested", (request) => Effect.sync(() => showApproval(request)))
+yield* launched.events.on(PermissionEvents.ApprovalRequested, (request) => Effect.sync(() => showApproval(request)))
 const answer = (request: ApprovalRequest, decision: ApprovalDecision) =>
   approval.respond({ ...request, decision })
 ```

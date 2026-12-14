@@ -15,6 +15,54 @@ export type EventSpec<Payload = unknown, Error = unknown> = {
   readonly error: Error
 }
 
+declare const Spec: unique symbol
+declare const GroupMap: unique symbol
+
+class Definition<Key extends string | symbol, Payload, Error = never> {
+  declare readonly [Spec]: EventSpec<Payload, Error>
+  readonly key: Key
+
+  constructor(key: Key) {
+    this.key = key
+  }
+}
+
+export type { Definition }
+
+/** Infer the literal name separately from the payload and listener error. */
+export const define = <Payload, Error = never>() =>
+<const Key extends string | symbol>(
+  key: Key & (string extends Key ? never : symbol extends Key ? never : unknown)
+): Definition<Key, Payload, Error> => new Definition<Key, Payload, Error>(key)
+
+type Definitions = Readonly<Record<PropertyKey, Definition<string | symbol, unknown, unknown>>>
+
+type MapOf<D extends Definitions> = {
+  readonly [Event in D[keyof D] as Event["key"]]: Event[typeof Spec]
+}
+
+export type Group<D extends Definitions> =
+  & {
+    readonly [Name in keyof D]: D[Name]["key"]
+  }
+  & { readonly [GroupMap]: MapOf<D> }
+
+/** Derive a local or ambient hook table from a group or its original definitions. */
+export type ToEventMap<T extends Definitions | { readonly [GroupMap]: object }> = T extends
+  { readonly [GroupMap]: infer M } ? M : T extends Definitions ? MapOf<T> : never
+
+/** Expose only dispatch keys at runtime. The event contracts stay on the group type. */
+export function group<const D extends Definitions>(definitions: D): Group<D> {
+  const keys = new Set<string | symbol>()
+  const entries = Reflect.ownKeys(definitions).map((name) => {
+    const { key } = definitions[name]!
+    if (keys.has(key)) throw new TypeError(`Duplicate event key: ${String(key)}`)
+    keys.add(key)
+    return [name, key] as const
+  })
+  return Object.freeze(Object.fromEntries(entries)) as Group<D>
+}
+
 /** Payload type for event `K` on table `M`. */
 export type EventPayload<M, K extends keyof M> = M[K] extends { readonly payload: infer P } ? P
   : never

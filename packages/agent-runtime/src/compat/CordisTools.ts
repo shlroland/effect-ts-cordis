@@ -1,15 +1,7 @@
-import { Cordis, Events } from "@etsc/core"
+import { Cordis } from "@etsc/core"
 import * as Uuid from "@etsc/shared/Uuid"
 import { Cause, Effect, Exit, Schema } from "effect"
-import {
-  makeTools,
-  type PreparedTool,
-  startTool,
-  type ToolDefinition,
-  ToolError,
-  type ToolEvents,
-  Tools
-} from "../Tools.ts"
+import { makeTools, type PreparedTool, startTool, type ToolDefinition, ToolError, Tools } from "../Tools.ts"
 
 interface ToolContext {
   readonly signal: AbortSignal
@@ -119,7 +111,7 @@ export function cordisTools(options: DshToolsOptions) {
       }
       const onChange = () => ctx.emit("tools/change")
       const registry: ReturnType<typeof makeTools<ToolRegistration>> = makeTools<ToolRegistration>({
-        events: Events.typed<ToolEvents>(ctx.events),
+        events: ctx.events,
         onChange,
         scopeChainOf: options.scopeChainOf,
         adapt: ({ name, description, inputSchema, parallelSafe, permissionAction, prepare }) => ({

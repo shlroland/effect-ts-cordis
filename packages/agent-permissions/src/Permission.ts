@@ -5,9 +5,10 @@ import {
   ToolError,
   Tools
 } from "@etsc/agent-runtime"
-import { Events, Plugin } from "@etsc/core"
+import { Plugin } from "@etsc/core"
+import { Events } from "@etsc/event"
 import { Effect, Schema } from "effect"
-import { Approval, approvalPlugin, type PermissionEvents } from "./Approval.ts"
+import { Approval, approvalPlugin, PermissionEvents } from "./Approval.ts"
 import { evaluatePermission, PermissionRule, permissionVisible } from "./Rules.ts"
 
 export const PermissionsOptions = Schema.Struct({
@@ -34,15 +35,15 @@ export function plugin(entry: { readonly config?: unknown }) {
   return Plugin.effect(Permission, function*() {
     const tools = yield* Tools
     const approval = yield* Approval
-    const events = yield* Events.as<PermissionEvents>()
+    const events = yield* Events.Events
     const grants = new Map<string, Set<string>>()
 
     const authorize = Effect.fnUntraced(function*(request: PermissionRequest) {
       const { targets, onceOnly, ...context } = request
       const { sessionId, tool } = context
       const actions = targets.map(({ action }) => action)
-      const audit = (outcome: Events.EventPayload<PermissionEvents, "etsc/permission/decision">["outcome"]) =>
-        events.emit("etsc/permission/decision", { ...context, actions, outcome })
+      const audit = (outcome: Events.EventPayload<PermissionEvents, typeof PermissionEvents.Decision>["outcome"]) =>
+        events.emit(PermissionEvents.Decision, { ...context, actions, outcome })
       const decisions = targets.map((target) => evaluatePermission(rules, target))
       if (decisions.includes("deny")) {
         yield* audit("deny")

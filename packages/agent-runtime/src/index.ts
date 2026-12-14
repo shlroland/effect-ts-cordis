@@ -26,7 +26,14 @@ export {
   type RunTurnOptions,
   withOutput
 } from "./AgentLoop.ts"
-export type { AgentLoopEvents, CompletedStep, ModelRequestError, ModelStep, StepDecision } from "./AgentLoopEvents.ts"
+export {
+  AgentEvents,
+  type AgentLoopEvents,
+  type CompletedStep,
+  type ModelRequestError,
+  type ModelStep,
+  type StepDecision
+} from "./AgentLoopEvents.ts"
 export {
   type Agent,
   AgentError,
@@ -75,7 +82,7 @@ export {
   permissionTargetKey,
   type ToolPermission
 } from "./ToolPermission.ts"
-export { makeTool, type Tool, type ToolCall, type ToolDefinition, ToolError, type ToolEvents, Tools } from "./Tools.ts"
+export { makeTool, type Tool, type ToolCall, type ToolDefinition, ToolError, ToolEvents, Tools } from "./Tools.ts"
 
 export function sessionManagerPlugin(): ReturnType<typeof nativeSessionManagerPlugin>
 export function sessionManagerPlugin(options: DshSessionsOptions): ReturnType<typeof cordisSessions>

@@ -47,6 +47,8 @@ export function checkEventTypes(core: Events.Events, legacy: LegacyEvents.Events
 assert.equal(Legacy.App, App)
 assert.equal(PackageEvents.Events, Events.Events)
 assert.equal(PackageEvents.make, Events.make)
+assert.equal(PackageEvents.define, Events.define)
+assert.equal(PackageEvents.group, Events.group)
 assert.equal(EventFeed.make, Feed.make)
 assert.equal(SubscriptionRef, EffectSubscriptionRef)
 assert.equal(Legacy.Events, Events)

@@ -1,5 +1,6 @@
 import type { PermissionRequest } from "@etsc/agent-runtime"
-import { Events, Plugin } from "@etsc/core"
+import { Plugin } from "@etsc/core"
+import { Events } from "@etsc/event"
 import * as Uuid from "@etsc/shared/Uuid"
 import { Deferred, Effect, Exit, Option, Schema } from "effect"
 
@@ -14,16 +15,21 @@ export interface ApprovalRequest extends PermissionRequest {
   readonly id: string
 }
 
-export interface PermissionEvents {
-  readonly "etsc/approval/requested": Events.EventSpec<ApprovalRequest, never>
-  readonly "etsc/approval/resolved": Events.EventSpec<ApprovalKey & { readonly outcome: Outcome }, never>
-  readonly "etsc/permission/decision": Events.EventSpec<
+export const PermissionEvents = Events.group({
+  ApprovalRequested: Events.define<ApprovalRequest>()("etsc/approval/requested"),
+  ApprovalResolved: Events.define<ApprovalKey & { readonly outcome: Outcome }>()("etsc/approval/resolved"),
+  Decision: Events.define<
     Omit<PermissionRequest, "targets" | "onceOnly"> & {
       readonly actions: ReadonlyArray<string>
       readonly outcome: Outcome | "allow" | "deny" | "session"
-    },
-    never
-  >
+    }
+  >()("etsc/permission/decision")
+})
+
+export interface PermissionEvents extends Events.ToEventMap<typeof PermissionEvents> {}
+
+declare module "@etsc/event/event-map" {
+  interface EventMap extends PermissionEvents {}
 }
 
 export const Approval = Plugin.service("@etsc/agent-permissions/Approval")<{
@@ -42,7 +48,7 @@ const valid = Schema.is(ApprovalDecision)
 
 export const approvalPlugin = (interactive: boolean, timeoutMs: number) =>
   Plugin.effect(Approval, function*() {
-    const events = yield* Events.as<PermissionEvents>()
+    const events = yield* Events.Events
     const waiting = new Map<string, Pending>()
     let closed = false
 
@@ -75,7 +81,7 @@ export const approvalPlugin = (interactive: boolean, timeoutMs: number) =>
         }),
         (registered) =>
           registered
-            ? events.emit("etsc/approval/requested", structuredClone({ ...input, id })).pipe(
+            ? events.emit(PermissionEvents.ApprovalRequested, structuredClone({ ...input, id })).pipe(
               Effect.andThen(Deferred.await(result)),
               Effect.timeoutOption(timeoutMs),
               Effect.map(Option.getOrElse(() => "timeout" as const))
@@ -84,7 +90,7 @@ export const approvalPlugin = (interactive: boolean, timeoutMs: number) =>
         (registered, exit) => {
           if (!registered) return Effect.void
           waiting.delete(id)
-          return events.emit("etsc/approval/resolved", {
+          return events.emit(PermissionEvents.ApprovalResolved, {
             id,
             ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
             outcome: Exit.isSuccess(exit) ? exit.value : "cancelled"

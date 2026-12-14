@@ -1,8 +1,9 @@
-import { Events, Plugin } from "@etsc/core"
+import { Plugin } from "@etsc/core"
+import { Events } from "@etsc/event"
 import * as Uuid from "@etsc/shared/Uuid"
 import { Cause, Context, Effect, Exit, Option, Result, Schema, Semaphore, Stream } from "effect"
 import { Prompt } from "effect/ai"
-import type { AgentLoopEvents, ModelRequestError, ModelStep, StepDecision } from "./AgentLoopEvents.ts"
+import { AgentEvents, type ModelRequestError, type ModelStep, type StepDecision } from "./AgentLoopEvents.ts"
 import { toPrompt } from "./AgentPrompt.ts"
 import { ContextMessages, contextMessagesPlugin } from "./ContextMessages.ts"
 import { Llm, LlmError, type LlmRequest, ModelLimitReason } from "./Llm.ts"
@@ -65,7 +66,7 @@ export const agentLoopPlugin = () =>
     const systemPrompt = yield* SystemPrompt
     const contextMessages = yield* ContextMessages
     const tools = yield* Tools
-    const events = yield* Events.as<AgentLoopEvents>()
+    const events = yield* Events.Events
 
     const runStep = Effect.fnUntraced(function*(
       { session, provider, model, reasoningEffort, maxSteps }: RunTurnOptions,
@@ -109,7 +110,7 @@ export const agentLoopPlugin = () =>
           ))
         )
       }
-      yield* events.serial("etsc/agent/pre-step", modelStep)
+      yield* events.serial(AgentEvents.PreStep, modelStep)
       const batch = yield* stepTools.makeBatch<SessionError>()
       const pending = new Map<string, { name: string; started: boolean }>()
       const calls = new Set<string>()
@@ -202,7 +203,7 @@ export const agentLoopPlugin = () =>
         "LlmError",
         Effect.fnUntraced(function*(error) {
           if (blocks.size > 0 || calls.size > 0) return yield* error
-          const action = yield* events.bail("etsc/agent/request-error", { step: modelStep, error })
+          const action = yield* events.bail(AgentEvents.RequestError, { step: modelStep, error })
           if (Option.isNone(action) || action.value !== "retry") return yield* error
           pendingParams.clear()
           finished = false
@@ -272,7 +273,7 @@ export const agentLoopPlugin = () =>
       let inputs: ReadonlyArray<string> = [options.text]
       for (let step = 1;; step++) {
         const { text, hasToolCalls } = yield* Effect.scoped(runStep(options, turnId, step, inputs))
-        const result = yield* events.bail("etsc/agent/finish-step", { session, turnId, step, text, hasToolCalls })
+        const result = yield* events.bail(AgentEvents.FinishStep, { session, turnId, step, text, hasToolCalls })
         const decision: StepDecision | undefined = Option.isSome(result) && isStepDecision(result.value)
           ? result.value
           : undefined

@@ -1,14 +1,15 @@
 import { snapshot } from "@etsc/agent-headless"
-import { Permission } from "@etsc/agent-permissions"
+import { type ApprovalRequest, Permission, PermissionEvents } from "@etsc/agent-permissions"
 import * as Runtime from "@etsc/agent-runtime"
-import { AgentLoop } from "@etsc/agent-runtime/agent-loop"
+import { AgentEvents, AgentLoop } from "@etsc/agent-runtime/agent-loop"
 import { Agents } from "@etsc/agent-runtime/agents"
 import { Llm } from "@etsc/agent-runtime/llm"
 import { SessionManager } from "@etsc/agent-runtime/session"
 import { SystemPrompt } from "@etsc/agent-runtime/system-prompt"
-import { Tools } from "@etsc/agent-runtime/tools"
+import { ToolEvents, Tools } from "@etsc/agent-runtime/tools"
 import { boot } from "@etsc/app-boot"
 import { plugin as compaction } from "@etsc/context-compaction"
+import type { Events } from "@etsc/core"
 import { plugin as jsonl } from "@etsc/session-persistence-jsonl"
 import { Effect, Schema, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
@@ -16,7 +17,20 @@ import assert from "node:assert/strict"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
+export function checkPermissionEvents(events: Events.Events): void {
+  void events.on(PermissionEvents.ApprovalRequested, (request: ApprovalRequest) => Effect.log(request.id))
+  void events.on("etsc/approval/resolved", ({ outcome }) => Effect.log(outcome))
+  void events.on("etsc/permission/decision", ({ actions }) => Effect.log(actions))
+  // @ts-expect-error An approval resolution must include an outcome.
+  void events.emit(PermissionEvents.ApprovalResolved, { id: "missing-outcome" })
+  // @ts-expect-error A notification listener cannot fail.
+  void events.on("etsc/approval/requested", () => Effect.fail("wrong error"))
+}
+
 assert.equal(Runtime.AgentLoop, AgentLoop)
+assert.equal(Runtime.AgentEvents, AgentEvents)
+assert.equal(Runtime.ToolEvents, ToolEvents)
+assert.equal(PermissionEvents.Decision, "etsc/permission/decision")
 assert.equal(Runtime.Agents, Agents)
 assert.equal(Runtime.Llm, Llm)
 assert.equal(Runtime.SessionManager, SessionManager)

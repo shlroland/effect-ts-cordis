@@ -1,4 +1,5 @@
-import { Events, Plugin } from "@etsc/core"
+import { Plugin } from "@etsc/core"
+import { Events } from "@etsc/event"
 import { Deferred, Effect, Fiber, Schema, type Scope, Semaphore } from "effect"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "effect/StandardSchema"
 import type { Session, TurnId } from "./Session.ts"
@@ -56,9 +57,15 @@ export interface ToolCall {
   readonly turn?: ToolTurn
 }
 
-export interface ToolEvents {
+export const ToolEvents = Events.group({
   /** Awaited in registration order. Fail with ToolError to reject the call. */
-  readonly "etsc/tools/pre-execute": Events.EventSpec<ToolCall, ToolError>
+  PreExecute: Events.define<ToolCall, ToolError>()("etsc/tools/pre-execute")
+})
+
+export interface ToolEvents extends Events.ToEventMap<typeof ToolEvents> {}
+
+declare module "@etsc/event/event-map" {
+  interface EventMap extends ToolEvents {}
 }
 
 export interface ToolExecution<E> {
@@ -284,7 +291,7 @@ export function makeTools<
       check,
       started,
       approve: Effect.fnUntraced(function*(input, resolve) {
-        yield* events.serial("etsc/tools/pre-execute", { name, input, ...(turn === undefined ? {} : { turn }) })
+        yield* events.serial(ToolEvents.PreExecute, { name, input, ...(turn === undefined ? {} : { turn }) })
         yield* check
         yield* authorizeTool(name, resolve, turn)
       })
@@ -444,7 +451,7 @@ export function makeTools<
 
 const nativeTools = Plugin.effect(Tools, function*() {
   return makeTools({
-    events: yield* Events.as<ToolEvents>(),
+    events: yield* Events.Events,
     adapt: (tool) => tool,
     execute: (tool, input, execution) =>
       tool.prepare(input).pipe(

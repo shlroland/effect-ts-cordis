@@ -1,6 +1,6 @@
 import {
+  AgentEvents,
   AgentLoopError,
-  type AgentLoopEvents,
   CompactionCommit,
   type CompactionOutcome,
   compactionRecord,
@@ -271,14 +271,14 @@ const makePlugin = (loadOptions: Effect.Effect<CompactionOptions, Schema.SchemaE
     })
     const automatic = options.automatic
     if (automatic !== undefined) {
-      const events = yield* Events.as<AgentLoopEvents>()
+      const events = yield* Events.Events
       const available = yield* Effect.try({ try: () => capacity(automatic), catch: asSessionError })
       const measure = (request: LlmRequest) => Effect.try({ try: () => requestSize(request), catch: asSessionError })
       const attempted = new WeakSet<ModelStep>()
       const applies = (step: ModelStep) => step.llm === llm && step.session.commitCompaction !== undefined
 
       yield* events.on(
-        "etsc/agent/pre-step",
+        AgentEvents.PreStep,
         Effect.fnUntraced(function*(step) {
           if (!applies(step) || (yield* measure(step.request)) <= available * 0.9) return
           attempted.add(step)
@@ -299,7 +299,7 @@ const makePlugin = (loadOptions: Effect.Effect<CompactionOptions, Schema.SchemaE
         })
       )
       yield* events.on(
-        "etsc/agent/request-error",
+        AgentEvents.RequestError,
         Effect.fnUntraced(function*({ step, error }) {
           if (!applies(step) || attempted.has(step) || error.reason !== "context-overflow") return
           attempted.add(step)

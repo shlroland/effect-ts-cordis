@@ -1,4 +1,4 @@
-import type { Events } from "@etsc/core"
+import { Events } from "@etsc/event"
 import type { Effect } from "effect"
 import type { AgentLoopError } from "./AgentLoop.ts"
 import type { Llm, LlmError, LlmRequest } from "./Llm.ts"
@@ -24,14 +24,20 @@ export interface CompletedStep {
 
 export type StepDecision = { readonly action: "continue" } | { readonly action: "end" }
 
-export interface AgentLoopEvents {
+export const AgentEvents = Events.group({
   /** After commit, before steering. The first StepDecision wins. Return undefined to defer. */
-  readonly "etsc/agent/finish-step": Events.EventSpec<CompletedStep, AgentLoopError | SessionError>
+  FinishStep: Events.define<CompletedStep, AgentLoopError | SessionError>()("etsc/agent/finish-step"),
   /** Awaited in registration order before the first attempt of a logical step. */
-  readonly "etsc/agent/pre-step": Events.EventSpec<ModelStep, AgentLoopError | SessionError>
+  PreStep: Events.define<ModelStep, AgentLoopError | SessionError>()("etsc/agent/pre-step"),
   /** A listener may return "retry" to request one more attempt, or undefined to defer. */
-  readonly "etsc/agent/request-error": Events.EventSpec<
+  RequestError: Events.define<
     { readonly step: ModelStep; readonly error: ModelRequestError },
     AgentLoopError | SessionError
-  >
+  >()("etsc/agent/request-error")
+})
+
+export interface AgentLoopEvents extends Events.ToEventMap<typeof AgentEvents> {}
+
+declare module "@etsc/event/event-map" {
+  interface EventMap extends AgentLoopEvents {}
 }
