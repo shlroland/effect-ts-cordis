@@ -125,12 +125,14 @@ const awaitReload = (fiber: Instance.Instance, completed: typeof fiber.reload.pe
  */
 export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Registry, mount?: Mount) => {
   const instance = fiber as CordisFiber
+  let rawRevision = 0
   if (mount !== undefined) {
     const raw = {
       configurable: true,
       enumerable: true,
       get: () => mount.config.value,
       set: (value: unknown) => {
+        rawRevision++
         mount.config.value = value
       }
     }
@@ -234,7 +236,6 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
     })
   }
   let latestUpdate = 0
-  let latestAccepted = 0
   let activeUpdates = 0
   let latestReload: typeof fiber.reload.pending
   const finishUpdate = () => {
@@ -251,21 +252,23 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
     const resolved = executing ? instance.resolveConfig(candidate) : candidate
     const scope = executing ? instance.ctx.activeScope : undefined
     const revision = ++latestUpdate
+    const rawAtStart = rawRevision
+    const canCommit = () =>
+      rawAtStart === rawRevision && !Instance.isDisposeRequested(fiber) && fiber.scope.state._tag !== "Closed"
     latestReload = undefined
     let reloading = false
     const reload = () => {
       reloading = true
       // A delayed next() shares the latest update's outcome even after the engine settles it.
       if (revision !== latestUpdate) return awaitReload(fiber, latestReload)
-      latestReload = fiber.reload.enqueue(() => {
-        // A newer listener can accept an update before this queued reload starts.
-        if (revision > latestAccepted) mount.config.value = candidate
-      })
+      // A coalesced restart can replace this request. Keep the target on the mount,
+      // respecting rawConfig writes made while the listener was waiting to call next().
+      if (canCommit()) mount.config.value = candidate
+      latestReload = fiber.reload.enqueue(() => {})
       return awaitReload(fiber, latestReload)
     }
     const accept = (result: unknown) => {
-      if (!reloading && revision === latestUpdate && scope?.state._tag !== "Closed") {
-        latestAccepted = revision
+      if (!reloading && revision === latestUpdate && canCommit() && scope?.state._tag !== "Closed") {
         mount.config.value = candidate
         mount.config.effective = resolved
       }
