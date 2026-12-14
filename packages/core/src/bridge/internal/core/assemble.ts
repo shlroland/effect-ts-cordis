@@ -7,7 +7,7 @@ import { asCordisFiber, type CordisFiber, resolveCordisConfig } from "../fiberCo
 import { symbols } from "../service.ts"
 import { getTraceable, withCheckContext } from "../traceable.ts"
 import { createAccessorApi } from "./accessor.ts"
-import { createEffectApi } from "./effect.ts"
+import { createEffectApi, registrationScope } from "./effect.ts"
 import { createEventsBridge } from "./eventsBridge.ts"
 import { type Logger as FacadeLogger, loggerFor, replaceLogger } from "./logger.ts"
 import { createMixinApi } from "./mixin.ts"
@@ -68,18 +68,18 @@ export const assemble = (options: AssembleOptions): Context => {
   }
 
   const resolvedSettings = loaderMountSettings(mountSettings, () => ctx)
+  // A handle captured before first activation follows the current load.
+  // A context created by a load always keeps its original (possibly closed) scope.
+  const getScope = () => registrationScope(fiber as CordisFiber, activeScope)
   const provideApi = createProvideApi({
     registry,
     mountSettings: resolvedSettings,
     getContext: () => ctx,
     fiber,
-    activeScope
+    getScope
   })
 
-  const scopedEffect = createEffectApi({
-    fiber,
-    scope: activeScope ?? fiber.scope
-  })
+  const scopedEffect = createEffectApi({ fiber, getScope })
 
   const effect: Context["effect"] = (execute) => scopedEffect(() => execute())
   const mixin = createMixinApi({ mixinProps, accessorProps, effect })
