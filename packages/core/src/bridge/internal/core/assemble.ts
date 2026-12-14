@@ -145,7 +145,13 @@ export const assemble = (options: AssembleOptions): Context => {
   const reflectProps: Context["reflect"]["props"] = new Proxy(Object.create(null), {
     get: (_target, name) => property(name),
     has: (_target, name) => property(name) !== undefined,
-    ownKeys: () => [...declaredServices, ...accessorProps.keys(), ...mixinProps.keys()],
+    ownKeys() {
+      const names = new Set([...declaredServices, ...accessorProps.keys(), ...mixinProps.keys()])
+      for (const { key, realm } of registry.bindingKeys?.() ?? []) {
+        if (realmForContext(ctx, key) === realm) names.add(key)
+      }
+      return [...names]
+    },
     getOwnPropertyDescriptor(_target, name) {
       const value = property(name)
       if (value !== undefined) return { value, enumerable: true, configurable: true }

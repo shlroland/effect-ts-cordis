@@ -99,3 +99,41 @@ test("gateway reflection sees service declarations at notification time and live
     expect(seen).toEqual([true, true])
     expect(declared()).toContain("db")
   }))
+
+test("the service store lists implementations, owners and values across realm changes", () =>
+  withRoot(async (root) => {
+    const store = root.reflect.store
+    const child = await root.plugin((ctx) => {
+      ctx.provide("db", "public")
+      ctx.isolate("other", "red").provide("other", "private")
+    })
+    const original = root[Cordis.Context.isolate].db!
+    const visible = () => Object.getOwnPropertySymbols(store).map((key) => store[key])
+    expect(Object.getOwnPropertySymbols(store)).toContain(original)
+    expect(Object.hasOwn(store, original)).toBe(true)
+    expect(original in store).toBe(true)
+    expect(visible().map((impl) => [impl?.name, impl?.value])).toEqual([["db", "public"], ["other", "private"]])
+    expect(store[original]?.ctx.fiber).toBe(child)
+    child.ctx.set("db", "updated")
+    expect(store[original]?.value).toBe("updated")
+    const moved = Symbol("moved")
+    store[moved] = store[original]!
+    expect(store[moved]?.value).toBe("updated")
+    expect(store[original]).toBeUndefined()
+    expect(original in store).toBe(false)
+    expect(Object.getOwnPropertySymbols(store)).toContain(moved)
+    await child.dispose()
+    expect(visible()).toEqual([])
+  }))
+
+test("reflect.props enumerates live native bindings in the reader's realm only", () =>
+  withRoot(async (root) => {
+    const tag = Plugin.service("native")<string>()
+    const blue = root.isolate("native", "blue")
+    await Effect.runPromise(root.serviceRegistry.provide(tag, "live"))
+    expect(Object.hasOwn(root.reflect.props, "native")).toBe(true)
+    expect(Object.keys(root.reflect.props)).toContain("native")
+    expect(Object.keys(blue.reflect.props)).not.toContain("native")
+    await Effect.runPromise(root.serviceRegistry.unregister(tag))
+    expect(Object.keys(root.reflect.props)).not.toContain("native")
+  }))

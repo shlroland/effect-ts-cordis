@@ -104,25 +104,46 @@ export const createRealmStore = (
     const defaults = getRoot()[contextIsolate]
     return Object.keys(defaults).find((name) => defaults[name] === symbol)
   }
-  return new Proxy<Record<symbol, unknown>>(Object.create(null), {
-    get(_target, symbol) {
-      if (typeof symbol !== "symbol") return undefined
-      const name = defaultName(symbol)
-      const realm = name === undefined ? symbol : Registry.DefaultRealm
-      const tag = name === undefined ? undefined : Plugin.service(name)()
-      const entry = tag === undefined
-        ? Effect.runSync(registry.bindingInRealm(realm))
-        : Effect.runSync(
-          Effect.map(registry.lookupBinding(tag, realm), Option.map((binding) => ({ ...binding, key: tag.key })))
-        )
-      if (Option.isNone(entry)) return undefined
-      const binding = entry.value
-      const fiber = [...runtimes.values()].flatMap((runtime) => [...runtime.fibers])
-        .find((fiber) => fiber.id === binding.owner?.id) ?? getRoot().fiber
-      const impl = { ctx: fiber.ctx, isolate: symbol }
-      const serviceName = name ?? binding.key
-      origins.set(impl, { key: binding.key, name: serviceName, realm, generation: binding.generation })
-      return impl
+  const resolve = (symbol: symbol) => {
+    const name = defaultName(symbol)
+    if (name !== undefined) return { name, realm: Registry.DefaultRealm }
+    for (const { key, realm, token } of registry.bindingKeys?.() ?? []) {
+      if (token === symbol && realm !== Registry.DefaultRealm) return { name: key, realm }
+    }
+    return { name: undefined, realm: symbol }
+  }
+  const read = (symbol: string | symbol) => {
+    if (typeof symbol !== "symbol") return undefined
+    const { name, realm } = resolve(symbol)
+    const tag = name === undefined ? undefined : Plugin.service(name)()
+    const entry = tag === undefined
+      ? Effect.runSync(registry.bindingInRealm(realm))
+      : Effect.runSync(
+        Effect.map(registry.lookupBinding(tag, realm), Option.map((binding) => ({ ...binding, key: tag.key })))
+      )
+    if (Option.isNone(entry)) return undefined
+    const binding = entry.value
+    const fiber = [...runtimes.values()].flatMap((runtime) => [...runtime.fibers])
+      .find((fiber) => fiber.id === binding.owner?.id) ?? getRoot().fiber
+    const serviceName = name ?? binding.key
+    const impl = { ctx: fiber.ctx, isolate: symbol, name: serviceName, value: binding.value }
+    origins.set(impl, { key: binding.key, name: serviceName, realm, generation: binding.generation })
+    return impl
+  }
+  return new Proxy<Context["reflect"]["store"]>(Object.create(null), {
+    get: (_target, symbol) => read(symbol),
+    has: (_target, symbol) => read(symbol) !== undefined,
+    ownKeys() {
+      const defaults = getRoot()[contextIsolate]
+      const keys = new Set<symbol>()
+      for (const { key, realm, token } of registry.bindingKeys?.() ?? []) {
+        keys.add(realm === Registry.DefaultRealm ? (defaults[key] ??= Symbol(key)) : token)
+      }
+      return [...keys]
+    },
+    getOwnPropertyDescriptor(_target, symbol) {
+      const value = read(symbol)
+      if (value !== undefined) return { value, enumerable: true, configurable: true, writable: true }
     },
     set(_target, symbol, impl: unknown) {
       if (typeof symbol !== "symbol" || typeof impl !== "object" || impl === null) return false

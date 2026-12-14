@@ -63,6 +63,7 @@ export interface Binding<S> {
 }
 
 interface Slot extends Binding<unknown> {
+  readonly token: symbol
   value: unknown
   realm: Realm.RealmLabel
   retiring: boolean
@@ -158,6 +159,8 @@ export interface Registry {
   ) => boolean
   /** Check a shared declaration against all installed bindings without exposing their values. */
   readonly hasBindingInAnyRealm?: (tag: Context.Key<any, any>) => boolean
+  /** Current service names and stable reflection keys, without exposing service values. */
+  readonly bindingKeys?: () => Iterable<{ key: string; realm: Realm.RealmLabel; token: symbol }>
   readonly bindingInRealm: (realm: Realm.RealmLabel) => Effect.Effect<Option.Option<Binding<unknown> & { key: string }>>
   readonly moveBinding: (
     key: string,
@@ -246,7 +249,15 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
           realms.set(realm, slots)
         }
         const id = ++generation
-        const slot = { value, generation: id, owner, realm, retiring: false, dependents: new Map() }
+        const slot = {
+          token: Symbol(tag.key),
+          value,
+          generation: id,
+          owner,
+          realm,
+          retiring: false,
+          dependents: new Map()
+        }
         slots.set(tag.key, slot)
         slotsByGeneration.set(id, { key: tag.key, slot })
         return Effect.succeed(id)
@@ -387,6 +398,14 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
         if (slots.has(tag.key)) return true
       }
       return false
+    },
+    *bindingKeys() {
+      for (const [realm, slots] of realms) {
+        for (const [key, slot] of slots) {
+          const token = typeof realm === "symbol" && slots.size === 1 ? realm : slot.token
+          yield { key, realm, token }
+        }
+      }
     },
     bindingInRealm: (realm) =>
       Effect.sync(() => {
