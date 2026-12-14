@@ -1,10 +1,11 @@
 import { Effect, Predicate, Schema, Scope } from "effect"
 import * as Instance from "../../engine/Instance.ts"
 import * as Plugin from "../../engine/Plugin.ts"
+import { adoptPluginResult } from "./core/effect.ts"
 import type { Context } from "./core/types.ts"
 import type { CordisEntry, CordisFiber } from "./fiberControl.ts"
 import { symbols } from "./service.ts"
-import { type CordisEffectResult, isThenable } from "./utils.ts"
+import { isThenable } from "./utils.ts"
 
 export class PluginEntryFailed extends Schema.TaggedError<PluginEntryFailed>()("PluginEntryFailed", {
   message: Schema.String,
@@ -147,31 +148,20 @@ export const componentRuntimeParts = (
         delete config.effective
       })
     )
-    yield* Effect.try({
+    const adopt = (result: unknown) => adoptPluginResult(ctx, scope, result)
+    const pending = yield* Effect.try({
       try: () => {
         const effective = ctx.fiber.resolveConfig(config.value)
         config.effective = effective
-        return body(ctx, effective)
+        const result = body(ctx, effective)
+        // Interruption can cancel the wait, but the promise must still hand off its resources.
+        return isThenable(result) ? Promise.resolve(result).then(adopt) : adopt(result)
       },
       catch: pluginEntryFailed
-    }).pipe(
-      Effect.flatMap((result) =>
-        isThenable(result)
-          ? Effect.tryPromise({ try: () => Promise.resolve(result), catch: pluginEntryFailed })
-          : Effect.succeed(result)
-      ),
-      Effect.flatMap((result) =>
-        Effect.try({
-          try: () => result == null ? undefined : ctx.effect(() => result as CordisEffectResult),
-          catch: pluginEntryFailed
-        })
-      ),
-      Effect.flatMap((dispose) =>
-        isThenable(dispose)
-          ? Effect.tryPromise({ try: () => Promise.resolve(dispose), catch: pluginEntryFailed })
-          : Effect.void
-      )
-    )
+    })
+    if (isThenable(pending)) {
+      yield* Effect.tryPromise({ try: () => Promise.resolve(pending), catch: pluginEntryFailed })
+    }
   })
   return { requirements, effect }
 }

@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import { FiberState } from "../../../packages/core/src/bridge/FiberState.ts"
-import { type CompatContext, createRoot, destroyRoot } from "./harness.ts"
+import { type CompatContext, createRoot, destroyRoot, withRoot } from "./harness.ts"
 
 const schema = (validate: (value: { foo: number }) => { foo: number; version: number }) => ({
   "~standard": {
@@ -66,6 +66,30 @@ describe("Replace", () => {
     }
   })
 
+  test("moves and restarts every fiber before notifying a throwing replace listener", () =>
+    withRoot(async (root) => {
+      const applied: Array<unknown> = []
+      const old = () => undefined
+      const next = (_ctx: CompatContext, config: unknown) => {
+        applied.push(config)
+      }
+      const a = await root.use(old, "a")
+      const b = await root.use(old, "b")
+      const stop = root.on("internal/replace", () => {
+        throw new Error("listener failure")
+      })
+      expect(() => root.registry.replace(old, next)).toThrow("listener failure")
+      stop()
+      await Promise.all([a.await(), b.await()])
+      const fibers = root.registry.get(next)?.fibers
+      expect(fibers?.has(a)).toBe(true)
+      expect(fibers?.has(b)).toBe(true)
+      expect(applied.sort()).toEqual(["a", "b"])
+      await a.dispose()
+      await b.dispose()
+      expect(root.registry.size).toBe(0)
+    }))
+
   test("validates the config with the new schema", async () => {
     const root = await createRoot()
     const applied: Array<unknown> = []
@@ -113,6 +137,56 @@ describe("Replace", () => {
       await destroyRoot(root)
     }
   })
+
+  test("preserves each mount's extra requirements and inject overrides", () =>
+    withRoot(async (root) => {
+      const old = () => undefined
+      const applied: Array<unknown> = []
+      const next = {
+        inject: { dep: "default" },
+        apply(_ctx: CompatContext, config: unknown) {
+          applied.push(config)
+        }
+      }
+      root.provide("dep", {})
+      const held = await root.plugin(old, "held", undefined, { inject: { dep: "override", late: null } })
+      const ready = await root.plugin(old, "ready", undefined, { inject: ["dep"] })
+      root.registry.replace(old, next)
+      await Promise.all([held.await(), ready.await()])
+      expect(held.inject).toEqual({ dep: "override", late: null })
+      expect(held.state).toBe(FiberState.PENDING)
+      expect(ready.inject).toEqual({ dep: null })
+      expect(ready.state).toBe(FiberState.ACTIVE)
+      expect(applied).toEqual(["ready"])
+      root.provide("late", {})
+      await held.await()
+      expect(applied).toEqual(["ready", "held"])
+    }))
+
+  test("lets the old disposer read its injected services until cleanup finishes", () =>
+    withRoot(async (root) => {
+      await root.plugin((ctx) => {
+        ctx.provide("db", "available")
+      })
+      const history: Array<unknown> = []
+      const old = {
+        inject: ["db"],
+        apply(ctx: CompatContext) {
+          history.push(Reflect.get(ctx, "db"))
+          return async () => {
+            await Promise.resolve()
+            history.push(Reflect.get(ctx, "db"))
+          }
+        }
+      }
+      const fiber = await root.plugin(old)
+      root.registry.replace(old, () => {
+        history.push("new")
+      })
+      await fiber.await()
+      expect(history).toEqual(["available", "available", "new"])
+      expect(fiber.inject).toEqual({})
+    }))
 
   test("starts a pending fiber when the new component drops the missing dependency", async () => {
     const root = await createRoot()
@@ -295,6 +369,26 @@ describe("Replace", () => {
       await destroyRoot(root)
     }
   })
+
+  test("shares replacement aliases with existing and newly derived contexts", () =>
+    withRoot(async (root) => {
+      const derived = root.isolate("one")
+      const calls: Array<string> = []
+      const old = () => {
+        calls.push("old")
+      }
+      const next = () => {
+        calls.push("next")
+      }
+      const first = await root.plugin(old)
+      root.registry.replace(old, next)
+      await first.await()
+      await derived.plugin(old)
+      await root.isolate("two").plugin(old)
+      expect(calls).toEqual(["old", "next", "next", "next"])
+      expect(derived.registry.get(old)).toBe(root.registry.get(next))
+      expect(root.registry.size).toBe(1)
+    }))
 
   test("forwards a component that is not registered", async () => {
     const root = await createRoot()

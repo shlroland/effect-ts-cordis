@@ -1,6 +1,5 @@
 import { Effect, Option, Scope } from "effect"
 import * as Events from "../../../engine/Events.ts"
-import type * as Instance from "../../../engine/Instance.ts"
 import { addSyncStatusListener } from "../lifecycleEvents.ts"
 import { cordisArgs, eventFilter, isCordisArgs, runImmediate, toEffect } from "../utils.ts"
 import type { createEffectApi } from "./effect.ts"
@@ -36,20 +35,17 @@ export const createEventsBridge = (
       return typeof accepts !== "function" || Boolean(Reflect.apply(accepts, receiver, [context]))
     }
     const prepend = typeof options === "boolean" ? options : options?.prepend === true
-    let removeSync: (() => void) | undefined
-    if (name === "internal/status") {
-      const call = (fiber: Instance.Instance, oldState: number) => {
-        if (once) removeSync?.()
-        Reflect.apply(listener, null, [fiber, oldState])
+    const dispose = effect((scope) => {
+      // Both status dispatch paths share this scope. Close it before invoking user code, including reentrant calls.
+      const invoke = (receiver: object | null, args: ReadonlyArray<unknown>) => {
+        if (once && name === "internal/status") dispose()
+        return Reflect.apply(listener, receiver, args)
       }
-      removeSync = addSyncStatusListener(sharedEvents, call, prepend)
-    }
-    return effect((scope) => {
       Effect.runSync(
         events.on(name, (payload, next) => {
           const { receiver, args } = isCordisArgs(payload) ? payload : { receiver: null, args: [payload] }
           return toEffect(
-            Reflect.apply(listener, receiver, next === undefined ? args : [...args, () => runImmediate(next())])
+            invoke(receiver, next === undefined ? args : [...args, () => runImmediate(next())])
           )
         }, {
           prepend,
@@ -59,10 +55,14 @@ export const createEventsBridge = (
           Effect.provideService(Scope.Scope, scope)
         )
       )
-      if (removeSync !== undefined) {
+      if (name === "internal/status") {
+        const removeSync = addSyncStatusListener(sharedEvents, (fiber, oldState) => {
+          if (scope.state._tag !== "Closed") invoke(null, [fiber, oldState])
+        }, prepend)
         Effect.runSync(Scope.addFinalizer(scope, Effect.sync(removeSync)))
       }
     })
+    return dispose
   }
 
   const dispatch: Context["events"]["dispatch"] = (_mode, args) => {

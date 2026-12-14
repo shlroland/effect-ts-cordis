@@ -59,3 +59,20 @@ describe("Logger", () => {
     }))
   })
 })
+
+test("only own exporter levels override the default for special names", () => {
+  Effect.runSync(Effect.gen(function*() {
+    const logger = yield* Logger.make()
+    const names: Array<string> = []
+    yield* logger.addExporter({
+      levels: { default: Logger.rank.error, ["__proto__"]: Logger.rank.debug },
+      export: (entry) => {
+        names.push(entry.name)
+      }
+    })
+    for (const name of ["app", "constructor", "toString", "__proto__"]) {
+      yield* logger.write({ name, type: "debug", level: Logger.rank.debug, args: [] })
+    }
+    expect(names).toEqual(["__proto__"])
+  }))
+})

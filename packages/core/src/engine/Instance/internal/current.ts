@@ -13,6 +13,12 @@ export const CurrentCleanup = Context.Reference<Cleanup | undefined>("effect-ts-
   defaultValue: () => undefined
 })
 
+// Keep the load separate: Effect.addFinalizer captures the load context, but must inherit the actual
+// disposing caller's CurrentCleanup when the resource is released.
+export const CurrentLoad = Context.Reference<Cleanup | undefined>("effect-ts-cordis/Instance/CurrentLoad", {
+  defaultValue: () => undefined
+})
+
 /** An active cleanup and the callers whose teardown is waiting for it. */
 export class Cleanup {
   private active = true

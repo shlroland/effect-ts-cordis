@@ -279,6 +279,10 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
           })
           if (!available) return yield* new ServiceNotFound({ key: tag.key })
         }
+        // Both the status effect and the readiness callback can outlive this binding.
+        if (current(Realm.resolveRealm(label), tag.key)?.generation !== found.value.generation) {
+          return yield* new ServiceNotFound({ key: tag.key })
+        }
       }
       return value
     })
