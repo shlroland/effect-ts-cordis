@@ -1,4 +1,4 @@
-import { Context, Effect, type Scope } from "effect"
+import { Context, Effect, Scope } from "effect"
 import type { Instance } from "./lifecycle.ts"
 
 /**
@@ -19,6 +19,17 @@ export const CurrentLoad = Context.Reference<Cleanup | undefined>("effect-ts-cor
   defaultValue: () => undefined
 })
 
+// A provider waits for its consumers' activation scopes to close. Track the
+// providers of the committed load, including a binding that has since moved.
+const providers = new WeakMap<Scope.Scope, ReadonlyArray<Scope.Scope>>()
+
+export const trackProviders = (consumer: Scope.Scope, active: Scope.Scope, owners: ReadonlyArray<Scope.Scope>) =>
+  Effect.suspend(() => {
+    if (owners.length === 0) return Effect.void
+    providers.set(consumer, owners)
+    return Scope.addFinalizer(active, Effect.sync(() => providers.delete(consumer)))
+  })
+
 /** An active cleanup and the callers whose teardown is waiting for it. */
 export class Cleanup {
   private active = true
@@ -31,14 +42,18 @@ export class Cleanup {
   contains(scope: Scope.Scope): boolean {
     const pending: Array<Cleanup> = [this]
     const visited = new Set<Cleanup>()
+    const scopes = new Set<Scope.Scope>()
     while (pending.length > 0) {
       const current = pending.pop()!
       if (!current.active || visited.has(current)) continue
-      for (let owner: Scope.Scope | undefined = current.scope; owner !== undefined; owner = owner.parent) {
-        if (owner === scope) return true
-      }
+      scopes.add(current.scope)
       visited.add(current)
       for (const caller of current.callers) pending.push(caller.cleanup)
+    }
+    for (const owner of scopes) {
+      if (owner === scope) return true
+      if (owner.parent !== undefined) scopes.add(owner.parent)
+      for (const provider of providers.get(owner) ?? []) scopes.add(provider)
     }
     return false
   }

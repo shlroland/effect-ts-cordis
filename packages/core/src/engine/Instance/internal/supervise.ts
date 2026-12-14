@@ -5,7 +5,7 @@ import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
 import type { Registry as RegistryService } from "../../Registry/internal/core.ts"
 import { activationGuard, type CommittedView, isStale, missingKeys, readRevision, snapshot } from "./committed.ts"
-import { Cleanup, CurrentLoad } from "./current.ts"
+import { Cleanup, CurrentLoad, trackProviders } from "./current.ts"
 import { activateIf, closeLoad, dispose, type Instance, isDisposeRequested, isHoldRetry, newLoad } from "./lifecycle.ts"
 import { load } from "./load.ts"
 
@@ -220,6 +220,11 @@ export const supervise = (
         return
       }
       const committed = view.value.value
+      yield* trackProviders(
+        child.scope,
+        activeScope,
+        committed.flatMap(({ provider }) => provider === undefined ? [] : [provider])
+      )
 
       // A cancelled load can call dispose from its interruption handler while disposal is awaiting this fiber.
       const loading = new Cleanup(child.scope, undefined)

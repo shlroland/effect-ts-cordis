@@ -35,7 +35,7 @@ export const load = Effect.fnUntraced(function*(
   const value = yield* (runnable as Effect.Effect<unknown, unknown>)
   const serviceOwner: ServiceOwner | undefined = owner === undefined
     ? undefined
-    : { id: owner.id, name: owner.name, status: owner.status }
+    : { id: owner.id, name: owner.name, status: owner.status, scope: owner.scope }
   for (const tag of node.provides) {
     const realm = MountSettings.realmFor(settings, tag.pluginKey)
     yield* Effect.uninterruptible(Effect.gen(function*() {

@@ -83,6 +83,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
           id: fiber.id,
           name: fiber.name,
           status: fiber.status,
+          scope: fiber.scope,
           isolated: HashMap.has(mountSettings.isolateMap, name),
           ...(check === undefined ? {} : { check })
         }).pipe(Effect.catchTags({

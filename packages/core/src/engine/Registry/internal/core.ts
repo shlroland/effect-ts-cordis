@@ -1,4 +1,4 @@
-import { Context, Deferred, Effect, Layer, Match, Option, Predicate, Schema, type Stream } from "effect"
+import { Context, Deferred, Effect, Layer, Match, Option, Predicate, Schema, type Scope, type Stream } from "effect"
 import type * as InstanceId from "../../Instance/internal/id.ts"
 import type { InstanceStatus } from "../../Instance/internal/lifecycle.ts"
 import * as Changes from "./Changes.ts"
@@ -49,6 +49,8 @@ export interface ServiceOwner {
   /** Providing Instance id — used for Cordis L-Unload wait before effect dispose. */
   readonly id: InstanceId.InstanceId
   readonly name: string
+  /** The owning Instance scope, when teardown must wait for dependent loads. */
+  readonly scope?: Scope.Scope
   readonly isolated?: boolean
   readonly check?: () => boolean
   readonly status: Effect.Effect<InstanceStatus>
