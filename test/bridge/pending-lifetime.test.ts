@@ -1,3 +1,4 @@
+import { Cordis } from "@etsc/core"
 import { expect, test } from "bun:test"
 import { type CompatContext, withRoot } from "../compat/cordis/harness.ts"
 
@@ -88,3 +89,30 @@ for (const activate of [false, true]) {
       expect(order).toEqual(["event", "cleanup"])
     }))
 }
+
+test("the pending handle can register cleanup from each Loading notification", () =>
+  withRoot(async (root) => {
+    const order: Array<string> = []
+    const mount = root.plugin({
+      inject: ["gate"],
+      apply() {
+        order.push("apply")
+      }
+    })
+    await mount.await()
+    const pending = mount.ctx
+    root.on("internal/status", (fiber) => {
+      if (fiber !== pending.fiber || fiber.state !== Cordis.FiberState.LOADING) return
+      pending.effect(() => {
+        order.push("loading")
+        return () => {
+          order.push("cleanup")
+        }
+      })
+    })
+    root.provide("gate", true)
+    await mount
+    await mount.restart()
+    await mount.dispose()
+    expect(order).toEqual(["loading", "apply", "cleanup", "loading", "apply", "cleanup"])
+  }))

@@ -23,8 +23,11 @@ export const registrationScope = (fiber: CordisFiber, activeScope?: Scope.Scope)
   if (activeScope !== undefined) return activeScope
   if (getFiberInjectMeta(fiber)?.isRoot !== false) return fiber.scope
   const current = fiber.ctx?.activeScope
-  if (current !== undefined && (current.state._tag !== "Closed" || Effect.runSync(fiber.status) !== "Pending")) {
-    return current
+  if (current !== undefined) {
+    if (current.state._tag !== "Closed") return current
+    // A Loading notification precedes installing the next activation context.
+    const status = Effect.runSync(fiber.status)
+    if (status !== "Pending" && status !== "Loading") return current
   }
   let pending = pendingScopes.get(fiber)
   if (pending === undefined) {
