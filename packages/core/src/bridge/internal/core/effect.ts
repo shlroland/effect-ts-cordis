@@ -64,12 +64,18 @@ const addDisposer = (fiber: Instance.Instance, cleanup: Scope.Scope) => (finaliz
   ))
 }
 
+const drain = async (outstanding: Set<Promise<void>>) => {
+  while (outstanding.size > 0) await Promise.allSettled(outstanding)
+}
+
 /** The load can be interrupted while its JS promise is still producing resources. */
 const releaseLateResult = async (fiber: Instance.Instance, result: unknown) => {
   const cleanup = Effect.runSync(Scope.make("sequential"))
+  const outstanding = new Set<Promise<void>>()
   try {
-    await collectEffectResult(result, addDisposer(fiber, cleanup), () => true)
+    await collectEffectResult(result, addDisposer(fiber, cleanup), () => true, outstanding)
   } finally {
+    await drain(outstanding)
     await Effect.runPromise(Scope.close(cleanup, Exit.void))
   }
 }
@@ -146,19 +152,30 @@ export const createEffectApi =
       settingUp = false
       setup.resolve()
     }
+    const outstanding = new Set<Promise<void>>()
+    const rollback = () => {
+      aborted = true
+      if (outstanding.size === 0) {
+        settle()
+        return runImmediate(Effect.exit(closeForOwner()))
+      }
+      // Surface the first error now. Ownership keeps unload waiting for sibling results.
+      void drain(outstanding).then(settle)
+      runImmediate(Effect.exit(closeForOwner()))
+    }
     try {
       const pending = collectEffectResult(
         execute(cleanup),
         addDisposer(fiber, cleanup),
-        () => aborted || fiber.reload.hasQueued || (isClosing(fiber, scope) && ownsDisposer(fiber, dispose))
+        () => aborted || fiber.reload.hasQueued || (isClosing(fiber, scope) && ownsDisposer(fiber, dispose)),
+        outstanding
       )
       if (pending === undefined) {
         settle()
         return dispose
       }
       const ready = pending.then(settle, async (error: unknown) => {
-        settle()
-        await Effect.runPromise(Effect.exit(closeForOwner()))
+        await rollback()
         throw error
       })
       ready.catch(() => undefined)
@@ -171,8 +188,7 @@ export const createEffectApi =
         ) => ready.then(() => disposeAfterSetup).then(onFulfilled, onRejected)
       })
     } catch (error) {
-      settle()
-      runImmediate(Effect.exit(closeForOwner()))
+      rollback()
       throw error
     }
   }

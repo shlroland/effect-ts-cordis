@@ -140,3 +140,30 @@ test("nested disposers may close each other without skipping a sibling", () =>
     await a()
     expect(order).toEqual(["a", "b", "end b", "end a"])
   }))
+
+test("unload runs an async generator's entire finally block including yielded and returned disposers", () =>
+  withRoot(async (root) => {
+    const mount = await root.plugin(() => {})
+    const gate = Promise.withResolvers<void>()
+    const order: Array<string> = []
+    const release = (item: string) => () => {
+      order.push(item)
+    }
+    mount.ctx.effect(async function*() {
+      try {
+        await gate.promise
+        yield release("active")
+        order.push("outdated")
+      } finally {
+        yield release("finally")
+        await Promise.resolve()
+        order.push("finished")
+        // oxlint-disable-next-line no-unsafe-finally -- exercise the return value produced by iterator.return().
+        return release("returned")
+      }
+    })
+    const disposed = mount.dispose()
+    gate.resolve()
+    await disposed
+    expect(order).toEqual(["finished", "returned", "finally", "active"])
+  }))
