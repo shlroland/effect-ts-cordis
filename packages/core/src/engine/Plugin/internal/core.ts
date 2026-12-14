@@ -1,6 +1,6 @@
 import { Context, Effect } from "effect"
 import { dual } from "effect/Function"
-import { concatNodes, makeGraph, type PluginGraph, type PluginNode } from "./graph.ts"
+import { assembleGraph, concatNodes, type PluginGraph, type PluginNode } from "./graph.ts"
 import {
   type CoverFn,
   type Dependencies,
@@ -34,7 +34,7 @@ const buildGen = <A, E, R>(
     provides: [],
     effect
   }
-  return makeGraph([pluginNode])
+  return assembleGraph([pluginNode])
 }
 
 const buildEffect = <Key extends string, Shape, E, R>(
@@ -47,7 +47,7 @@ const buildEffect = <Key extends string, Shape, E, R>(
     provides: [tag],
     effect
   }
-  return makeGraph([pluginNode])
+  return assembleGraph([pluginNode])
 }
 
 type GeneratorSetup = (inject?: Dependencies) => Generator<Effect.Effect<any, any, any>, any, never>
@@ -159,7 +159,7 @@ const mergeRequiresIntoGraph = (
     [...node.requirements, ...tags],
     node.provides
   )
-  return makeGraph([{ ...node, requirements }])
+  return assembleGraph([{ ...node, requirements }])
 }
 
 /**
@@ -188,7 +188,7 @@ export const mergeAll = <const Graphs extends ReadonlyArray<PluginGraph<any, any
   Combined<Graphs[number]>["error"],
   Combined<Graphs[number]>["requires"],
   Combined<Graphs[number]>["unlisted"]
-> => makeGraph(concatNodes(graphs.map((graph) => graph.nodes)))
+> => assembleGraph(concatNodes(graphs.map((graph) => graph.nodes)))
 
 export const merge: {
   <P2, E2, R2, U2>(
@@ -219,5 +219,5 @@ export const provide: {
 } = dual(
   2,
   (self: PluginGraph<any, any, any, any>, dependency: PluginGraph<any, any, any, any>) =>
-    makeGraph(concatNodes([dependency.nodes, self.nodes]))
+    assembleGraph(concatNodes([dependency.nodes, self.nodes]))
 )
