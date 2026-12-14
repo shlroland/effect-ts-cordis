@@ -239,3 +239,35 @@ for (const missing of [false, true]) {
     )
   })
 }
+
+for (const dependency of [false, true]) {
+  test(`throwing Active taps do not fail the committed load (dependency: ${dependency})`, async () => {
+    const logged: Array<unknown> = []
+    const logger = Logger.make(({ message }) => logged.push(message))
+    const failure = new Error("observer failed")
+    await Effect.runPromise(
+      Effect.scoped(Effect.gen(function*() {
+        const registry = yield* Registry.Registry
+        yield* registry.provide(db, "ready")
+        const body = Plugin.gen(function*() {})
+        const root = yield* Effect.acquireRelease(
+          Instance.use(dependency ? body.pipe(Plugin.requires(db)) : body),
+          Instance.dispose
+        )
+        const child = (yield* root.children)[0]!
+        yield* waitActive(child)
+        const seen: Array<string> = []
+        Instance.tapStatus(child, (_, to) => {
+          if (to === "Active") throw failure
+        })
+        Instance.tapStatus(child, (_, to) => {
+          seen.push(to)
+        })
+        yield* child.reload.request(() => {})
+        expect(yield* child.status).toBe("Active")
+        expect(seen).toContain("Active")
+      })).pipe(Effect.timeout("2 seconds"), Effect.provide([Registry.layer, Logger.layer([logger])]))
+    )
+    expect(logged.flat()).toContain(failure)
+  })
+}

@@ -15,16 +15,13 @@ type Requirements = PluginNode<any, any, any>["requirements"]
 const attemptExit = <A, E, R>(operation: Effect.Effect<A, E, R>) =>
   Effect.uninterruptibleMask((restore) => Effect.exit(restore(operation)))
 
-/**
- * Wait until requirements are all present (`ready: true`) or any is missing (`ready: false`).
- * Does not touch Instance / waitReason.
- */
-const reportLoadFailure = (child: Instance, cause: Cause.Cause<unknown>) => {
-  const parent = (child as {
-    readonly parent?: { readonly logger?: { readonly error: (reason: unknown) => void } }
-  }).parent
-  parent?.logger?.error(Cause.squash(cause))
-}
+const reportLoadFailure = (child: Instance, cause: Cause.Cause<unknown>) =>
+  Effect.sync(() => {
+    const parent = (child as {
+      readonly parent?: { readonly logger?: { readonly error: (reason: unknown) => void } }
+    }).parent
+    parent?.logger?.error(Cause.squash(cause))
+  }).pipe(Effect.catchDefect((defect) => Effect.logError(defect)))
 
 const waitUntilStale = (
   registry: RegistryService,
@@ -59,7 +56,7 @@ const activateWhenReady = Effect.fnUntraced(function*(
   committed: CommittedView,
   settings: MountSettings.MountSettings
 ) {
-  if (committed.length === 0) return yield* Effect.as(child.transition("Active"), true)
+  if (committed.length === 0) return yield* activateIf(child, Effect.succeed(() => true))
   const read = readRevision(registry)
   let revision = yield* read
   while (true) {
@@ -132,7 +129,7 @@ const awaitRequirements = Effect.fnUntraced(
 const failAndWait = Effect.fnUntraced(
   function*(changes: Stream.Stream<number>, child: Instance, cause: Cause.Cause<unknown>) {
     const revision = yield* Stream.runHead(changes)
-    reportLoadFailure(child, cause)
+    yield* reportLoadFailure(child, cause)
     yield* transition(child, "Failed", cause)
     yield* child.reload.complete(Exit.failCause(cause))
     const retry = changes.pipe(
@@ -276,7 +273,7 @@ export const supervise = (
       }
       // A newer update is already queued. This load's error is logged and does not fail that update.
       if (child.reload.hasQueued) {
-        reportLoadFailure(child, exit.cause)
+        yield* reportLoadFailure(child, exit.cause)
         child.reload.carry()
         yield* transition(child, "Pending")
         return

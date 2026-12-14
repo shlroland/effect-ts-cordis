@@ -56,9 +56,16 @@ export const createEventsBridge = (
         )
       )
       if (name === "internal/status") {
-        const removeSync = addSyncStatusListener(sharedEvents, (fiber, oldState) => {
+        const removeSync = addSyncStatusListener(sharedEvents, (fiber, oldState, active) => {
           if (scope.state._tag === "Closed") return
-          const result = invoke(null, [fiber, oldState])
+          let result: unknown
+          try {
+            result = invoke(null, [fiber, oldState])
+          } catch (error) {
+            if (!active) throw error
+            context.logger.error(error)
+            return
+          }
           if (isThenable(result)) {
             void Promise.resolve(result).catch((error) => context.logger.error(error)).catch(() => undefined)
           }
