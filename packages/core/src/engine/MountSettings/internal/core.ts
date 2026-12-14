@@ -72,9 +72,7 @@ export const resolveConfig = (
   name: string
 ): InterceptFragment => {
   const fragments = interceptFragments(settings, name)
-  const acc: Record<string, unknown> = {}
-  for (const frag of fragments) {
-    Object.assign(acc, frag)
-  }
-  return acc
+  const merged: Record<string, unknown> = Object.create(null)
+  for (const fragment of fragments) Object.assign(merged, fragment)
+  return { ...merged }
 }
