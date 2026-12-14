@@ -1,0 +1,22 @@
+---
+title: 两份 Notes 为什么要共用一个 Registry？
+description: 用同名服务验证 realm 隔离到底发生在哪里。
+---
+
+两个模块分别写入同一个键，读回了不同的值。这能证明 realm 生效吗？如果它们各自启动了一套应用，完全独立的注册表也会给出相同结果。
+
+## 让两份实现有机会冲突
+
+单次 App.launch 可以接收一个 EngineContext，但会创建自己的 Registry。启动两次 App.launch 无法证明同一张注册表中的隔离行为。
+
+因此示例只提供一次 Registry.layer，用 Instance.use 挂载两个根实例。Instance.use 立即返回，所以 mount 辅助函数显式等待子实例 Active，并处理 Failed 和超时。
+
+底层挂载也需要显式管理资源。示例用 `Effect.acquireRelease` 绑定 Instance.dispose，外层 Scope 关闭时释放两份实例。普通应用仍可使用 App.launch 管理这些步骤。
+
+## 固定服务名，只改变 realm
+
+[运行隔离示例](/zh/docs/services-events-config)会得到 `A:hello!` 和 `B:world!`。前缀展示了配置差异。判断绑定是否隔离，还要看读取时使用的键。
+
+在[同一份 Registry](/zh/docs/api/registry) 中，两个键分别是 `(realmA, Notes.pluginKey)` 和 `(realmB, Notes.pluginKey)`。如果让两个提供者都使用默认 realm，它们就会争用同一个位置。只修改输出前缀无法解决冲突。
+
+这个区别也解释了为什么隔离 Notes 不会自动隔离文件。即使两份服务各有自己的绑定，只要打开同一个文件，它们依然共享底层数据。

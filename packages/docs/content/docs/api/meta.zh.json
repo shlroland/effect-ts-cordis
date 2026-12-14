@@ -1,0 +1,13 @@
+{
+  "title": "API",
+  "root": true,
+  "pages": [
+    "index",
+    "effect",
+    "---@etsc/core---",
+    "registry",
+    "---@etsc/agent-runtime---",
+    "agents",
+    "agent-loop"
+  ]
+}

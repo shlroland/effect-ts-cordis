@@ -1,0 +1,31 @@
+---
+title: AgentLoop
+description: 使用 @etsc/agent-runtime 在已有会话中执行一轮对话。
+---
+
+## runTurn(options)
+
+```ts
+import { AgentLoop } from "@etsc/agent-runtime"
+
+const loop = yield* registry.get(AgentLoop)
+const reply = yield* loop.runTurn({ session, text, provider, model, maxSteps: 4 })
+```
+
+返回产生最后一步回复文本的 Effect。调用者提供会话，直接执行会绕过输入队列。需要排队时用 [Agent.submit](/zh/docs/api/agents)。
+
+## RunTurnOptions
+
+| 字段 | 约束 |
+| --- | --- |
+| `session`、`text` | 已有 Session 和用户输入字符串 |
+| `provider`、`model` | 已注册的提供方名称和模型标识 |
+| `reasoningEffort` | 可选，由提供方解释的字符串 |
+| `maxSteps` | 正的安全整数，默认 16 |
+| `turnId`、`takeSteering` | 可选的轮次 ID 和领取追加指令的回调 |
+
+## AgentLoopError
+
+步数无效、工具调用不完整、最后一步请求本地工具、没有调用且回复为空都会导致本轮失败。模型、提示词和会话错误也可能向上传递。
+
+[跟踪一轮对话](/zh/docs/agent-loop) · [请求重试机制](/zh/docs/blog/agent-loop)

@@ -1,0 +1,16 @@
+---
+title: One registry across two plugin APIs
+description: Follow a dependency across the Cordis bridge and back.
+---
+
+A native Report needs a Cordis reader, which in turn reads native Notes. Copying the reader into a second container would make the first call work. What would tell Report to stop using it after the reader unloads?
+
+## Follow the binding
+
+The bridge exposes the Cordis service through the same [Registry](/docs/api/registry) that native plugins use. Report depends on the service key. When the reader withdraws its binding, the runtime deactivates Report. A replacement reader can satisfy that same dependency.
+
+## Test removal
+
+Run the [bridge example](/docs/cordis-bridge). The first line proves that a call crosses both boundaries. The more revealing line is `native Report Pending, cleanup=1`. It shows that removing a Cordis provider also cleans up the native consumer. Remount the reader and check that Report becomes available again.
+
+Sharing service lifecycles still leaves data formats to reconcile. [Mixing DSH and native plugins](/docs/blog/mixed-runtime) looks at the session log.

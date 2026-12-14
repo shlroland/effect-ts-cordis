@@ -1,0 +1,19 @@
+{
+  "title": "Blog",
+  "root": true,
+  "pages": [
+    "index",
+    "---Effect 基础---",
+    "why",
+    "effect",
+    "---Cordis 插件系统---",
+    "architecture",
+    "unload",
+    "realms",
+    "bridge",
+    "---Agent 与混合运行时---",
+    "agent-loop",
+    "tool-snapshots",
+    "mixed-runtime"
+  ]
+}

@@ -1,0 +1,27 @@
+---
+title: Agents and Agent
+description: Service and instance methods exported by @etsc/agent-runtime.
+---
+
+```ts
+import { Agents } from "@etsc/agent-runtime"
+
+const agents = yield* registry.get(Agents)
+const agent = yield* agents.create({ provider: "deepseek", model: "deepseek-flash" })
+const reply = yield* agent.send("Hello")
+```
+
+## Agents
+
+Call these inside a scoped Effect after [registering a provider](/docs/providers).
+
+- `create(options)` returns an Effect yielding an Agent. Pass `provider` and `model`, optionally `reasoningEffort`, `maxSteps`, and `sessionId`. Omitting the ID creates a session. Supplying one resumes it. A closed scope or an already active agent for that session produces `AgentError`. Session creation and recovery errors propagate.
+- `get(id)` yields the active Agent or `undefined`. The agent ID equals the session ID.
+- `list` yields a read-only array of active agents.
+
+## Agent
+
+- `send(text)` waits for the final reply. Interrupting the wait interrupts the submission.
+- `submit(text)` queues input for a new turn. `steer(text)` targets the next step of the current turn and fails with `AgentError` if steering is closed. Both yield a submission with `id` and an `await` Effect.
+- `session.history` reads conversation events. `session.contextHistory` reads the context used by [AgentLoop](/docs/api/agent-loop).
+- `dispose` closes the agent and removes it from the active set. Closing its owner scope also disposes it.

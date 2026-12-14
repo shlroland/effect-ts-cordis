@@ -12,8 +12,8 @@ export function baseOptions(locale: string = i18n.defaultLanguage): BaseLayoutPr
     },
     links: [
       { text: "Docs", url: `${prefix}/docs` },
-      { text: "API", url: `${prefix}/docs/registry` },
-      { text: "Blog", url: `${prefix}/docs/why` }
+      { text: "API", url: `${prefix}/docs/api` },
+      { text: "Blog", url: `${prefix}/docs/blog` }
     ],
     githubUrl: "https://github.com/shlroland/effect-ts-cordis"
   }

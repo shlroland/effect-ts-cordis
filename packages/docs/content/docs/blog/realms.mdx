@@ -1,0 +1,22 @@
+---
+title: Why share a Registry between two Notes plugins?
+description: Use identical service keys to locate the isolation boundary.
+---
+
+Two modules write different values under the same key and read back their own values. Does that prove realm isolation? Two independent applications with separate registries could pass the same test.
+
+## Give the bindings a chance to collide
+
+App.launch accepts one EngineContext and creates its own Registry. Calling it twice would not demonstrate isolation within one shared registry.
+
+The example supplies Registry.layer once and mounts two roots with Instance.use. That operation returns immediately, so the mount helper waits for Active and handles Failed and timeout outcomes.
+
+Low-level mounts also require explicit resource ownership. Effect.acquireRelease registers Instance.dispose so closing the outer Scope releases both instances. Ordinary applications can still use App.launch to manage these steps.
+
+## Hold the service name constant and vary the realm
+
+[Run the isolation example](/docs/services-events-config) to see `A:hello!` and `B:world!`. The prefixes show configuration differences. To verify isolation, look at the keys used for the reads.
+
+The [shared Registry](/docs/api/registry) uses `(realmA, Notes.pluginKey)` and `(realmB, Notes.pluginKey)`. Moving both providers to the default realm would make them compete for a single slot. Changing a display prefix cannot resolve that conflict.
+
+This also explains why isolating Notes does not isolate files. Two distinct service bindings can still open the same file and share its contents.

@@ -1,0 +1,162 @@
+---
+title: Integrating Cordis plugins
+description: Call native and Cordis services in one runtime and verify cross-boundary teardown and recovery.
+---
+
+The Cordis compatibility layer exposes Context-style mounting, dependencies, and resource ownership. Native plugins continue to use Plugin and Effect. Both APIs can share one Registry, so withdrawing a service affects consumers across the API boundary.
+
+This tutorial reuses Notes in a real call chain: native Report calls a Cordis reader, which reads native Notes. No model credentials are required.
+
+## Run the example
+
+From the repository root:
+
+```sh
+bun examples/quickstart/bridge/Run.ts
+```
+
+The example reuses services/Notes.ts, services/MemoryNotes.ts, and the repository's AwaitStatus helper. Expected output:
+
+```text
+Native Report → Cordis reader → native Notes: hello from native Notes
+Cordis reader disposed: native Report Pending, cleanup=1
+Reader remounted: native Report Active, hello after remount
+Final reader cleanup=2
+```
+
+## 1. Create a Context from the existing runtime
+
+The entry point starts native storage with App.launch(MemoryNotesLive), then calls Cordis.Context.from(host).
+
+From attaches to the existing root instance, Registry, event hub, and context. Creating an independent Context does not automatically share those services.
+
+Report mounts later through Instance.use. The example passes host.root, host.engineContext, and host.events, and supplies host.registry to keep it in the same runtime. The outer Effect.scoped owns final cleanup.
+
+## 2. Consume native Notes from Cordis
+
+Ctx.inject with Notes.pluginKey creates a compatibility instance that declares its Notes dependency. When that dependency becomes ready, the callback reads the service through its own local Context.
+
+Service identity depends on the key and realm. Reuse Notes.pluginKey instead of inventing another name. Calling local.get does not replace declaring an inject dependency.
+
+Currently ctx.get returns unknown. The example checks for a get method, verifies that the method returns an Effect, and validates its result as string or null. The service assertion uses the shared Notes contract and the known MemoryNotesLive implementation. It does not validate the entire method signature at runtime and must not replace contract validation for unknown plugins. Compatibility does not automatically convert business types.
+
+The reader exposes a Promise interface. Its callback runs the Effect returned by Notes through Effect.runPromise. This is suitable for operations without unsatisfied environment requirements. Do not apply runPromise indiscriminately to Effects that still require services or Scope.
+
+## 3. Provide a Cordis service to native code
+
+The callback registers the reader with local.provide(LegacyReader.pluginKey, value). LegacyReader defines the shared contract, including its Promise-returning read method.
+
+Native Report declares Plugin.requires([LegacyReader]) and obtains the service during initialization. It uses Effect.tryPromise to map rejected reads into ReadError rather than treating a Promise as an Effect.
+
+Adapters perform both conversions explicitly. Sharing Registry does not automatically rewrite Effects, Promises, errors, or business data.
+
+## 4. Dispose and remount
+
+Once reader.dispose completes, the LegacyReader binding is gone. Native Report returns to Pending because its dependency is missing. The cleanup registered with local.effect runs once.
+
+Calling mountReader again creates a new compatibility instance with the same service key. The existing Report instance initializes again. Read its new service object from Registry instead of treating an old cached object as current.
+
+The example waits through state streams and asserts read results, cleanup counts, and service replacement. It demonstrates a native consumer responding to a compatibility provider's disposal. Other dependency changes follow the same supervision rules described in [Instance lifecycle](/docs/lifecycle).
+
+## Complete code
+
+```ts
+import { App, Cordis, Instance, Plugin, Registry } from "@etsc/core"
+import { Console, Effect, Schema } from "effect"
+import assert from "node:assert/strict"
+import { awaitStatus } from "../../AwaitStatus.ts"
+import { MemoryNotesLive } from "../services/MemoryNotes.ts"
+import { Notes } from "../services/Notes.ts"
+
+const LegacyReader = Plugin.service<{
+  readonly read: (key: string) => Promise<string | null>
+}>("example/legacy-reader")
+
+class ReadError extends Schema.TaggedError<ReadError>()("ReadError", { cause: Schema.Defect() }) {}
+
+const Report = Plugin.service<{
+  readonly read: Effect.Effect<string | null, ReadError>
+}>("example/note-report")
+
+const ReportLive = Plugin.effect(Report, function*() {
+  const reader = yield* LegacyReader
+  return { read: Effect.tryPromise({ try: () => reader.read("greeting"), catch: (cause) => new ReadError({ cause }) }) }
+}).pipe(Plugin.requires([LegacyReader]))
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const host = yield* App.launch(MemoryNotesLive)
+  const ctx = yield* Cordis.Context.from(host)
+  const notes = yield* host.registry.get(Notes)
+  yield* notes.save("greeting", "hello from native Notes")
+  let released = 0
+
+  const mountReader = () =>
+    ctx.inject([Notes.pluginKey], (local) => {
+      const service = local.get(Notes.pluginKey)
+      assert.ok(service && typeof service === "object" && "get" in service && typeof service.get === "function")
+      const notes = service as typeof Notes.Service
+      local.provide(
+        LegacyReader.pluginKey,
+        LegacyReader.of({
+          read: async (key) => {
+            const task = notes.get(key)
+            assert.ok(Effect.isEffect(task))
+            const result: unknown = await Effect.runPromise(task)
+            return Schema.decodeUnknownSync(Schema.NullOr(Schema.String))(result)
+          }
+        })
+      )
+      local.effect(() => () => {
+        released += 1
+      })
+    })
+
+  const reader = mountReader()
+  yield* awaitStatus(reader, "Active")
+  const native = yield* Instance.use(ReportLive, {
+    parent: host.root,
+    context: host.engineContext,
+    events: host.events
+  }).pipe(Effect.provideService(Registry.Registry, host.registry))
+  const reportInstance = (yield* native.children)[0]
+  assert.ok(reportInstance)
+  yield* awaitStatus(reportInstance, "Active")
+  const report = yield* host.registry.get(Report)
+  assert.equal(yield* report.read, "hello from native Notes")
+  yield* Console.log("Native Report → Cordis reader → native Notes: hello from native Notes")
+
+  yield* Effect.promise(() => reader.dispose())
+  yield* awaitStatus(reportInstance, "Pending")
+  assert.equal(released, 1)
+  assert.equal(ctx.get(LegacyReader.pluginKey), undefined)
+  yield* Console.log("Cordis reader disposed: native Report Pending, cleanup=1")
+
+  yield* notes.save("greeting", "hello after remount")
+  const replacement = mountReader()
+  yield* awaitStatus(replacement, "Active")
+  yield* awaitStatus(reportInstance, "Active")
+  const updated = yield* host.registry.get(Report)
+  assert.notEqual(updated, report)
+  assert.equal(yield* updated.read, "hello after remount")
+  yield* Console.log("Reader remounted: native Report Active, hello after remount")
+
+  yield* Effect.promise(() => replacement.dispose())
+  yield* awaitStatus(reportInstance, "Pending")
+  assert.equal(released, 2)
+  yield* Console.log("Final reader cleanup=2")
+}))
+
+await Effect.runPromise(program)
+```
+
+The local.effect finalizer increments a counter to make release observable. Real plugins can use it to remove external listeners and release other resources. Local.provide already registers its own service removal, so no duplicate unregister code is needed.
+
+## Compatibility boundaries
+
+- Ctx.inject and ctx.plugin return compatibility mount handles. Their await operation waits for a settled state, which does not always mean dependencies are available. The example explicitly waits for Active.
+- Native Instance states differ from compatibility state interfaces. This tutorial observes the native state stream. Instance refers to plugin lifetime; Effect Fiber refers to concurrent execution.
+- Native events use payloads and Effects. Compatibility events use argument lists and ordinary callbacks. In particular, ctx.serial stops at an accepted result, while native events.serial runs all successful listeners sequentially. See [Events and plugin communication](/docs/events).
+- A manually started Promise does not automatically acquire plugin Scope cancellation and cleanup. Long-running work needs explicit interruption and resource ownership.
+- Package compatibility depends on the APIs and host environment a plugin uses. This example verifies bidirectional service calls and lifecycle coordination; it does not establish that every Cordis or DSH plugin works without adaptation.
+
+New code imports the Cordis namespace from @etsc/core. The legacy effect-ts-cordis package forwards the core implementation rather than supplying another lifecycle engine.

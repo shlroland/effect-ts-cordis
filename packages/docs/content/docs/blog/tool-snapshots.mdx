@@ -1,0 +1,29 @@
+---
+title: Can a new tool handle an old request?
+description: A model sees a tool definition. The runtime also needs to verify the registration behind it.
+---
+
+The model sees a `save_note` tool for workspace A. While it generates arguments, a reload replaces the tool with one for workspace B. A lookup by name alone could write A's note into B.
+
+## What did the model see?
+
+The model receives a name, description, and input schema. The handler stays in the application. Consider a tool that takes a key and text, returns `saved` on success, and allows a read-only listener to block writes.
+
+In [Models and providers](/docs/providers), `llm.generate` returns tool requests to the caller. With `agent.send`, AgentLoop handles the following steps.
+
+1. At the start of each model step, AgentLoop reads `tools.snapshot` and sends its definitions to the model.
+2. The model supplies a tool name, call ID, and arguments. The runtime resolves the tool against that step's snapshot and runs input validation and pre-execution checks.
+3. On success, the session records `{ kind: "success", value: "saved" }`. If the listener blocks the write, it records `{ kind: "failure", message: "Read-only mode" }`. The call ID links the result to its request.
+4. The next model step can answer or adjust the request. Direct `tools.execute` calls surface `ToolError` to the caller and create no automatic session records.
+
+## A snapshot preserves definitions across removal
+
+Closing the registration Scope removes the tool. Direct `tools.execute` calls now fail with `Unknown tool`. An earlier snapshot still contains the definition, but the runtime checks that the original registration remains valid. Registering a replacement under the same name cannot redirect an old call to the new handler. The next step takes a fresh snapshot.
+
+The [local tool example](/docs/tools) ends with `Unknown tool: save_note` and `Old snapshot rejected`. The first lookup uses the live registry. The second write uses an old snapshot. The example also checks that the note remains unchanged. It exercises removal. For replacement under the same name, see the [Tools implementation](https://github.com/shlroland/effect-ts-cordis/blob/710c468f71f2344134b0ebde03c725188513e9c9/packages/agent-runtime/src/Tools.ts).
+
+## What orders calls in one batch?
+
+A snapshot identifies the handler. Even with a stable registration, read and write order still matters.
+
+Suppose the model requests two parallel-safe reads, an exclusive write, and another read. The first two reads can overlap. The write waits for both, and the final read waits for the write. Scheduling applies within that step. Other sessions and direct `tools.execute` calls can still access storage concurrently.

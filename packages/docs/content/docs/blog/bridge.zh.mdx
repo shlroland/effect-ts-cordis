@@ -1,0 +1,16 @@
+---
+title: 两套插件 API 如何共用服务
+description: 用一次卸载观察 Cordis 与原生插件之间的依赖关系。
+---
+
+原生 Report 依赖 Cordis reader，reader 又要读取原生 Notes。把 reader 复制到另一套容器里，第一次读取也能成功。但 reader 卸载后，谁通知 Report 停止使用它？
+
+## 沿着绑定看依赖
+
+兼容层把 Cordis 服务暴露在原生插件使用的同一份 [Registry](/zh/docs/api/registry) 中。Report 依赖服务键。reader 撤销绑定后，运行时让 Report 退出激活状态。重新提供同一个键，就能再次满足这条依赖。
+
+## 用卸载验证
+
+运行[桥接示例](/zh/docs/cordis-bridge)。第一行输出证明调用能跨越两次边界。更值得看的是 `native Report Pending, cleanup=1`。移除 Cordis 提供方时，原生消费者也执行了清理。重新挂载 reader，再检查 Report 是否恢复可用。
+
+服务生命周期可以共享，数据格式仍需逐项对齐。[混合运行时](/zh/docs/blog/mixed-runtime)以会话日志为例继续讨论。

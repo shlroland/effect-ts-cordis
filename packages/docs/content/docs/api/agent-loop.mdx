@@ -1,0 +1,31 @@
+---
+title: AgentLoop
+description: Run a single turn on an existing session with @etsc/agent-runtime.
+---
+
+## runTurn(options)
+
+```ts
+import { AgentLoop } from "@etsc/agent-runtime"
+
+const loop = yield* registry.get(AgentLoop)
+const reply = yield* loop.runTurn({ session, text, provider, model, maxSteps: 4 })
+```
+
+Returns an Effect yielding the final step's text. The caller supplies the session and bypasses the input queue. Use [Agent.submit](/docs/api/agents) for queued input.
+
+## RunTurnOptions
+
+| Field | Contract |
+| --- | --- |
+| `session`, `text` | Existing Session and user input string |
+| `provider`, `model` | Registered provider name and model identifier |
+| `reasoningEffort` | Optional provider-specific string |
+| `maxSteps` | Positive safe integer, default 16 |
+| `turnId`, `takeSteering` | Optional turn ID and callback to claim pending instructions |
+
+## AgentLoopError
+
+Invalid budgets, incomplete calls, requests for tools on the last step, and empty replies without calls fail the turn. Model, prompt, and session errors can also propagate.
+
+[Trace a turn](/docs/agent-loop) · [Retry behavior](/docs/blog/agent-loop)

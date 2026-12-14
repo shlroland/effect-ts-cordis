@@ -1,0 +1,27 @@
+---
+title: Agents 与 Agent
+description: 来自 @etsc/agent-runtime 提供的 Agent 管理服务与实例方法。
+---
+
+```ts
+import { Agents } from "@etsc/agent-runtime"
+
+const agents = yield* registry.get(Agents)
+const agent = yield* agents.create({ provider: "deepseek", model: "deepseek-flash" })
+const reply = yield* agent.send("Hello")
+```
+
+## Agents
+
+[注册模型提供方](/zh/docs/providers)后，在带 Scope 的 Effect 中调用。
+
+- `create(options)` 返回产生 Agent 的 Effect。必填 `provider`、`model`，可选 `reasoningEffort`、`maxSteps`、`sessionId`。省略 ID 创建会话，传入 ID 则恢复会话。作用域已关闭或同一会话已有活跃 Agent 时返回 `AgentError`。会话创建与恢复错误会向上传递。
+- `get(id)` 返回活跃 Agent 或 `undefined`。Agent ID 与会话 ID 相同。
+- `list` 返回活跃 Agent 的只读数组。
+
+## Agent
+
+- `send(text)` 等待最终回复。中断等待也会中断这次提交。
+- `submit(text)` 为新一轮排队。`steer(text)` 将输入追加到本轮的下一步，当前不接受追加时返回 `AgentError`。两者都返回带有 `id` 和 `await` Effect 的提交句柄。
+- `session.history` 读取对话记录。`session.contextHistory` 读取 [AgentLoop](/zh/docs/api/agent-loop) 使用的上下文。
+- `dispose` 关闭 Agent 并从活跃列表移除。创建者的 Scope 关闭时也会释放 Agent。

@@ -1,0 +1,19 @@
+{
+  "title": "Blog",
+  "root": true,
+  "pages": [
+    "index",
+    "---Effect foundations---",
+    "why",
+    "effect",
+    "---Cordis plugins---",
+    "architecture",
+    "unload",
+    "realms",
+    "bridge",
+    "---Agent and mixed runtimes---",
+    "agent-loop",
+    "tool-snapshots",
+    "mixed-runtime"
+  ]
+}

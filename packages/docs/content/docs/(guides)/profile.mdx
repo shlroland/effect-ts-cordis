@@ -1,0 +1,150 @@
+---
+title: Profile loading and hot reload
+description: Load TOML or DSH configuration with @etsc/loader and reload changed plugins.
+---
+
+A handwritten Plugin graph fixes application composition in code. Profiles move plugin selection, settings, and overrides into files. `@etsc/loader` reads those files and mounts plugins through the Cordis runtime. Instance, Registry, and Scope still manage dependencies and cleanup.
+
+## Run the existing Profile
+
+From the repository root, run both formats:
+
+```sh
+bun examples/profile-demo.ts --toml
+bun examples/profile-demo.ts
+```
+
+Both runs log a message containing:
+
+```text
+timer ready, storage root second, write second:json:note
+```
+
+The example checks that skipped, warnings, and unknown are empty. It also asserts that the bundle's first storage root was overridden with second. Each run closes its Scope when finished; it does not watch files.
+
+## Native TOML defines plugins and overrides
+
+The bundle at examples/profile/bundles/profile-base/bundle.toml defines three plugins:
+
+```toml
+[[plugins]]
+id = "timer"
+name = "timer"
+
+[[plugins]]
+id = "storage-json"
+name = "storage-json"
+config = { backend = "json" }
+
+[[plugins]]
+id = "storage"
+name = "storage"
+config = { root = "first" }
+```
+
+The profile at examples/profile/profile.toml references the bundle and overrides storage by id:
+
+```toml
+bundles = ["profile-base"]
+
+[[overrides]]
+id = "storage"
+config = { root = "second" }
+```
+
+`readTomlProfile` processes bundle.toml files in bundles order, followed by the Profile's own plugins and overrides. An id identifies a mount entry; name selects its implementation. Multiple entries can use one name but must have distinct ids.
+
+The TOML reader rejects duplicate ids and overrides targeting unknown ids. Configuration is static: YAML JavaScript expressions are not evaluated, and the reserved __jsExpr configuration key is rejected.
+
+A config override replaces the entire configuration object. Include every field that must survive. This differs from ServiceConfig's shallow field merge in the previous chapter.
+
+## DSH profiles compose base entries and patches
+
+Without --toml, the example uses readProfileLayers. It reads optional cordis.yml base entries, bundle patches in the order declared by package.json's dsh.profile.bundles, and the Profile's cordis.patch.yml.
+
+Each bundle declares patch files through dsh.bundle.patch in its package.json. `readProfileLayers` also supports a home patch and explicit overlayPaths. Its result contains base, layers, skipped, and watched.
+
+This compatibility path supports YAML expressions and additional entry behaviors. Do not assume TOML accepts identical fields. Bundle read failures can appear in skipped, whereas TOML validation failures return TomlProfileError. Inspect diagnostics instead of assuming skipped entries succeeded.
+
+## Resolve plugin implementations
+
+The example passes profileCatalog, mapping timer, storage, and storage-json to PluginFactory functions. Each factory receives a resolved entry and creates a graph, for example through storageLive(entry.config). The implementation validates its own configuration.
+
+The loader also accepts packageDirs, mapping plugin names to package directories. An explicit catalog entry takes precedence. Otherwise, the loader reads a native plugin factory or compatibility component from the package module. Both paths can coexist.
+
+Resolving bundles and loading plugin modules are separate operations. The example's resolveBundle locates configuration bundles; it does not populate packageDirs for every plugin. Entries without implementations appear in unknown.
+
+Pass the reader result to loadProfile with base, layers, and catalog. The exported layer supplies filesystem and path services. See examples/profile-demo.ts for the complete entry point, which scopes all mounts with Effect.scoped.
+
+## Observe a configuration reload
+
+Run this example. It appends an override in memory without modifying the repository's Profile files:
+
+```sh
+bun examples/profile-reload.ts
+```
+
+Expected output:
+
+```text
+Before: second
+After: third
+Timer retained; storage recreated; in-memory note cleared.
+```
+
+```ts
+import { decodePatches, layer, loadProfile, readTomlProfile, reloadProfile } from "@etsc/loader"
+import { Console, Effect } from "effect"
+import assert from "node:assert/strict"
+import { join } from "node:path"
+import { profileCatalog, Storage, Timer } from "./profile-plugins.ts"
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const dir = join(import.meta.dir, "profile")
+  const profile = yield* readTomlProfile({
+    dir,
+    resolveBundle: (name) => join(dir, "bundles", name)
+  })
+  const options = { name: "reload-demo", base: profile.base, layers: profile.layers, catalog: profileCatalog() }
+  const loaded = yield* loadProfile(options)
+  const first = yield* loaded.launched.registry.get(Storage)
+  const timer = yield* loaded.launched.registry.get(Timer)
+  yield* first.put("note", "hello")
+  yield* Console.log(`Before: ${first.root}`)
+
+  const patch = yield* decodePatches([{ id: "storage", config: { root: "third" } }])
+  const next = yield* reloadProfile(loaded, { ...options, layers: [...profile.layers, patch] })
+  const replacement = yield* next.launched.registry.get(Storage)
+  assert.equal(replacement.root, "third")
+  assert.notEqual(replacement, first)
+  assert.equal(yield* next.launched.registry.get(Timer), timer)
+  assert.equal((yield* replacement.get("note"))._tag, "None")
+  assert.deepEqual(next.rolledBack, [])
+  yield* Console.log(`After: ${replacement.root}`)
+  yield* Console.log("Timer retained; storage recreated; in-memory note cleared.")
+})).pipe(Effect.provide(layer))
+
+await Effect.runPromise(program)
+```
+
+`reloadProfile` replans the entries. Unchanged entries retain their instances. The changed storage entry is disposed and remounted. Its consumers reinitialize through dependency lifecycle supervision.
+
+Assertions verify that Timer retains its service object, Storage receives a new object, and its memory note does not migrate. Retain the returned next value as current for a subsequent reload instead of repeatedly using the initial result.
+
+## Watch files and reload source modules
+
+`watchProfile` continuously watches files. Supply dir, catalog or packageDirs, and format set to toml for native Profiles. Its default format is DSH. It provides the platform layer internally, reads configuration, and schedules reloads. Run this long-lived Effect within an application-managed Scope.
+
+For plugins loaded through packageDirs, the loader tracks source and imported modules. Direct reloadProfile calls can pass changed file paths as the third argument to invalidate modules and trigger remounting.
+
+A catalog holds factory functions already imported by the entry point. Editing their source files does not automatically provide the same module replacement behavior as loading through packageDirs.
+
+## Inspect failures and recovery
+
+LoadedProfile diagnostics separate patch warnings, unknown implementations, failed expressions, and rolledBack replacement failures.
+
+If a replacement fails to activate, the loader attempts to remount the previous implementation. Check restored in rolledBack rather than assuming recovery succeeded. A module import failure instead stops the old plugin and allows recovery on a later reload after the source is fixed.
+
+Initial loading has no previous version to restore. Profile loading also permits entries with missing dependencies to remain waiting. Returning LoadedProfile does not prove every entry is Active. Inspect instance states and diagnostics before declaring the application ready.
+
+Restoring an implementation does not restore its old memory or undo filesystem, database, or network effects. Store data that must survive reloads in a persistence service. See [Instance lifecycle](/docs/lifecycle) for the underlying behavior.

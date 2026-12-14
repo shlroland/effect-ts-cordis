@@ -1,28 +1,8 @@
 {
-  "title": "文档",
+  "title": "ETSC",
   "pages": [
-    "index",
-    "quickstart",
-    "---动机---",
-    "why",
-    "---Cordis 运行时---",
-    "plugin-graphs",
-    "services",
-    "registry",
-    "lifecycle",
-    "events",
-    "services-events-config",
-    "troubleshooting",
-    "---Agent 运行时---",
-    "agent-runtime",
-    "providers",
-    "tools",
-    "system-prompt",
-    "agent-loop",
-    "---接入---",
-    "cordis-bridge",
-    "profile",
-    "---对照---",
-    "architecture"
+    "(guides)",
+    "api",
+    "blog"
   ]
 }

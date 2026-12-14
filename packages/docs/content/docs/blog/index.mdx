@@ -1,0 +1,20 @@
+---
+title: Building ETSC
+description: How Effect, Cordis, and DSH shaped a composable agent framework.
+---
+
+What happens to a tool when its plugin unloads? Answering that question takes us from resource cleanup to the model request that advertised the tool.
+
+1. [Effect foundations](/docs/blog/why). Which parts of a plugin runtime can we reuse from Effect? Then [follow a plugin through execution](/docs/blog/effect).
+2. [Cordis semantics](/docs/blog/architecture). Why does a plugin need an Instance as well as a Scope? Explore [unload order](/docs/blog/unload) and [service isolation](/docs/blog/realms).
+3. [Bridging Cordis](/docs/blog/bridge). How does a native consumer notice that a Cordis service disappeared?
+4. [AgentLoop](/docs/blog/agent-loop). When can a tool start, and when is it safe to retry? What happens to [tool snapshots](/docs/blog/tool-snapshots) during a reload?
+5. [Mixing DSH and native plugins](/docs/blog/mixed-runtime). How can two kinds of tools share one loop?
+
+## Why this design
+
+Effect provides a ready-made, mature TypeScript toolkit with a consistent design. It covers dependency injection, resource management, concurrency, error handling, retries, configuration, and observability. ETSC can reuse these mechanisms and focus development on its plugin system and agent capabilities, reducing the cost of rebuilding infrastructure.
+
+These tools share common type conventions and composition rules. This reduces the integration work and maintenance burden of assembling separate libraries. Developers do not need to define new conventions for error propagation, task cancellation, and resource cleanup in every module.
+
+This consistency also supports AI-assisted development. Explicit types, consistent APIs, and reusable implementation patterns help AI understand the code, follow existing conventions, and check changes through type checking.

@@ -1,28 +1,8 @@
 {
-  "title": "Documentation",
+  "title": "ETSC",
   "pages": [
-    "index",
-    "quickstart",
-    "---Motivation---",
-    "why",
-    "---Cordis Runtime---",
-    "plugin-graphs",
-    "services",
-    "registry",
-    "lifecycle",
-    "events",
-    "services-events-config",
-    "troubleshooting",
-    "---Agent Runtime---",
-    "agent-runtime",
-    "providers",
-    "tools",
-    "system-prompt",
-    "agent-loop",
-    "---Integration---",
-    "cordis-bridge",
-    "profile",
-    "---Architecture---",
-    "architecture"
+    "(guides)",
+    "api",
+    "blog"
   ]
 }

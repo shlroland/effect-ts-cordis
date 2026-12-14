@@ -1,0 +1,16 @@
+---
+title: One loop for DSH and native tools
+description: A shared tool registry and a session adapter solve different problems.
+---
+
+Ask the same agent to call `load_workspace_dependencies` and then `uppercase`. The first tool comes from DSH, the second from a native plugin. Where should the loop decide which plugin system to call?
+
+## Resolve the tool at registration
+
+In the [mixed runtime example](https://github.com/shlroland/effect-ts-cordis/tree/710c468/examples/mixed-runtime), `cordis.yml` declares the DSH tool and its dependencies. The patch adds the native runtime. Both tools reach the same Tools registry, so AgentLoop can use the same snapshot and dispatch by name.
+
+## Check the session separately
+
+The native SessionManager writes to the DSH session event log through an adapter. A successful tool call only verifies dispatch. It cannot establish that every native feature understands DSH history. For example, the native compaction plugin expects native session records.
+
+When adding a plugin, test invocation and history separately. First check the tool result. Then inspect the event log that the next request will read.

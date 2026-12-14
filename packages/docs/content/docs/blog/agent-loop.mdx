@@ -1,0 +1,27 @@
+---
+title: When can AgentLoop retry a request?
+description: A tool can start before the model stream ends. That timing sets the retry boundary.
+---
+
+Imagine a model asking to save a note. The tool finishes the write, then the connection drops before the model sends its finish event. Replaying the whole request could create a second note. To see how ETSC handles this, follow one step inside `AgentLoop.runTurn`.
+
+## What happens in a step
+
+Only one turn runs at a time in a session. When the turn starts, the runtime records the user message and repeats the following steps.
+
+1. **Build the request.** Assemble the [system prompt](/docs/system-prompt) for the current session, provider, and model. Take a snapshot of the [tools](/docs/tools) and convert the session context into model messages. The runtime emits `etsc/agent/pre-step` once before sending the request.
+2. **Read the stream.** At `tool-params-start`, the arguments are still incomplete. Once a full local `tool-call` arrives, the runtime can schedule the tool while the stream is still open. It skips local execution for calls already handled by the provider.
+3. **Wait for tools.** A step can request several calls. The runtime waits for the batch to settle before the next step. A `ToolError` becomes a failure result, giving the model a chance to correct its arguments.
+4. **Decide whether to continue.** Local calls require another step. For a text reply with budget remaining, the runtime checks for instructions submitted through `agent.steer()` during this turn. It records pending instructions as user input and continues. Otherwise it returns the text.
+
+Each step builds a fresh request. A prompt section registered between steps can affect the second request while leaving the first one unchanged.
+
+## When can a request retry?
+
+If the stream fails with `LlmError` before any text, reasoning content, or accepted local call, the runtime emits `etsc/agent/request-error`. A listener can return `"retry"` to allow one more attempt within the same step. That attempt skips `pre-step`, so the step count can be lower than the request count.
+
+Once any of that output or a call exists, this retry path closes. A stream that ends with incomplete tool arguments fails the step. For a tool that writes data, check the call ID and the external system before repeating the operation. A failed turn does not undo completed writes.
+
+The check is deliberately conservative. Even if a tool only reads data, the loop stops offering a retry as soon as it accepts the call. The loop can observe the call, but it cannot infer the external effects of a handler.
+
+[Trace a turn](/docs/agent-loop) or check the [AgentLoop contract](/docs/api/agent-loop).

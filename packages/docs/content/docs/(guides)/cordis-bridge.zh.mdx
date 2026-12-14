@@ -1,0 +1,162 @@
+---
+title: Cordis 兼容层接入
+description: 在同一个运行时双向调用原生与 Cordis 服务，并验证跨边界的卸载和恢复。
+---
+
+Cordis 兼容层为已有插件提供 Context 风格的挂载、依赖与资源管理接口。原生插件继续使用 Plugin 和 Effect。两种写法可以共享同一个 Registry，服务撤销也会跨越这条 API 边界影响消费者。
+
+本教程沿用 Notes，建立一条实际调用链：原生 Report 调用 Cordis reader，reader 读取原生 Notes。不需要模型凭据。
+
+## 运行示例
+
+在仓库根目录运行：
+
+```sh
+bun examples/quickstart/bridge/Run.ts
+```
+
+示例复用 `services/Notes.ts`、`services/MemoryNotes.ts` 和仓库的 AwaitStatus 辅助函数。预期输出：
+
+```text
+Native Report → Cordis reader → native Notes: hello from native Notes
+Cordis reader disposed: native Report Pending, cleanup=1
+Reader remounted: native Report Active, hello after remount
+Final reader cleanup=2
+```
+
+## 1. 从已有运行时创建 Context
+
+入口通过 App.launch(MemoryNotesLive) 启动原生存储，再调用 `Cordis.Context.from(host)`。
+
+from 连接已有的根实例、Registry、事件中心和上下文。不要为了混合运行另建一份独立 Context，否则两边不会自动共享服务。
+
+后续原生 Report 通过 Instance.use 挂载。示例显式传入 host.root、host.engineContext 和 host.events，并提供 host.registry，确保它仍属于同一个运行时。外层 Effect.scoped 负责最终释放。
+
+## 2. Cordis 消费原生 Notes
+
+`ctx.inject([Notes.pluginKey], callback)` 创建声明了 Notes 依赖的兼容实例。依赖就绪后，callback 使用自己的 local Context 取得服务。
+
+服务身份由服务键和 realm 决定。这里直接使用 Notes.pluginKey，不重新手写另一个名字。读取服务的 local.get 不会代替 inject 声明依赖。
+
+当前 ctx.get 返回 unknown。示例先检查 get 方法，再检查调用结果是否为 Effect，最后验证读取结果为 string 或 null。示例再按共享 Notes 契约收窄服务类型。这处类型断言依赖已知的 MemoryNotesLive 实现，不会在运行时验证方法的全部签名；不能拿它替代未知插件的契约验证。兼容层不会自动转换业务类型。
+
+reader 对外选择 Promise 接口。因此在兼容回调中使用 Effect.runPromise 执行 Notes 返回的 Effect。这个转换适用于已经没有未满足环境依赖的操作；不要给任意依赖其他服务或 Scope 的 Effect 直接套 runPromise。
+
+## 3. Cordis 提供服务给原生插件
+
+callback 调用 `local.provide(LegacyReader.pluginKey, value)` 注册 reader。LegacyReader 是共享的类型契约，规定 read 返回 Promise。
+
+原生 Report 声明 Plugin.requires([LegacyReader])，初始化时用 yield* LegacyReader 取得服务。读取时使用 Effect.tryPromise，将 Promise 拒绝映射为 ReadError，而不是把 Promise 当成 Effect 执行。
+
+这两个方向的转换由适配代码完成。共享 Registry 不代表 Effect、Promise、错误类型和业务数据会被自动改写。
+
+## 4. 卸载和重新挂载
+
+等待 reader.dispose() 完成后，LegacyReader 绑定消失。原生 Report 因缺少依赖回到 Pending。local.effect 注册的清理操作执行一次。
+
+重新调用 mountReader 创建一个新的兼容实例，提供相同的服务键。Report 的原实例重新初始化。入口从 Registry 取得新的 Report 服务对象，不能继续把旧缓存对象当作当前服务。
+
+示例使用状态流等待就绪，并用断言验证读取结果、清理次数和服务对象替换。它演示的是兼容提供者卸载后原生消费者的响应；其他依赖变化遵循[实例生命周期](/zh/docs/lifecycle)中的同一套监督规则。
+
+## 完整代码
+
+```ts
+import { App, Cordis, Instance, Plugin, Registry } from "@etsc/core"
+import { Console, Effect, Schema } from "effect"
+import assert from "node:assert/strict"
+import { awaitStatus } from "../../AwaitStatus.ts"
+import { MemoryNotesLive } from "../services/MemoryNotes.ts"
+import { Notes } from "../services/Notes.ts"
+
+const LegacyReader = Plugin.service<{
+  readonly read: (key: string) => Promise<string | null>
+}>("example/legacy-reader")
+
+class ReadError extends Schema.TaggedError<ReadError>()("ReadError", { cause: Schema.Defect() }) {}
+
+const Report = Plugin.service<{
+  readonly read: Effect.Effect<string | null, ReadError>
+}>("example/note-report")
+
+const ReportLive = Plugin.effect(Report, function*() {
+  const reader = yield* LegacyReader
+  return { read: Effect.tryPromise({ try: () => reader.read("greeting"), catch: (cause) => new ReadError({ cause }) }) }
+}).pipe(Plugin.requires([LegacyReader]))
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const host = yield* App.launch(MemoryNotesLive)
+  const ctx = yield* Cordis.Context.from(host)
+  const notes = yield* host.registry.get(Notes)
+  yield* notes.save("greeting", "hello from native Notes")
+  let released = 0
+
+  const mountReader = () =>
+    ctx.inject([Notes.pluginKey], (local) => {
+      const service = local.get(Notes.pluginKey)
+      assert.ok(service && typeof service === "object" && "get" in service && typeof service.get === "function")
+      const notes = service as typeof Notes.Service
+      local.provide(
+        LegacyReader.pluginKey,
+        LegacyReader.of({
+          read: async (key) => {
+            const task = notes.get(key)
+            assert.ok(Effect.isEffect(task))
+            const result: unknown = await Effect.runPromise(task)
+            return Schema.decodeUnknownSync(Schema.NullOr(Schema.String))(result)
+          }
+        })
+      )
+      local.effect(() => () => {
+        released += 1
+      })
+    })
+
+  const reader = mountReader()
+  yield* awaitStatus(reader, "Active")
+  const native = yield* Instance.use(ReportLive, {
+    parent: host.root,
+    context: host.engineContext,
+    events: host.events
+  }).pipe(Effect.provideService(Registry.Registry, host.registry))
+  const reportInstance = (yield* native.children)[0]
+  assert.ok(reportInstance)
+  yield* awaitStatus(reportInstance, "Active")
+  const report = yield* host.registry.get(Report)
+  assert.equal(yield* report.read, "hello from native Notes")
+  yield* Console.log("Native Report → Cordis reader → native Notes: hello from native Notes")
+
+  yield* Effect.promise(() => reader.dispose())
+  yield* awaitStatus(reportInstance, "Pending")
+  assert.equal(released, 1)
+  assert.equal(ctx.get(LegacyReader.pluginKey), undefined)
+  yield* Console.log("Cordis reader disposed: native Report Pending, cleanup=1")
+
+  yield* notes.save("greeting", "hello after remount")
+  const replacement = mountReader()
+  yield* awaitStatus(replacement, "Active")
+  yield* awaitStatus(reportInstance, "Active")
+  const updated = yield* host.registry.get(Report)
+  assert.notEqual(updated, report)
+  assert.equal(yield* updated.read, "hello after remount")
+  yield* Console.log("Reader remounted: native Report Active, hello after remount")
+
+  yield* Effect.promise(() => replacement.dispose())
+  yield* awaitStatus(reportInstance, "Pending")
+  assert.equal(released, 2)
+  yield* Console.log("Final reader cleanup=2")
+}))
+
+await Effect.runPromise(program)
+```
+
+local.effect 返回的清理函数只计数，便于观察释放。实际插件可以在这里清理外部监听器等资源。local.provide 自身已经绑定注销逻辑，不需要再手动重复注销服务。
+
+## 兼容边界
+
+- `ctx.inject`、`ctx.plugin` 返回兼容挂载句柄。句柄的 await 等待状态稳定，不应一概理解为依赖已齐备；示例显式等待 Active。
+- 原生 Instance 状态与兼容层暴露的状态接口不同。本文用 Instance 的状态流统一观察；领域中的 Instance 表示插件生命周期，Effect Fiber 表示并发任务。
+- 原生事件使用 payload 和 Effect；兼容事件使用参数列表与普通回调。尤其 ctx.serial 按有效返回值短路，而原生 events.serial 顺序执行所有成功的监听器。详见[事件与插件通信](/zh/docs/events)。
+- 手动启动的 Promise 操作不因为共享 Registry 就自动具备插件 Scope 的取消与清理行为。长任务需要单独设计中断与资源归属。
+- 包级兼容仍取决于插件所用 API 与宿主环境。这个示例验证双向服务调用与生命周期联动，不代表任意 Cordis 或 DSH 插件都无需适配。
+
+新代码从 @etsc/core 导入 Cordis 命名空间。旧包 effect-ts-cordis 转发核心实现，不是另一套生命周期引擎。

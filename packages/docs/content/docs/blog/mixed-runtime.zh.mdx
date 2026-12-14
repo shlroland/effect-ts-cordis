@@ -1,0 +1,16 @@
+---
+title: DSH 和原生工具如何共用一个循环
+description: 从工具注册和会话写入看混合运行时的两处边界。
+---
+
+让同一个 Agent 先调用 `load_workspace_dependencies`，再调用 `uppercase`。前者来自 DSH，后者由原生插件提供。执行循环应该在哪里判断调用哪套插件系统？
+
+## 注册时统一工具入口
+
+[混合运行示例](https://github.com/shlroland/effect-ts-cordis/tree/710c468/examples/mixed-runtime)用 `cordis.yml` 声明 DSH 工具和依赖，再通过补丁加入原生运行时。两种工具都进入同一份 Tools 注册表，AgentLoop 就可以从同一份快照里按名称调度。
+
+## 单独检查会话写入
+
+原生 SessionManager 通过适配器写入 DSH Session 的事件日志。工具调用成功只验证了调度路径。其他原生功能能否读取 DSH 历史，还要看数据格式。例如原生上下文压缩插件要求原生会话记录。
+
+接入新插件时，可以分两次验证。先检查工具结果，再检查下一次请求会读到的会话记录。

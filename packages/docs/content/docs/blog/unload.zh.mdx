@@ -1,0 +1,38 @@
+---
+title: 插件卸载时，为什么先清理消费者？
+description: 同一个 Instance 可以多次激活。每次清理都要找到那一轮使用的服务。
+---
+
+假设 NotesTools 在退出时要把最后一批笔记写回旧连接。如果存储插件先关掉连接，写入会失败。如果清理时重新查找 Notes，又可能把旧数据写进刚换上的存储。仅靠一个服务名，无法回答清理代码该用哪条连接。
+
+## 谁决定清理顺序
+
+Effect Scope 可以登记多项清理操作。它知道关闭时要执行哪些操作，插件之间的依赖顺序则由 ETSC 管理。把同一个例子拆开看。
+
+假设存储插件提供 Notes，NotesTools 注册了调用这个存储的工具。存储退出时，依赖链按以下过程收束：
+
+1. Registry 通知依赖变化，NotesTools 进入 `Unloading`。
+2. NotesTools 等待自己的下游消费者完成清理，释放嵌套子实例，关闭当前激活的 Scope。
+3. 工具注册时绑定的清理操作撤销工具。NotesTools 回到 `Pending`。
+4. 提供者等待依赖方卸载完成，再释放自己的资源。
+
+消费者清理时仍使用本轮初始化取得的依赖快照。这样，清理操作可以访问旧连接，不会突然切换到刚注册的新连接。这就是 committed view。
+
+## 为什么恢复时不会重复监听
+
+在[生命周期示例](/zh/docs/lifecycle)里，观察撤销和重新提供 Notes 时的两行日志。
+
+```text
+Withdrawn: Pending, tools=0, listeners=0, cleanups=1
+Replacement: Active, read_note=second, activations=2
+```
+
+第一次激活的 Scope 已经关闭，所以工具和监听器都归零。Instance 仍在等待依赖，第二次激活拿到新的 Scope 和新的 Notes。若把监听器绑到整个应用的 Scope，第一次注册就可能一直活到应用退出。
+
+示例直接撤销 Registry 绑定，验证的是消费者清理和恢复。要核对提供者何时关闭连接，还需查看监督逻辑。
+
+## 对照实现
+
+- [依赖监督与激活 Scope](https://github.com/shlroland/effect-ts-cordis/blob/710c468f71f2344134b0ebde03c725188513e9c9/packages/core/src/engine/Instance/internal/supervise.ts)
+- [实例释放与状态](https://github.com/shlroland/effect-ts-cordis/blob/710c468f71f2344134b0ebde03c725188513e9c9/packages/core/src/engine/Instance/internal/lifecycle.ts)
+- [源码热更新行为测试](https://github.com/shlroland/effect-ts-cordis/blob/710c468f71f2344134b0ebde03c725188513e9c9/test/loader/plugin-reload.test.ts)
