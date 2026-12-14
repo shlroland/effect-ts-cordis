@@ -1,5 +1,5 @@
-import { type Effect, Schema } from "effect"
-import type { ToolError } from "../Tools.ts"
+import type { PermissionTarget } from "@etsc/agent-runtime"
+import { Schema } from "effect"
 
 export const PermissionRule = Schema.Struct({
   action: Schema.NonEmptyString,
@@ -7,32 +7,6 @@ export const PermissionRule = Schema.Struct({
   effect: Schema.Literals(["allow", "deny", "ask"])
 })
 export type PermissionRule = typeof PermissionRule.Type
-
-export interface PermissionTarget {
-  readonly action: string
-  readonly resource: string
-  readonly cwd?: string
-}
-
-export interface PermissionRequest {
-  readonly tool: string
-  readonly sessionId?: string
-  readonly turnId?: string
-  readonly step?: number
-  readonly callId?: string
-  readonly targets: readonly [PermissionTarget, ...Array<PermissionTarget>]
-  /** Calls without a session or declared targets cannot receive reusable grants. */
-  readonly onceOnly?: boolean
-}
-
-export interface PermissionPolicy {
-  readonly visible: (action: string, resource?: string) => boolean
-  readonly authorize: (request: PermissionRequest) => Effect.Effect<void, ToolError>
-}
-
-export function targetKey(targets: PermissionRequest["targets"]) {
-  return JSON.stringify(targets.map(({ action, resource, cwd }) => [action, resource, cwd]))
-}
 
 function matches(pattern: string, { resource, action }: PermissionTarget) {
   if (pattern === "*" || pattern === resource) return true

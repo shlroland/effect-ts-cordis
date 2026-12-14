@@ -1,0 +1,8 @@
+{
+  "name": "workspace-tools-test-host",
+  "private": true,
+  "dependencies": {
+    "@etsc/agent-permissions": "workspace:*",
+    "@etsc/workspace-tools": "workspace:*"
+  }
+}

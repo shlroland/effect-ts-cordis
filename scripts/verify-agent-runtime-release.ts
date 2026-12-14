@@ -1,3 +1,4 @@
+import { Permission } from "@etsc/agent-permissions"
 import * as Runtime from "@etsc/agent-runtime"
 import { AgentLoop } from "@etsc/agent-runtime/agent-loop"
 import { Agents } from "@etsc/agent-runtime/agents"
@@ -33,6 +34,7 @@ for (const layout of ["bundle", "toml", "dsh"] as const) {
     ? [{ id: "runtime", name: "@etsc/agent-runtime", config }]
     : plugins.map((id) => ({ id, name: `@etsc/agent-runtime/${id}`, ...(id === "system-prompt" ? { config } : {}) }))
   const profile = [...entries, { id: "persistence", name: "@etsc/session-persistence" }]
+  if (layout === "toml") profile.push({ id: "permissions", name: "@etsc/agent-permissions" })
   if (layout === "dsh") {
     await writeFile(join(dir, "cordis.yml"), JSON.stringify(profile))
   } else {
@@ -58,7 +60,12 @@ for (const layout of ["bundle", "toml", "dsh"] as const) {
       inputSchema: Schema.toStandardSchemaV1(Schema.String),
       run: (input) => Effect.succeed(input.toUpperCase())
     })
-    assert.equal(yield* tools.execute("uppercase", "packaged"), "PACKAGED")
+    if (layout === "toml") {
+      yield* launched.registry.get(Permission)
+      assert.match((yield* Effect.flip(tools.execute("uppercase", "packaged"))).message, /Approval unavailable/)
+    } else {
+      assert.equal(yield* tools.execute("uppercase", "packaged"), "PACKAGED")
+    }
     const model = yield* LanguageModel.make({
       generateText: () => Effect.die("Expected streaming"),
       streamText: ({ prompt }) => {

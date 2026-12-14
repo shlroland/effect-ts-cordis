@@ -1,7 +1,7 @@
+import type { PermissionRequest } from "@etsc/agent-runtime"
 import { Events, Plugin } from "@etsc/core"
 import * as Uuid from "@etsc/shared/Uuid"
 import { Deferred, Effect, Exit, Option, Schema } from "effect"
-import type { PermissionRequest } from "./Rules.ts"
 
 export const ApprovalDecision = Schema.Literals(["allow-once", "allow-session", "reject"])
 export type ApprovalDecision = typeof ApprovalDecision.Type
@@ -26,7 +26,7 @@ export interface PermissionEvents {
   >
 }
 
-export const Approval = Plugin.service("@etsc/agent-runtime/Approval")<{
+export const Approval = Plugin.service("@etsc/agent-permissions/Approval")<{
   readonly request: (request: PermissionRequest) => Effect.Effect<Outcome>
   readonly pending: Effect.Effect<ReadonlyArray<ApprovalRequest>>
   readonly respond: (reply: ApprovalKey & { readonly decision: ApprovalDecision }) => Effect.Effect<boolean>

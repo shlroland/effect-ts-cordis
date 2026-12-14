@@ -90,7 +90,7 @@ The default `maxFileBytes` is 65536 for the entire file. Set `maxCatalogBytes` t
 
 ## Permission targets
 
-Enable the [runtime permissions plugin](../agent-runtime/README.md#tool-permissions) to evaluate the following actions.
+Enable the [@etsc/agent-permissions plugin](../agent-permissions/README.md#tool-permissions) to evaluate the following actions.
 
 | Tool              | Action   | Resource                                                                                     |
 | ----------------- | -------- | -------------------------------------------------------------------------------------------- |

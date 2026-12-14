@@ -1,13 +1,5 @@
-import {
-  Approval,
-  type ApprovalRequest,
-  ContextMessages,
-  contextMessagesPlugin,
-  type PermissionEvents,
-  permissionsPlugin,
-  Tools,
-  toolsPlugin
-} from "@etsc/agent-runtime"
+import { Approval, type ApprovalRequest, type PermissionEvents, permissionsPlugin } from "@etsc/agent-permissions"
+import { ContextMessages, contextMessagesPlugin, Tools, toolsPlugin } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { App, Events, Plugin } from "@etsc/core"
 import { shellToolsPlugin, skillsPlugin, workspacePlugin, workspaceToolsPlugin } from "@etsc/workspace-tools"
@@ -39,7 +31,7 @@ id = "tools"
 name = "@etsc/agent-runtime/tools"
 [[plugins]]
 id = "policy"
-name = "@etsc/agent-runtime/permissions"
+name = "@etsc/agent-permissions"
 [plugins.config]
 rules = [
   { action = "read", resource = "*", effect = "allow" },
@@ -67,7 +59,7 @@ name = "@etsc/workspace-tools/shell"
       )
       const { launched } = yield* boot({
         profileDir: parent,
-        installAnchor: join(import.meta.dir, "../../packages/workspace-tools/package.json")
+        installAnchor: join(import.meta.dir, "profile/package.json")
       })
       yield* awaitProfile(launched.root)
       const tools = yield* launched.registry.get(Tools)

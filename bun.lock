@@ -7,6 +7,7 @@
       "devDependencies": {
         "@agentclientprotocol/sdk": "1.4.0",
         "@effect/language-service": "0.87.5",
+        "@etsc/agent-permissions": "workspace:*",
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/app-boot": "workspace:*",
         "@etsc/bun-plugin": "workspace:*",
@@ -75,6 +76,18 @@
         "@deepseek-ai/dsh-session-store": "0.2.3-alpha.4",
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/core": "workspace:*",
+        "effect": "^4.1.4",
+      },
+    },
+    "packages/agent-permissions": {
+      "name": "@etsc/agent-permissions",
+      "version": "0.1.0-alpha.1",
+      "dependencies": {
+        "@etsc/agent-runtime": "workspace:*",
+        "@etsc/core": "workspace:*",
+        "@etsc/shared": "workspace:*",
+      },
+      "peerDependencies": {
         "effect": "^4.1.4",
       },
     },
@@ -469,6 +482,8 @@
     "@esbuild/win32-ia32": ["@esbuild/win32-ia32@0.28.2", "", { "os": "win32", "cpu": "ia32" }, "sha512-YmJbfTlvU7Sdn9BB+4PRES4oB6pxgS37MAONj+hBr/cpXS1aBPKXxNnDbu+QCWPj0o9dgyxeq79g6c5P8KeuYA=="],
 
     "@esbuild/win32-x64": ["@esbuild/win32-x64@0.28.2", "", { "os": "win32", "cpu": "x64" }, "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g=="],
+
+    "@etsc/agent-permissions": ["@etsc/agent-permissions@workspace:packages/agent-permissions"],
 
     "@etsc/agent-runtime": ["@etsc/agent-runtime@workspace:packages/agent-runtime"],
 

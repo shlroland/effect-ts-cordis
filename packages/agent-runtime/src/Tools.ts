@@ -1,8 +1,13 @@
 import { Events, Plugin } from "@etsc/core"
 import { Deferred, Effect, Fiber, Schema, type Scope, Semaphore } from "effect"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "effect/StandardSchema"
-import { type PermissionPolicy, type PermissionRequest, type PermissionTarget, targetKey } from "./permissions/Rules.ts"
 import type { Session, TurnId } from "./Session.ts"
+import {
+  type PermissionPolicy,
+  type PermissionRequest,
+  permissionTargetKey,
+  type ToolPermission
+} from "./ToolPermission.ts"
 
 export interface ToolDefinition {
   readonly name: string
@@ -11,15 +16,6 @@ export interface ToolDefinition {
 }
 
 type Handler<A> = (input: A) => Effect.Effect<Schema.Json, ToolError>
-
-export interface ToolPermission<A> {
-  readonly action: string
-  readonly resolve: (input: A) => Effect.Effect<{
-    readonly resource: string
-    readonly cwd?: string
-    readonly additional?: ReadonlyArray<PermissionTarget>
-  }, ToolError>
-}
 
 type ResolveTargets = Effect.Effect<PermissionRequest["targets"], ToolError>
 
@@ -275,7 +271,7 @@ export function makeTools<
     const targets: PermissionRequest["targets"] = resolve ? yield* resolve : [{ action: name, resource: name }]
     yield* current.authorize({ tool: name, ...turn, targets, onceOnly: !resolve || !turn })
     // The target of a symlink may have changed while approval was pending.
-    if (current !== policy || (resolve && targetKey(targets) !== targetKey(yield* resolve))) {
+    if (current !== policy || (resolve && permissionTargetKey(targets) !== permissionTargetKey(yield* resolve))) {
       return yield* new ToolError({ message: `Permission target changed for ${name}` })
     }
   })

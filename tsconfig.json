@@ -8,6 +8,7 @@
   },
   "include": [
     "packages/shared/src",
+    "packages/agent-permissions/src",
     "packages/agent-runtime/src",
     "packages/context-compaction/src",
     "packages/app-boot/src",

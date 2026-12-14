@@ -1,15 +1,14 @@
-import { Events, Plugin } from "@etsc/core"
-import { Effect, Schema } from "effect"
-import { ToolError, Tools } from "../Tools.ts"
-import { Approval, approvalPlugin, type PermissionEvents } from "./Approval.ts"
 import {
-  evaluatePermission,
   type PermissionPolicy,
   type PermissionRequest,
-  PermissionRule,
-  permissionVisible,
-  targetKey
-} from "./Rules.ts"
+  permissionTargetKey,
+  ToolError,
+  Tools
+} from "@etsc/agent-runtime"
+import { Events, Plugin } from "@etsc/core"
+import { Effect, Schema } from "effect"
+import { Approval, approvalPlugin, type PermissionEvents } from "./Approval.ts"
+import { evaluatePermission, PermissionRule, permissionVisible } from "./Rules.ts"
 
 export const PermissionsOptions = Schema.Struct({
   rules: Schema.optional(Schema.Array(PermissionRule)),
@@ -18,7 +17,7 @@ export const PermissionsOptions = Schema.Struct({
 })
 export type PermissionsOptions = typeof PermissionsOptions.Type
 
-export const Permission = Plugin.service("@etsc/agent-runtime/Permission")<
+export const Permission = Plugin.service("@etsc/agent-permissions/Permission")<
   PermissionPolicy & {
     readonly clearSession: (sessionId: string) => Effect.Effect<void>
   }
@@ -51,7 +50,7 @@ export function plugin(entry: { readonly config?: unknown }) {
       }
       if (!decisions.includes("ask")) return yield* audit("allow")
 
-      const key = targetKey(targets)
+      const key = permissionTargetKey(targets)
       if (!onceOnly && sessionId && grants.get(sessionId)?.has(key)) return yield* audit("session")
       const outcome = yield* approval.request(request).pipe(Effect.onInterrupt(() => audit("cancelled")))
       yield* audit(outcome)

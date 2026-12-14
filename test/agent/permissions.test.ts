@@ -1,16 +1,18 @@
 import {
-  Agents,
   Approval,
   type ApprovalRequest,
-  decodeSessionEvent,
   evaluatePermission,
-  Llm,
-  memorySessionPersistencePlugin,
   Permission,
   type PermissionEvents,
   type PermissionRule,
   permissionsPlugin,
-  permissionVisible,
+  permissionVisible
+} from "@etsc/agent-permissions"
+import {
+  Agents,
+  decodeSessionEvent,
+  Llm,
+  memorySessionPersistencePlugin,
   plugin as runtime,
   ToolError,
   type ToolEvents,
