@@ -46,7 +46,13 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
   return {
     notify(names, filter) {
       if (names.length === 0) return
-      Effect.runSync(registry.notify())
+      const selected = new Map(names.map((name) => [name, realmForContext(getContext(), name)]))
+      Effect.runSync(registry.notify((consumer, name, realm) => {
+        if (!selected.has(name)) return false
+        const target = (consumer as Instance.Instance & { readonly ctx?: Context }).ctx
+        if (filter !== undefined) return target !== undefined && filter(target, name)
+        return selected.get(name) === realm
+      }))
       for (const name of names) {
         const realm = realmForContext(getContext(), name)
         const binding = Effect.runSync(registry.lookupBinding(Plugin.service(name)(), realm))

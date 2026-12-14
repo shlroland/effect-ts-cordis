@@ -183,7 +183,8 @@ export interface Registry {
    * Bump `changes` without mutating slots (Cordis: fiber → Active notifies inject waiters
    * that strict gets may now succeed).
    */
-  readonly notify: () => Effect.Effect<void>
+  readonly notify: (select?: Changes.SelectConsumer | InstanceId.InstanceId) => Effect.Effect<void>
+  readonly watch?: Changes.Changes["watch"]
   /**
    * Cordis `_unload` preamble: mark owned slots tearing-down, bump revision (wake
    * dependents), then await every dependent's `unloaded` — **before** the owner's
@@ -439,6 +440,7 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
     withdrawAtGeneration: (tag, label, id) => withdraw(Realm.resolveRealm(label), tag.key, id),
     unregister: (tag, label) => withdraw(Realm.resolveRealm(label), tag.key),
     changes: changes.changes,
+    watch: changes.watch,
     currentRevision: changes.currentRevision,
     isTearingDown: (tag, label) => Effect.sync(() => current(Realm.resolveRealm(label), tag.key)?.retiring === true),
     registerDependent: (tag, dependent, label) =>
@@ -478,7 +480,10 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
         }
         return Option.none()
       }),
-    notify,
+    notify: (select) =>
+      typeof select === "number"
+        ? notify((_consumer, name, realm) => current(realm, name)?.owner?.id === select)
+        : notify(select),
     awaitOwnerDependents: (ownerId) => withOwnerDrain(ownerId, Effect.void),
     withOwnerDrain
   } satisfies Registry
