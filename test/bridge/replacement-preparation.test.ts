@@ -32,3 +32,20 @@ for (const key of ["inject", "Config", "name"]) {
       expect(loads).toBe(3)
     }))
 }
+
+test("asynchronous replace observers are invoked for every mount", () =>
+  withRoot(async (root) => {
+    const previous = () => {}
+    const first = await root.plugin(previous)
+    const second = await root.plugin(previous)
+    const notified: Array<unknown> = []
+    const finished = Promise.withResolvers<void>()
+    root.on("internal/replace", async (moved: unknown) => {
+      await Promise.resolve()
+      notified.push(moved)
+      if (notified.length === 2) finished.resolve()
+    })
+    const moved = root.registry.replace(previous, () => {})
+    await Promise.all([finished.promise, ...moved.map((fiber) => fiber.await())])
+    expect(notified).toEqual([first, second])
+  }))

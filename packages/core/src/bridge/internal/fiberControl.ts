@@ -300,7 +300,7 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
   if (!("restart" in fiber && typeof fiber.restart === "function")) {
     Object.defineProperty(fiber, "restart", {
       configurable: true,
-      value: () => awaitReload(fiber, fiber.reload.enqueue(() => {}))
+      value: mount === undefined ? awaitFiber : () => awaitReload(fiber, fiber.reload.enqueue(() => {}))
     })
   }
 

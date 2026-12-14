@@ -131,3 +131,12 @@ for (const callNext of [true, false]) {
       expect(mounted.effectiveConfig).toBe("initial")
     }))
 }
+
+test("root restart settles without leaving a reload request", () =>
+  withRoot(async (root) => {
+    const active = await root.plugin(() => {})
+    expect(await root.fiber.restart()).toBe(root.fiber)
+    expect(root.fiber.inertia).toBeUndefined()
+    expect(await root.fiber.await()).toBe(root.fiber)
+    expect(await active.await()).toBe(active)
+  }))
