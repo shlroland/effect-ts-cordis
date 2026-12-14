@@ -185,7 +185,7 @@ export const assemble = (options: AssembleOptions): Context => {
     reflect: {
       provide,
       props: reflectProps,
-      store: createRealmStore(registry, () => ctx[contextRoot], components),
+      store: parentContext?.reflect.store ?? createRealmStore(registry, () => ctx[contextRoot], components),
       notify: provideApi.notify
     },
     serviceRegistry: registry,

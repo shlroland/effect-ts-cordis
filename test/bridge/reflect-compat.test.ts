@@ -137,3 +137,28 @@ test("reflect.props enumerates live native bindings in the reader's realm only",
     await Effect.runPromise(root.serviceRegistry.unregister(tag))
     expect(Object.keys(root.reflect.props)).not.toContain("native")
   }))
+
+test("a reflected implementation keeps the context which provided the service in its private realm", () =>
+  withRoot(async (root) => {
+    const room = root.isolate("db")
+    root.provide("db", "default")
+    room.provide("db", "isolated")
+    const key = room[Cordis.Context.isolate].db!
+    const impl = root.reflect.store[key]!
+    expect(impl.ctx.get("db")).toBe("isolated")
+    expect(impl.ctx.fiber).toBe(root.fiber)
+  }))
+
+test("derived contexts can move a reflected binding read through another context in the same runtime", () =>
+  withRoot(async (root) => {
+    const target = root.isolate("db")
+    const stop = root.provide("db", "live")
+    const from = root[Cordis.Context.isolate].db!
+    const to = target[Cordis.Context.isolate].db!
+    const impl = root.reflect.store[from]!
+    expect(Reflect.set(target.reflect.store, to, impl)).toBe(true)
+    expect(root.get("db")).toBeUndefined()
+    expect(target.get("db")).toBe("live")
+    await stop()
+    expect(target.get("db")).toBeUndefined()
+  }))

@@ -4,7 +4,7 @@ import * as MountSettings from "../../../engine/MountSettings.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
 import { currentCleanup, eventFilter } from "../utils.ts"
-import { realmForContext } from "./realm.ts"
+import { providerContexts, realmForContext } from "./realm.ts"
 import { type Context, contextIsolate, contextRoot } from "./types.ts"
 
 export type ProvideApiOptions = {
@@ -84,15 +84,17 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
       const realm = MountSettings.realmFor(mountSettings, name)
       const defaults = options.getContext()[contextRoot][contextIsolate]
       defaults[name] ??= Symbol(name)
+      const owner: Registry.ServiceOwner = {
+        id: fiber.id,
+        name: fiber.name,
+        status: fiber.status,
+        scope: fiber.scope,
+        isolated: HashMap.has(mountSettings.isolateMap, name),
+        ...(check === undefined ? {} : { check })
+      }
+      providerContexts.set(owner, getContext())
       const generation = Effect.runSync(
-        registry.provide(tag, value, realm, {
-          id: fiber.id,
-          name: fiber.name,
-          status: fiber.status,
-          scope: fiber.scope,
-          isolated: HashMap.has(mountSettings.isolateMap, name),
-          ...(check === undefined ? {} : { check })
-        }).pipe(Effect.catchTags({
+        registry.provide(tag, value, realm, owner).pipe(Effect.catchTags({
           ServiceOwnerDraining: (error) =>
             Effect.die(new Error("cannot create effect on inactive context", { cause: error })),
           ServiceAlreadyRegistered: (error) =>

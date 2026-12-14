@@ -106,6 +106,9 @@ export const loaderMountSettings = (
   }
 })
 
+// One instance can provide the same service through several isolated contexts.
+export const providerContexts = new WeakMap<Registry.ServiceOwner, Context>()
+
 export const createRealmStore = (
   registry: Registry.Registry,
   getRoot: () => Context,
@@ -138,10 +141,14 @@ export const createRealmStore = (
       )
     if (Option.isNone(entry)) return undefined
     const binding = entry.value
-    const fiber = [...runtimes.values()].flatMap((runtime) => [...runtime.fibers])
-      .find((fiber) => fiber.id === binding.owner?.id) ?? getRoot().fiber
+    const owner = binding.owner
+    const ctx = owner === undefined ?
+      getRoot() :
+      providerContexts.get(owner) ?? [...runtimes.values()].flatMap((runtime) => [...runtime.fibers])
+        .find((fiber) => fiber.id === owner.id)?.ctx ??
+        getRoot()
     const serviceName = name ?? binding.key
-    const impl = { ctx: fiber.ctx, isolate: symbol, name: serviceName, value: binding.value }
+    const impl = { ctx, isolate: symbol, name: serviceName, value: binding.value }
     origins.set(impl, { key: binding.key, name: serviceName, realm, generation: binding.generation })
     return impl
   }
