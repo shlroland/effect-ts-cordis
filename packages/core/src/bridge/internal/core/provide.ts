@@ -1,12 +1,15 @@
-import { Effect, HashMap, Scope } from "effect"
+import { Effect, HashMap, Option, Scope } from "effect"
 import * as Instance from "../../../engine/Instance.ts"
 import * as MountSettings from "../../../engine/MountSettings.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
+import { eventFilter } from "../utils.ts"
+import { realmForContext } from "./realm.ts"
 import { type Context, contextIsolate, contextRoot } from "./types.ts"
 
 export type ProvideApiOptions = {
   readonly getContext: () => Context
+  readonly declaredServices: Set<string>
   readonly registry: Registry.Registry
   readonly mountSettings: MountSettings.MountSettings
   readonly fiber: Instance.Instance
@@ -16,12 +19,40 @@ export type ProvideApiOptions = {
 export type ProvideApi = {
   readonly provide: Context["reflect"]["provide"]
   readonly set: Context["set"]
+  readonly notify: Context["reflect"]["notify"]
 }
 
 export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
-  const { registry, mountSettings, fiber, getScope } = options
+  const { registry, mountSettings, fiber, getScope, getContext } = options
+
+  const publish = (
+    name: string,
+    realm: Registry.RealmLabel,
+    value: unknown,
+    filter?: (target: Context, name: string) => boolean
+  ) => {
+    const ctx = getContext()
+    // A blocked loader move can leave the binding outside the provider's requested realm.
+    const site = realmForContext(ctx, name) === realm ? ctx : ctx.isolate(name, realm)
+    const receiver = Object.create(site, {
+      [eventFilter]: {
+        value: (target: Context) =>
+          filter === undefined ? realmForContext(target, name) === realm : filter(target, name)
+      }
+    })
+    ctx.emit(receiver, "internal/service", name, value)
+  }
 
   return {
+    notify(names, filter) {
+      if (names.length === 0) return
+      Effect.runSync(registry.notify())
+      for (const name of names) {
+        const realm = realmForContext(getContext(), name)
+        const binding = Effect.runSync(registry.lookupBinding(Plugin.service(name)(), realm))
+        publish(name, realm, Option.getOrUndefined(binding)?.value, filter)
+      }
+    },
     set(name, value) {
       if (getScope().state._tag === "Closed") throw new Error("cannot set property on inactive context")
       const tag = Plugin.service(name)()
@@ -63,9 +94,33 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
             )
         }))
       )
-      const disposeEffect = Effect.runSync(Effect.cached(registry.withdrawAtGeneration(tag, realm, generation)))
-
+      options.declaredServices.add(name)
+      // The loader may have moved this generation to a different realm.
+      const current = () => {
+        const label = registry.realmOfGeneration === undefined
+          ? realmForContext(getContext(), name)
+          : registry.realmOfGeneration(tag, generation)
+        if (label === undefined) return
+        const binding = Option.getOrUndefined(Effect.runSync(registry.lookupBinding(tag, label)))
+        if (binding?.generation === generation) return { label, value: binding.value }
+      }
+      const announce = () => {
+        const entry = current()
+        if (entry !== undefined) publish(name, entry.label, entry.value)
+      }
+      const stop = Instance.tapStatus(fiber, (from, to) => {
+        if (from === "Active" || to === "Active") announce()
+      })
+      const disposeEffect = Effect.runSync(Effect.cached(Effect.gen(function*() {
+        stop()
+        const entry = current()
+        yield* registry.withdrawAtGeneration(tag, realm, generation)
+        if (entry !== undefined && Option.isNone(yield* registry.lookupBinding(tag, entry.label))) {
+          publish(name, entry.label, undefined)
+        }
+      })))
       Effect.runSync(Scope.addFinalizer(scope, disposeEffect))
+      if (Effect.runSync(fiber.status) === "Active") announce()
       return () => Effect.runPromise(disposeEffect)
     }
   }

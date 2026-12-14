@@ -76,10 +76,14 @@ test("in reports the service declaration even after its implementation retires",
     expect(root.hasProvided("db")).toBe(false)
   }))
 
-test("gateway reflection enumerates service declarations and live accessors", () =>
+test("gateway reflection sees service declarations at notification time and live accessors only", () =>
   withRoot(async (root) => {
     const props = root.reflect.props
     const declared = () => Object.entries(props).filter(([, def]) => def?.type === "service").map(([name]) => name)
+    const seen: Array<boolean> = []
+    root.on("internal/service", (name) => {
+      if (name === "db") seen.push(declared().includes(name))
+    })
     const clean = root.provide("db", "value")
     const remove = root.accessor("invocation", { get: () => 1 })
     const undo = root.mixin({ method: () => 2 }, ["method"])
@@ -92,5 +96,6 @@ test("gateway reflection enumerates service declarations and live accessors", ()
     await clean()
     expect(Object.hasOwn(props, "invocation")).toBe(false)
     expect("method" in props).toBe(false)
+    expect(seen).toEqual([true, true])
     expect(declared()).toContain("db")
   }))

@@ -88,7 +88,7 @@ export interface Context {
     readonly props: Readonly<Record<string, { readonly type: "accessor" | "service" } | undefined>>
     readonly store: Record<symbol, unknown>
     readonly provide: (name: string, value?: unknown, check?: () => boolean) => () => Promise<void>
-    readonly notify: (names: ReadonlyArray<string>) => void
+    readonly notify: (names: ReadonlyArray<string>, filter?: (target: Context, name: string) => boolean) => void
   }
   readonly serviceRegistry: Registry.Registry
   readonly events: Events.Events & {
