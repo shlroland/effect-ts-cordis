@@ -140,3 +140,41 @@ test("root restart settles without leaving a reload request", () =>
     expect(await root.fiber.await()).toBe(root.fiber)
     expect(await active.await()).toBe(active)
   }))
+
+for (const mode of ["standard", "function", "transform", "hook"] as const) {
+  test(`rejecting async config remains a synchronous error and never escapes the update (${mode})`, () =>
+    withRoot(async (root) => {
+      const validate = (value: unknown) => value === "invalid" ? Promise.reject(new Error("rejected")) : value
+      const component = {
+        Config: mode === "standard" ?
+          {
+            "~standard": {
+              version: 1,
+              vendor: "test",
+              validate: (value: unknown) => value === "invalid" ? validate(value) : { value }
+            }
+          } :
+          mode === "function"
+          ? validate
+          : mode === "transform"
+          ? () => "initial"
+          : undefined,
+        apply() {}
+      }
+      const mount = await root.plugin(component, "initial", undefined, {
+        transformConfig: (_ctx, value) => mode === "transform" ? validate(value) : value
+      })
+      const stop = mode === "hook"
+        ? root.on("internal/config", async () => {
+          throw new Error("rejected")
+        }, true)
+        : undefined
+      expect(() => mount.update("invalid")).toThrow("expected synchronous config")
+      await Bun.sleep(5)
+      stop?.()
+      expect(mount.rawConfig).toBe("initial")
+      expect(mount.effectiveConfig).toBe("initial")
+      await mount.update("valid")
+      expect(mount.rawConfig).toBe("valid")
+    }))
+}

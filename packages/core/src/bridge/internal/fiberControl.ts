@@ -50,11 +50,18 @@ export class ValidationError extends TypeError {
   }
 }
 
+const synchronousConfig = (value: unknown, phase: "validation" | "resolution") => {
+  if (!isThenable(value)) return value
+  // The synchronous contract rejects this result now. Also observe a later rejection.
+  void Promise.resolve(value).catch(() => undefined)
+  throw new TypeError(`expected synchronous config ${phase}`)
+}
+
 export const resolveCordisConfig = (schema: unknown, value: unknown): unknown => {
   if (schema && (typeof schema === "object" || typeof schema === "function") && "~standard" in schema) {
     const standard = schema["~standard"]
     if (standard && typeof standard === "object" && "validate" in standard && typeof standard.validate === "function") {
-      const result: unknown = standard.validate(value)
+      const result = synchronousConfig(standard.validate(value), "validation")
       if (result && typeof result === "object" && "issues" in result && Array.isArray(result.issues)) {
         throw new ValidationError(result.issues)
       }
@@ -62,7 +69,7 @@ export const resolveCordisConfig = (schema: unknown, value: unknown): unknown =>
       throw new TypeError("expected synchronous config validation")
     }
   }
-  return typeof schema === "function" ? schema(value) : value
+  return typeof schema === "function" ? synchronousConfig(schema(value), "resolution") : value
 }
 
 export interface CordisEntry {
@@ -154,10 +161,9 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
           const config: unknown = instance.ctx.waterfall(
             "internal/config",
             instance,
-            () => transform === undefined ? value : transform(instance.ctx, value)
+            () => transform === undefined ? value : synchronousConfig(transform(instance.ctx, value), "resolution")
           )
-          if (isThenable(config)) throw new TypeError("expected synchronous config resolution")
-          return config
+          return synchronousConfig(config, "resolution")
         }
       },
       assertActive: {
