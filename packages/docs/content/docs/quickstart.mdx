@@ -29,13 +29,13 @@ export const Database = Plugin.service('database')<{
 
 ## Provide services and declare dependencies
 
-`Plugin.effect` creates a service-providing plugin. The dependency array specifies which services the runtime must wait for. The body reads the service with `yield* Database`.
+The first argument to `Plugin.effect` determines the type of the service implementation. Return the object directly. TypeScript infers that `sql` is a string from the `Database` interface. The optional dependency array tells the runtime which services to wait for before the body runs.
 
 ```ts
 const DatabaseLive = Plugin.effect(Database, function*() {
-  return Database.of({
+  return {
     query: (sql) => Effect.succeed(`result for ${sql}`),
-  })
+  }
 })
 
 const Bot = Plugin.service('bot')<{
@@ -44,7 +44,7 @@ const Bot = Plugin.service('bot')<{
 
 const BotLive = Plugin.effect(Bot, [Database], function*() {
   const database = yield* Database
-  return Bot.of({ ping: () => database.query('ping') })
+  return { ping: () => database.query('ping') }
 })
 ```
 

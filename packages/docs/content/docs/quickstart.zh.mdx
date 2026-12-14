@@ -31,13 +31,13 @@ export const Database = Plugin.service('database')<{
 
 ## 提供服务并声明依赖
 
-实现插件通过 `Plugin.effect` 提供服务。第二个参数列出运行时依赖。插件正文通过 `yield* Database` 读取依赖。
+`Plugin.effect` 的第一个参数决定服务实现的类型。插件正文可以直接返回对象，TypeScript 会根据 `Database` 接口推导出 `sql` 是字符串。可选的依赖数组列出运行时在执行正文前要等待的服务。
 
 ```ts
 const DatabaseLive = Plugin.effect(Database, function*() {
-  return Database.of({
+  return {
     query: (sql) => Effect.succeed(`result for ${sql}`),
-  })
+  }
 })
 
 const Bot = Plugin.service('bot')<{
@@ -46,7 +46,7 @@ const Bot = Plugin.service('bot')<{
 
 const BotLive = Plugin.effect(Bot, [Database], function*() {
   const database = yield* Database
-  return Bot.of({ ping: () => database.query('ping') })
+  return { ping: () => database.query('ping') }
 })
 ```
 

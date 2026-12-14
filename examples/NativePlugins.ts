@@ -26,16 +26,16 @@ export const DatabaseLive = Plugin.effect(Database, function*() {
     (connection) => Effect.sync(() => connection.close())
   )
 
-  return Database.of({
+  return {
     query: (sql) =>
       Effect.try({
         try: () => decodeRow(connection.query(sql).get()),
         catch: (cause) => new DatabaseError({ operation: "query", cause })
       }).pipe(Effect.map((row) => row.value))
-  })
+  }
 })
 
 export const BotLive = Plugin.effect(Bot, [Database], function*() {
   const database = yield* Database
-  return Bot.of({ ping: () => database.query("SELECT 'pong' AS value") })
+  return { ping: () => database.query("SELECT 'pong' AS value") }
 })

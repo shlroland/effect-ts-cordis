@@ -29,9 +29,9 @@ const missingTransform = () =>
 
 // Only transformed calls receive the extra argument. Never let an untransformed
 // call construct a graph whose type promises waits absent from the runtime.
-export function effect<Key extends string, Shape, Eff extends Effect.Effect<any, any, any>, A extends Shape>(
+export function effect<Key extends string, Shape, Eff extends Effect.Effect<any, any, any>>(
   tag: Core.PluginService<Key, Shape>,
-  setup: () => Generator<Eff, A, never>
+  setup: () => Generator<Eff, NoInfer<Shape>, never>
 ): Core.PluginGraph<Core.PluginId<Key>, Effect.Error<Eff>, Effect.Services<Eff>, never>
 export function effect(tag: Core.PluginService<any, any>, tags: Setup | Tags, setup?: Setup) {
   if (typeof tags === "function" || !setup) throw missingTransform()

@@ -95,26 +95,26 @@ export const gen: {
 
 /**
  * Layer-like node that provides the identity of its service.
+ * The tag determines the expected implementation, so setup can return a plain object.
  *
  * - `effect(tag, fn)` — deferred value-level requirements.
  * - `effect(tag, requires, fn)` — immediate cover.
  * Listing `tag` itself in requires is ignored at runtime (no self-wait).
  */
 export const effect: {
-  <Key extends string, Shape, Eff extends Effect.Effect<any, any, any>, AEff extends Shape>(
+  <Key extends string, Shape, Eff extends Effect.Effect<any, any, any>>(
     tag: PluginService<Key, Shape>,
-    fn: () => Generator<Eff, AEff, never>
+    fn: () => Generator<Eff, NoInfer<Shape>, never>
   ): PluginGraph<PluginId<Key>, Effect.Error<Eff>, Effect.Services<Eff>, Unlisted<Eff>>
   <
     Key extends string,
     Shape,
     const Requires extends ReadonlyArray<PluginService<any, any>>,
-    Eff extends Effect.Effect<any, any, any>,
-    AEff extends Shape
+    Eff extends Effect.Effect<any, any, any>
   >(
     tag: PluginService<Key, Shape>,
     requires: Requires,
-    fn: CoverFn<Requires, Eff, AEff>
+    fn: CoverFn<Requires, Eff, NoInfer<Shape>>
   ): PluginGraph<
     PluginId<Key>,
     Effect.Error<Eff>,
@@ -125,12 +125,11 @@ export const effect: {
     Key extends string,
     Shape,
     const Inject extends Dependencies,
-    Eff extends Effect.Effect<any, any, any>,
-    AEff extends Shape
+    Eff extends Effect.Effect<any, any, any>
   >(
     tag: PluginService<Key, Shape>,
     inject: Inject,
-    fn: (inject: Inject) => Generator<Eff, AEff, never>
+    fn: (inject: Inject) => Generator<Eff, NoInfer<Shape>, never>
   ): PluginGraph<
     PluginId<Key>,
     Effect.Error<Eff>,

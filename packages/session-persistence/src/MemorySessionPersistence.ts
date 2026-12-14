@@ -15,7 +15,7 @@ export const memorySessionPersistencePlugin = () =>
     const claim = makeWriterClaims()
     const handle = (log: { header: SessionLogHeader; entries: Array<SessionLogEntry> }) =>
       makeSessionLog({ ...log, write: () => Effect.void, sync: Effect.void })
-    return SessionPersistence.of({
+    return {
       create: (header) =>
         claim(
           header.id,
@@ -41,5 +41,5 @@ export const memorySessionPersistencePlugin = () =>
           })
         ),
       list: Effect.sync(() => Array.from(logs.keys()))
-    })
+    }
   })

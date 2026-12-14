@@ -7,16 +7,17 @@ import { Store } from "./Store.ts"
 class Host extends Context.Service<Host, string>()("fixture/host") {}
 type StoreId = P.PluginId<"fixture/store">
 const indirect: Effect.Effect<string, never, StoreId> = Store
-const Output = P.service("fixture/out")<string>()
+const Output = P.service("fixture/out")<{ format: (suffix: string) => string }>()
 const provider = P.effect(Store, function*() {
   return "store"
 })
 const reader = P.effect(Output, function*() {
-  return (yield* indirect) + (yield* Host)
+  const value = (yield* indirect) + (yield* Host)
+  return { format: (suffix) => value + suffix }
 })
 const seen: Array<string> = []
 const listener = P.gen(function*() {
-  seen.push(yield* Output)
+  seen.push((yield* Output).format("?"))
 })
 const launch = App.launch(P.mergeAll(listener, reader, provider))
 const program = Effect.scoped(launch)
@@ -25,5 +26,5 @@ true satisfies ([Services] extends [Host] ? [Host] extends [Services] ? true : f
 
 export const run = async () => {
   await Effect.runPromise(program.pipe(Effect.provideService(Host, "!")))
-  assert.deepEqual(seen, ["store!"])
+  assert.deepEqual(seen, ["store!?"])
 }

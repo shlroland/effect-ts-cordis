@@ -465,7 +465,7 @@ export const nativeSessionManagerPlugin = () =>
         Effect.uninterruptible
       )
     })
-    return SessionManager.of({
+    return {
       create: Effect.gen(function*() {
         return yield* load(persistence.create({
           kind: "session",
@@ -483,5 +483,5 @@ export const nativeSessionManagerPlugin = () =>
         })),
       get: (id) => Effect.sync(() => sessions.get(id)),
       list: Effect.sync(() => Array.from(sessions.values()))
-    })
+    }
   }).pipe(Plugin.requires(SessionPersistence))
