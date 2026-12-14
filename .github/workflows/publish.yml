@@ -74,6 +74,8 @@ jobs:
             npm publish "$tarball" --access public --tag alpha
           }
 
+          publish @etsc/event ./dist/release/etsc-event.tgz
+          npm view "@etsc/event@$version" version --prefer-online
           publish @etsc/core ./dist/release/etsc-core.tgz
           npm view "@etsc/core@$version" version --prefer-online
           publish effect-ts-cordis ./dist/release/effect-ts-cordis.tgz

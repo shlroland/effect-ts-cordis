@@ -5,15 +5,16 @@ repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_dir"
 
 version="$(bun -p 'require("./packages/core/package.json").version')"
+event_version="$(bun -p 'require("./packages/event/package.json").version')"
 legacy_version="$(bun -p 'require("./packages/effect-ts-cordis/package.json").version')"
-if [[ "$version" != "$legacy_version" || "$version" != "${1:-$version}" ]]; then
-  echo "Both packages must use the release version (core: $version, legacy: $legacy_version, requested: ${1:-$version})." >&2
+if [[ "$version" != "$event_version" || "$version" != "$legacy_version" || "$version" != "${1:-$version}" ]]; then
+  echo "Release packages must use the release version (event: $event_version, core: $version, legacy: $legacy_version, requested: ${1:-$version})." >&2
   exit 1
 fi
 
 release_dir="$repo_dir/dist/release"
 mkdir -p "$release_dir"
-packages=(core effect-ts-cordis shared session-persistence loader app-boot agent-runtime session-persistence-jsonl context-compaction)
+packages=(event core effect-ts-cordis shared session-persistence loader app-boot agent-runtime session-persistence-jsonl context-compaction)
 tarballs=()
 for package in "${packages[@]}"; do
   filename="etsc-$package.tgz"

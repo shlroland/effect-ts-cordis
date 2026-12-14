@@ -28,6 +28,9 @@
     "src",
     "README.md"
   ],
+  "dependencies": {
+    "@etsc/event": "workspace:*"
+  },
   "peerDependencies": {
     "effect": "^4.1.4"
   }

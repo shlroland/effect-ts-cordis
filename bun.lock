@@ -12,6 +12,7 @@
         "@etsc/bun-plugin": "workspace:*",
         "@etsc/context-compaction": "workspace:*",
         "@etsc/core": "workspace:*",
+        "@etsc/event": "workspace:*",
         "@etsc/loader": "workspace:*",
         "@etsc/session-persistence": "workspace:*",
         "@etsc/session-persistence-jsonl": "workspace:*",
@@ -124,6 +125,9 @@
     "packages/core": {
       "name": "@etsc/core",
       "version": "1.2.0",
+      "dependencies": {
+        "@etsc/event": "workspace:*",
+      },
       "peerDependencies": {
         "effect": "^4.1.4",
       },
@@ -171,6 +175,13 @@
       "dependencies": {
         "@etsc/core": "workspace:*",
       },
+      "peerDependencies": {
+        "effect": "^4.1.4",
+      },
+    },
+    "packages/event": {
+      "name": "@etsc/event",
+      "version": "1.2.0",
       "peerDependencies": {
         "effect": "^4.1.4",
       },
@@ -474,6 +485,8 @@
     "@etsc/docs": ["@etsc/docs@workspace:packages/docs"],
 
     "@etsc/effect-oxc": ["@etsc/effect-oxc@workspace:packages/effect-oxc"],
+
+    "@etsc/event": ["@etsc/event@workspace:packages/event"],
 
     "@etsc/loader": ["@etsc/loader@workspace:packages/loader"],
 

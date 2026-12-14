@@ -30,6 +30,7 @@
     "@etsc/app-boot": "workspace:*",
     "@etsc/bun-plugin": "workspace:*",
     "@etsc/core": "workspace:*",
+    "@etsc/event": "workspace:*",
     "@etsc/loader": "workspace:*",
     "@etsc/session-persistence": "workspace:*",
     "@etsc/session-persistence-jsonl": "workspace:*",
