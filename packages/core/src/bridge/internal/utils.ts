@@ -33,13 +33,19 @@ interface StackInfo {
 export const composeError = <A>(run: (info: StackInfo) => A, outerStack?: () => ReadonlyArray<string>): A => {
   const info = { offset: 1, error: new Error() }
   const rethrow = (error: unknown): never => {
-    const frames = outerStack?.()
-    if (error instanceof Error && error.stack && frames?.length) {
-      const lines = error.stack.split("\n")
-      const boundary = info.error.stack?.split("\n")[2]
-      const index = boundary === undefined ? -1 : lines.indexOf(boundary)
-      lines.splice(index < 0 ? lines.length : Math.max(1, index - info.offset), Infinity, ...frames)
-      error.stack = lines.join("\n")
+    try {
+      if (error instanceof Error && typeof error.stack === "string") {
+        const frames = outerStack?.()
+        if (frames?.length) {
+          const lines = error.stack.split("\n")
+          const boundary = info.error.stack?.split("\n")[2]
+          const index = boundary === undefined ? -1 : lines.indexOf(boundary)
+          lines.splice(index < 0 ? lines.length : Math.max(1, index - info.offset), Infinity, ...frames)
+          Reflect.set(error, "stack", lines.join("\n"))
+        }
+      }
+    } catch {
+      // A loader's stack supplier or a custom stack accessor may itself throw.
     }
     throw error
   }

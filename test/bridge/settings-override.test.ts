@@ -136,3 +136,17 @@ test("loader and context intercepts merge in nesting order and remain visible vi
     table.probe = { color: "green", fromLoader: 2 }
     expect(config(inner)).toEqual({ base: true, color: "blue", fromLoader: 2, more: true })
   }))
+
+test("a non-enumerable loader isolate is used for writing and injecting as well as reading", () =>
+  withRoot(async (root) => {
+    root.provide("db", "public")
+    const table = Object.create(root[Cordis.Context.isolate], { db: { value: Symbol("tenant") } })
+    const child = root.extend({ [Cordis.Context.isolate]: table })
+    child.provide("db", "private")
+    child.set("db", "tenant")
+    expect(root.get("db")).toBe("public")
+    expect(child.get("db")).toBe("tenant")
+    const consumer = await child.inject(["db"], () => {})
+    expect(Reflect.get(consumer.ctx, "db")).toBe("tenant")
+    expect(child.extend({ mountSettings: root.mountSettings }).get("db")).toBe("public")
+  }))

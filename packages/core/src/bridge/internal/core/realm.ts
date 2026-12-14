@@ -56,18 +56,34 @@ export const admittingFiber = (start: Context, name: string): Instance.Instance 
   return undefined
 }
 
+const isolateNames = (ctx: Context) => {
+  const defaults = ctx[contextRoot][contextIsolate]
+  const names = new Set<string>()
+  let layer: object | null = ctx[contextIsolate]
+  while (layer !== null && layer !== defaults && layer !== Object.prototype) {
+    for (const name of Object.getOwnPropertyNames(layer)) names.add(name)
+    layer = Object.getPrototypeOf(layer)
+  }
+  return names
+}
+
 /** A changed realm must shadow loader symbols and stop inherited inject at the same boundary. */
 export const overrideRealms = (parent: Context, settings: MountSettings.MountSettings): IsolateRecord => {
   const inherited = parent[contextIsolate]
   const names = new Set([...HashMap.keys(parent.mountSettings.isolateMap), ...HashMap.keys(settings.isolateMap)])
-  for (const name in inherited) {
+  for (const name of isolateNames(parent)) {
     if (entryRealm(parent, name) !== undefined) names.add(name)
   }
   const next = Object.create(inherited) as IsolateRecord
   for (const name of names) {
     const realm = MountSettings.realmFor(settings, name)
     if (realm === realmForContext(parent, name)) continue
-    next[name] = typeof realm === "symbol" && realm !== Registry.DefaultRealm ? realm : undefined
+    Object.defineProperty(next, name, {
+      value: typeof realm === "symbol" && realm !== Registry.DefaultRealm ? realm : undefined,
+      enumerable: true,
+      configurable: true,
+      writable: true
+    })
   }
   return next
 }
@@ -79,8 +95,7 @@ export const loaderMountSettings = (
   get isolateMap() {
     const ctx = getContext()
     let map = base.isolateMap
-    const realms = ctx[contextIsolate]
-    for (const name in realms) {
+    for (const name of isolateNames(ctx)) {
       const symbol = entryRealm(ctx, name)
       if (symbol !== undefined) map = HashMap.set(map, name, symbol)
     }
