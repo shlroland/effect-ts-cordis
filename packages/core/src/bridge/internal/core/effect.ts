@@ -7,6 +7,7 @@ import {
   collectEffectResult,
   type CordisDisposable,
   type CordisEffectResult,
+  currentCleanup,
   isThenable,
   runDisposable,
   runImmediate
@@ -99,23 +100,34 @@ export const createEffectApi =
     let finished = false
     let aborted = false
 
-    const close = Effect.runSync(Effect.cached(
+    let closing: Cleanup | undefined
+    const run = Effect.runSync(Effect.cached(
       Effect.suspend(() => settingUp ? Effect.promise(() => setup.promise) : Effect.void).pipe(
         Effect.andThen(Scope.close(cleanup, Exit.void)),
-        Effect.ensuring(Effect.sync(() => {
-          finished = true
-        })),
         Effect.uninterruptible
       )
     ))
-    const closeOwned = Effect.flatMap(CurrentCleanup, (caller) => {
-      const cleanup = new Cleanup(fiber.scope, caller)
-      return close.pipe(
-        Effect.provideService(CurrentCleanup, cleanup),
-        Effect.ensuring(Effect.sync(() => cleanup.finish()))
-      )
-    })
-    const closeForOwner = (): Effect.Effect<void> => ownsDisposer(fiber, dispose) ? closeOwned : close
+    const close = (owned: boolean) =>
+      Effect.flatMap(CurrentCleanup, (current) => {
+        const caller = current ?? currentCleanup()
+        if (finished || caller?.contains(cleanup)) return Effect.void
+        if (closing !== undefined) return closing.join(caller, run)
+        // Track this registration separately from its owner. A sibling or an
+        // outside caller must still join, even when the callback awaits itself.
+        const owner = owned ? new Cleanup(fiber.scope, caller) : undefined
+        const task = new Cleanup(cleanup, owner ?? caller)
+        closing = task
+        return run.pipe(
+          Effect.provideService(CurrentCleanup, task),
+          Effect.ensuring(Effect.sync(() => {
+            task.finish()
+            owner?.finish()
+            closing = undefined
+            finished = true
+          }))
+        )
+      })
+    const closeForOwner = () => close(ownsDisposer(fiber, dispose))
     const dispose = () => {
       aborted = true
       return finished ? undefined : runImmediate(closeForOwner())
@@ -124,7 +136,7 @@ export const createEffectApi =
     const release = Effect.suspend(() => {
       if (!detachDisposer(fiber, dispose)) return Effect.void
       aborted = true
-      return closeOwned
+      return close(true)
     })
     // Setup can throw after yielding an async disposer. Unload must join that rollback.
     ownDisposer(fiber, dispose)

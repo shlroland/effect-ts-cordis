@@ -97,3 +97,46 @@ test("a plugin can finish after unload and still release its returned resource o
     expect(calls).toBe(1)
   })
 })
+
+for (const close of ["manual", "owner"] as const) {
+  test(`a disposer can await itself while an independent caller still joins it (${close})`, () =>
+    withRoot(async (root) => {
+      const mount = await root.plugin(() => {})
+      const returned = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const order: Array<string> = []
+      const stop: () => void | PromiseLike<void> = mount.ctx.effect(() => async () => {
+        order.push("entered")
+        await Promise.resolve()
+        await stop()
+        returned.resolve()
+        await release.promise
+        order.push("finished")
+      })
+      const closing = close === "manual" ? stop() : mount.dispose()
+      await returned.promise
+      const outside = Promise.resolve(stop()).then(() => order.push("outside"))
+      await Bun.sleep(0)
+      expect(order).toEqual(["entered"])
+      release.resolve()
+      await Promise.all([closing, outside])
+      expect(order).toEqual(["entered", "finished", "outside"])
+    }))
+}
+
+test("nested disposers may close each other without skipping a sibling", () =>
+  withRoot(async (root) => {
+    const order: Array<string> = []
+    const a: () => void | PromiseLike<void> = root.effect(() => async () => {
+      order.push("a")
+      await b()
+      order.push("end a")
+    })
+    const b = root.effect(() => async () => {
+      order.push("b")
+      await a()
+      order.push("end b")
+    })
+    await a()
+    expect(order).toEqual(["a", "b", "end b", "end a"])
+  }))
