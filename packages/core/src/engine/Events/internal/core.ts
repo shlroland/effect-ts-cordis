@@ -71,7 +71,11 @@ export interface Events<M extends EventsMap = EventMap> {
   readonly callbacks: <K extends keyof M & (string | symbol)>(
     name: K,
     payload: EventPayload<M, K>
-  ) => Effect.Effect<ReadonlyArray<(payload: EventPayload<M, K>) => Effect.Effect<unknown, unknown>>>
+  ) => Effect.Effect<
+    ReadonlyArray<
+      (payload: EventPayload<M, K>, next?: () => Effect.Effect<unknown, unknown>) => Effect.Effect<unknown, unknown>
+    >
+  >
   readonly emit: <K extends keyof M & (string | symbol)>(
     name: K,
     payload: EventPayload<M, K>

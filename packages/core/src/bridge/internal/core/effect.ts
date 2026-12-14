@@ -100,6 +100,7 @@ export const createEffectApi =
       throw new Error("cannot create effect on inactive context")
     }
 
+    const registration = Effect.runSync(Scope.fork(scope))
     const cleanup = Effect.runSync(Scope.make("sequential"))
     const setup = Promise.withResolvers<void>()
     let settingUp = true
@@ -125,12 +126,14 @@ export const createEffectApi =
         closing = task
         return run.pipe(
           Effect.provideService(CurrentCleanup, task),
-          Effect.ensuring(Effect.sync(() => {
-            task.finish()
-            owner?.finish()
-            closing = undefined
-            finished = true
-          }))
+          Effect.ensuring(
+            Effect.sync(() => {
+              task.finish()
+              owner?.finish()
+              closing = undefined
+              finished = true
+            }).pipe(Effect.andThen(Scope.close(registration, Exit.void)))
+          )
         )
       })
     const closeForOwner = () => close(ownsDisposer(fiber, dispose))
@@ -146,7 +149,7 @@ export const createEffectApi =
     })
     // Setup can throw after yielding an async disposer. Unload must join that rollback.
     ownDisposer(fiber, dispose)
-    Effect.runSync(Scope.addFinalizer(scope, release))
+    Effect.runSync(Scope.addFinalizer(registration, release))
 
     const settle = () => {
       settingUp = false
