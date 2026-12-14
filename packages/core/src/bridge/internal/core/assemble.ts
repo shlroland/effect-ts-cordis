@@ -199,7 +199,8 @@ export const assemble = (options: AssembleOptions): Context => {
       const nextFiber = meta.fiber as Instance.Instance | undefined
       const nextSettings = meta.mountSettings as MountSettings.MountSettings | undefined
       const metaShadow = meta[symbols.shadow] as Context | undefined
-      const bagKeys = Reflect.ownKeys(meta).filter(
+      const keys = Reflect.ownKeys(meta)
+      const bagKeys = keys.filter(
         (key) =>
           key !== contextIsolate && key !== "fiber" && key !== "mountSettings" && key !== "activeScope" &&
           key !== symbols.shadow
@@ -220,7 +221,7 @@ export const assemble = (options: AssembleOptions): Context => {
           : unwrapShadow(this)
 
       if (table !== undefined) Object.defineProperty(useBase, contextIsolate, table)
-      if (bagKeys.length > 0) {
+      if (keys.length === 0 || bagKeys.length > 0) {
         const withBag = Object.create(useBase) as Context
         for (const key of bagKeys) {
           const desc = Reflect.getOwnPropertyDescriptor(meta, key)

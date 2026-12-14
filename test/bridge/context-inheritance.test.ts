@@ -144,3 +144,18 @@ test("inherited extension properties use the original descriptor and the derived
     expect(Reflect.get(derived, "tag")).toBe("edited")
     expect(Reflect.get(derived.isolate("more"), "tag")).toBe("edited")
   }))
+
+test("empty extensions have their own metadata while sharing services and lifetime", () =>
+  withRoot(async (root) => {
+    const before = root.baseUrl
+    const a = root.extend()
+    const b = root.extend({})
+    a.baseUrl = "file:///plugin-a"
+    expect(root.baseUrl).toBe(before)
+    expect(b.baseUrl).toBe(before)
+    expect(a.baseUrl).toBe("file:///plugin-a")
+    expect(a.fiber).toBe(root.fiber)
+    expect(a[Cordis.Context.root]).toBe(root)
+    a.provide("shared", 1)
+    expect(b.get("shared")).toBe(1)
+  }))
