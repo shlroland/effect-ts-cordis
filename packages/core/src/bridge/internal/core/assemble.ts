@@ -23,6 +23,7 @@ import {
   contextIsolate,
   contextRoot,
   type ExtendMeta,
+  type IsolateRecord,
   type MixinEntry
 } from "./types.ts"
 
@@ -45,7 +46,7 @@ export const assemble = (options: AssembleOptions): Context => {
       readonly activeScope?: Scope.Scope | undefined
       readonly mountSettings?: typeof mountSettings
       readonly parentContext: Context
-      readonly isolateRecord?: Record<string, symbol>
+      readonly isolateRecord?: IsolateRecord
     }
   ): Context => {
     const nextFiber = next.fiber ?? fiber
@@ -56,7 +57,7 @@ export const assemble = (options: AssembleOptions): Context => {
       mountSettings: next.mountSettings ?? mountSettings,
       logger,
       runtimeScope: next.fiber === undefined ? runtimeScope : nextFiber.scope,
-      activeScope: next.activeScope ?? (next.fiber === undefined ? activeScope : undefined),
+      activeScope: next.activeScope ?? (nextFiber.id === fiber.id ? activeScope : undefined),
       parentContext: next.parentContext,
       mixinProps,
       accessorProps,
@@ -206,8 +207,16 @@ export const assemble = (options: AssembleOptions): Context => {
     },
     isolate(this: Context, name: string, label?: string | symbol): Context {
       const realm = label ?? Symbol(name)
-      const realms = Object.create(this[contextIsolate]) as Record<string, symbol>
-      if (typeof realm === "symbol") realms[name] = realm
+      // A named realm lives in MountSettings. An own entry still masks inherited
+      // loader symbols and marks the injection boundary for this service.
+      const realms = Object.create(this[contextIsolate], {
+        [name]: {
+          value: typeof realm === "symbol" ? realm : undefined,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        }
+      }) as IsolateRecord
       return reassemble({
         parentContext: unwrapShadow(this),
         mountSettings: MountSettings.isolate(this.mountSettings, name, realm),
@@ -225,7 +234,9 @@ export const assemble = (options: AssembleOptions): Context => {
     effect,
     plugin: components.plugin,
     use: components.plugin,
-    inject: (inject, apply) => components.plugin({ inject, apply, name: apply.name || "inject" }),
+    inject(this: Context, inject, apply) {
+      return components.plugin.call(this, { inject, apply, name: apply.name || "inject" })
+    },
     get,
     ...eventsApi
   } satisfies Context

@@ -35,7 +35,7 @@ export const mountNode = Effect.fnUntraced(function*<A>(
 ): Effect.fn.Return<A, never, Registry.Registry> {
   const registry = yield* Registry.Registry
   const child = yield* make(options)
-  const result = yield* attach(child)
+  const result = yield* Effect.suspend(() => attach(child)).pipe(Effect.onError(() => dispose(child)))
   yield* Effect.forkIn(supervise(registry, child, node, options.settings, options.events), child.scope)
   return result
 })

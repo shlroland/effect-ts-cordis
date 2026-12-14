@@ -58,3 +58,62 @@ test("a prepended one-time status listener can register a listener for the next 
     ])
   })
 })
+
+test("registering on a closed context leaves no status listener behind", async () => {
+  await withRoot(async (root) => {
+    const mounted = await root.plugin(() => {})
+    await mounted.dispose()
+    let calls = 0
+    const listener = () => {
+      calls++
+    }
+    expect(() => mounted.ctx.on("internal/status", listener)).toThrow("inactive context")
+    expect(() => mounted.ctx.once("internal/status", listener)).toThrow("inactive context")
+    const other = await root.plugin(() => {})
+    await root.parallel("internal/status", other, FiberState.PENDING)
+    await other.dispose()
+    expect(calls).toBe(0)
+  })
+})
+
+for (const first of ["lifecycle", "event bus"] as const) {
+  test(`a once status listener runs only once across both paths, ${first} first`, async () => {
+    await withRoot(async (root) => {
+      const target = await root.inject(["missing"], () => {})
+      const seen: Array<FiberState> = []
+      root.once("internal/status", (_current: CompatFiber, previous: FiberState) => {
+        seen.push(previous)
+      })
+      const callbacks = () => root.events.dispatch("emit", ["internal/status", target, FiberState.ACTIVE])
+      const captured = callbacks()[0]!
+      const lifecycle = () => Effect.runSync(target.transition("Loading"))
+      const bus = () => root.parallel("internal/status", target, FiberState.ACTIVE)
+      if (first === "lifecycle") {
+        lifecycle()
+        await bus()
+      } else {
+        await bus()
+        lifecycle()
+      }
+      await captured(target, FiberState.ACTIVE)
+      expect(seen).toEqual([first === "lifecycle" ? FiberState.PENDING : FiberState.ACTIVE])
+      expect(callbacks()).toHaveLength(0)
+    })
+  })
+}
+
+test("a prepended listener can cancel a status subscription before its captured callbacks run", async () => {
+  await withRoot(async (root) => {
+    const target = await root.inject(["missing"], () => {})
+    let calls = 0
+    const cancel = root.once("internal/status", () => {
+      calls++
+    })
+    const [captured] = root.events.dispatch("emit", ["internal/status", target, FiberState.PENDING])
+    root.once("internal/status", cancel, { prepend: true })
+    Effect.runSync(target.transition("Loading"))
+    await captured!(target, FiberState.PENDING)
+    await root.parallel("internal/status", target, FiberState.PENDING)
+    expect(calls).toBe(0)
+  })
+})

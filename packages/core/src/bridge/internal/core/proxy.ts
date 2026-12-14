@@ -51,6 +51,15 @@ const isAccessError = (e: unknown): e is Error =>
     || e.message.includes("inactive context")
   )
 
+// Reassembly inserts a proxy between extension objects. Skip the proxy itself so
+// only extension properties are inherited, never a service lookup in the parent realm.
+const inheritedExtensions = new WeakMap<object, object>()
+
+const nearestExtension = (context: object | null | undefined): object | undefined => {
+  if (context == null || context === Object.prototype) return
+  return types.isProxy(context) ? inheritedExtensions.get(context) : context
+}
+
 /** Cordis Proxy bag — reserved methods, mixin projection, internal/get|set waterfall. */
 export const createContextProxy = (options: ContextProxyOptions): Context => {
   const { self, registry, mixinProps, accessorProps, getCtx, parentContext } = options
@@ -173,11 +182,12 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
     return typeof value === "function" ? value.bind(mixin) : value
   }
 
-  return new Proxy(self, {
+  const extension = nearestExtension(parentContext)
+  const proxy = new Proxy(self, {
     get(target, prop, receiver) {
       if (isSpecialProperty(prop)) {
-        if (typeof prop === "symbol" && !Reflect.has(target, prop) && parentContext !== undefined) {
-          return Reflect.get(parentContext, prop)
+        if (!Reflect.has(target, prop) && parentContext !== undefined) {
+          return Reflect.get(parentContext, prop, receiver)
         }
         return Reflect.get(target, prop, receiver)
       }
@@ -190,26 +200,20 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
           return value
         }
         // Derived contexts carry shadow and event filter metadata on the receiver.
-        // use / plugin / inject bind to assemble target so mounts strip shadow.
+        // Mounts unwrap the shadow in the component registry and retain the use site.
         if (
           prop === "extend" || prop === "isolate" || prop === "intercept" || prop === "on" || prop === "once"
-          || prop === "use" || prop === "plugin" || prop === "get" || prop === "hasProvided"
+          || prop === "use" || prop === "plugin" || prop === "inject" || prop === "get" || prop === "hasProvided"
         ) {
           return (...args: Array<unknown>) => Reflect.apply(value, receiver, args)
         }
         return value.bind(target)
       }
 
-      // Cordis `extend({ baz })` puts data on the prototype chain. A reassembled
-      // child context keeps that bag even though it is a new proxy.
-      if (typeof prop === "string" && parentContext !== undefined) {
-        let current: object | null = parentContext
-        while (current !== null && current !== Object.prototype && !types.isProxy(current)) {
-          if (Object.hasOwn(current, prop)) {
-            return Reflect.get(current, prop, receiver)
-          }
-          current = Object.getPrototypeOf(current)
-        }
+      let current = extension
+      while (current !== undefined) {
+        if (Object.hasOwn(current, prop)) return Reflect.get(current, prop, receiver)
+        current = nearestExtension(Object.getPrototypeOf(current))
       }
 
       const accessCtx = (receiver ?? getCtx()) as Context
@@ -302,5 +306,7 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
         throw isAccessError(e) ? enhanceAccessError(e) : e
       }
     }
-  }) as Context
+  })
+  if (extension !== undefined) inheritedExtensions.set(proxy, extension)
+  return proxy
 }

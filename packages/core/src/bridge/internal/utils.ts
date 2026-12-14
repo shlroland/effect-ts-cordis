@@ -67,13 +67,13 @@ export const withProps = (target: object, props?: object): object => {
   }
   return new Proxy(target, {
     get(t, prop, receiver) {
-      if (typeof prop === "string" && prop in props && prop !== "constructor") {
+      if (prop in props && prop !== "constructor") {
         return Reflect.get(props, prop, receiver)
       }
       return Reflect.get(t, prop, receiver)
     },
     set(t, prop, value, receiver) {
-      if (typeof prop === "string" && prop in props && prop !== "constructor") {
+      if (prop in props && prop !== "constructor") {
         return Reflect.set(props, prop, value, receiver)
       }
       return Reflect.set(t, prop, value, receiver)
@@ -156,7 +156,7 @@ export const collectEffectResult = (
       return isThenable(nested) ? nested : undefined
     }) as Promise<void>
   }
-  if (Predicate.isObject(raw) && Symbol.asyncIterator in (raw as object)) {
+  if (Predicate.isObjectOrArray(raw) && Symbol.asyncIterator in raw) {
     return (async () => {
       const iterator = (raw as unknown as AsyncIterable<unknown>)[Symbol.asyncIterator]()
       const stop = () => iterator.return?.(undefined)
@@ -183,7 +183,7 @@ export const collectEffectResult = (
       }
     })()
   }
-  if (Predicate.isObject(raw) && Symbol.iterator in (raw as object)) {
+  if (Predicate.isObjectOrArray(raw) && Symbol.iterator in raw) {
     const pending: Array<Promise<void>> = []
     for (const item of raw as unknown as Iterable<unknown>) {
       const nested = collectEffectResult(item, collect, stale)
