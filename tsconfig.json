@@ -11,6 +11,7 @@
     "packages/agent-runtime/src",
     "packages/context-compaction/src",
     "packages/app-boot/src",
+    "packages/bun-plugin/src",
     "packages/core/src",
     "packages/effect-ts-cordis/src",
     "packages/loader/src",

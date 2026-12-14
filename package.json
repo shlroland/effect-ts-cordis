@@ -28,6 +28,7 @@
     "@etsc/agent-runtime": "workspace:*",
     "@etsc/context-compaction": "workspace:*",
     "@etsc/app-boot": "workspace:*",
+    "@etsc/bun-plugin": "workspace:*",
     "@etsc/core": "workspace:*",
     "@etsc/loader": "workspace:*",
     "@etsc/session-persistence": "workspace:*",
