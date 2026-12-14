@@ -1,10 +1,10 @@
-import { Effect, HashMap, Option, Predicate } from "effect"
+import { Effect, Option, Predicate } from "effect"
 import * as MountSettings from "../../engine/MountSettings.ts"
 import * as Plugin from "../../engine/Plugin.ts"
 import { locateFiberCtx } from "./contextShadow.ts"
-import { entryRealm, realmForContext } from "./core/realm.ts"
+import { admittingFiber, realmForContext } from "./core/realm.ts"
 import { type Context, contextIntercept } from "./core/types.ts"
-import { nearestInjectConfig } from "./fiberInject.ts"
+import { getFiberInjectMeta } from "./fiberInject.ts"
 
 /** Cordis-aligned symbol keys. */
 export const symbols = {
@@ -157,7 +157,7 @@ Object.defineProperty(Service.prototype, symbols.extend, {
 Object.defineProperty(Service.prototype, symbols.mergeIntercept, {
   configurable: true,
   value(...values: Array<Record<string, unknown>>) {
-    return Object.assign({}, ...values)
+    return { ...Object.assign(Object.create(null), ...values) }
   }
 })
 
@@ -178,12 +178,9 @@ Object.defineProperty(Service.prototype, symbols.resolveIntercept, {
 
     const realm = realmForContext(useCtx, name)
     const owner = Effect.runSync(useCtx.serviceRegistry.ownerOf(Plugin.service(name)(), realm))
-    const ownOnFiber = Option.isSome(owner) && owner.value.id === locateCtx.fiber.id
-    const shadowed = entryRealm(useCtx, name) !== undefined || HashMap.has(useCtx.mountSettings.isolateMap, name)
-
-    // Cordis: inject config only when locate returns `{ fiber, … }`, not own `{ impl }`.
-    if (!ownOnFiber && !shadowed) {
-      const injected = nearestInjectConfig(locateCtx.fiber, name)
+    const admitted = admittingFiber(locateCtx, name)
+    if (admitted !== undefined && Option.getOrUndefined(owner)?.id !== admitted.id) {
+      const injected = getFiberInjectMeta(admitted)?.inject[name]
       if (injected != null && Predicate.isObject(injected)) {
         fragments.push(injected as Record<string, unknown>)
       }
