@@ -14,7 +14,7 @@ fi
 
 release_dir="$repo_dir/dist/release"
 mkdir -p "$release_dir"
-packages=(event core effect-ts-cordis shared session-persistence loader app-boot agent-runtime agent-permissions session-persistence-jsonl context-compaction)
+packages=(event core effect-ts-cordis shared session-persistence loader app-boot agent-runtime agent-permissions agent-headless session-persistence-jsonl context-compaction)
 tarballs=()
 for package in "${packages[@]}"; do
   filename="etsc-$package.tgz"

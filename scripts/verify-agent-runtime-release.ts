@@ -1,3 +1,4 @@
+import { snapshot } from "@etsc/agent-headless"
 import { Permission } from "@etsc/agent-permissions"
 import * as Runtime from "@etsc/agent-runtime"
 import { AgentLoop } from "@etsc/agent-runtime/agent-loop"
@@ -76,6 +77,10 @@ for (const layout of ["bundle", "toml", "dsh"] as const) {
     yield* llm.registerProvider("probe", () => Effect.succeed(model))
     const agent = yield* agents.create({ provider: "probe", model: "probe" })
     assert.equal(yield* agent.send("Hello"), "Packaged reply")
+    const state = yield* snapshot(agent)
+    assert.equal(state.sessionId, agent.id)
+    assert.equal(state.activeTurn, undefined)
+    assert.equal(state.history.at(-1)?.kind, "assistant")
   })))
   process.stdout.write(`Packaged runtime verified with ${layout} profile\n`)
 }

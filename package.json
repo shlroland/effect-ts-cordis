@@ -25,6 +25,7 @@
   "devDependencies": {
     "@agentclientprotocol/sdk": "1.4.0",
     "@effect/language-service": "0.87.5",
+    "@etsc/agent-headless": "workspace:*",
     "@etsc/agent-permissions": "workspace:*",
     "@etsc/agent-runtime": "workspace:*",
     "@etsc/context-compaction": "workspace:*",
