@@ -26,10 +26,12 @@ function dependencies(pkg: Manifest) {
 }
 
 // Bound the entire reachable workspace graph, including paths through a shared library.
+const runtimeDependencies = ["@etsc/core", "@etsc/event", "@etsc/shared", "@etsc/session-persistence"]
 const allowed = new Map([
   ["@etsc/event", new Set<string>()],
   ["@etsc/core", new Set(["@etsc/event", "@etsc/shared"])],
-  ["@etsc/agent-runtime", new Set(["@etsc/core", "@etsc/event", "@etsc/shared", "@etsc/session-persistence"])]
+  ["@etsc/agent-runtime", new Set(runtimeDependencies)],
+  ["@etsc/agent-headless", new Set(["@etsc/agent-runtime", ...runtimeDependencies])]
 ])
 
 function graphProblems(manifests: ReadonlyArray<Manifest>) {
@@ -115,6 +117,13 @@ test("published libraries import only local files and declared dependencies", ()
     }
   }
   expect(problems).toEqual([])
+})
+
+test("the headless entry stays usable without the permissions plugin", () => {
+  expect(graphProblems([
+    { name: "@etsc/agent-headless", optionalDependencies: { "@etsc/agent-permissions": "*" } },
+    { name: "@etsc/agent-permissions" }
+  ])).toContain("forbidden dependency: @etsc/agent-headless -> @etsc/agent-permissions")
 })
 
 test("a declared plugin dependency cannot bypass the boundary through a shared package", () => {

@@ -2,6 +2,24 @@
 
 Observe an existing Agent from a trusted, in-process Effect host. The Agent's owner controls its lifetime. Each call to `attach` registers a separate subscription in the caller's Scope.
 
+## Getting started
+
+An application that already owns an Agent needs `@etsc/agent-headless` and its Effect peer. The runnable examples also import the runtime and core to create the Agent.
+
+```sh
+bun add @etsc/agent-headless@alpha @etsc/agent-runtime@alpha @etsc/core@alpha 'effect@^4.1.4'
+```
+
+In a repository checkout, run the [two host examples](../../examples/agent-headless/README.md) from the root. They share a local model and an in-memory tool. The long-lived example uses the optional `@etsc/agent-permissions` plugin.
+
+```sh
+bun examples/agent-headless/OneShot.ts
+bun examples/agent-headless/LongLived.ts
+bun examples/agent-headless/LongLived.ts --reject
+```
+
+The command owns its Agent and waits for the reader to drain on shutdown. The application keeps the Agent alive across connections, reconnects during approval and asks a follow-up question in the same session. The sample suite has one simulated failure.
+
 ## Live output
 
 ```ts

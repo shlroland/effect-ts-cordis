@@ -18,11 +18,23 @@ The standalone [@etsc/event](packages/event/README.md) package exports `Events`,
 
 - `bun install` installs the workspace dependencies.
 - `bun run check` runs lint, type checking, and tests.
-- `bun run pack:release` prepares the npm tarballs in `dist/release` and checks them in a separate Bun project.
+- `bun run pack:release` prepares the npm tarballs in `dist/release` and checks them in separate Bun projects with and without the permissions plugin.
 
 Run `bun examples/minimal-app/Run.ts` to start the empty TOML profile and close it at the end of the command. An application can call `boot` from `@etsc/app-boot` inside its Effect Scope to keep the profile running for the lifetime of that Scope.
 
 To try automatic dependency inference, run `cd examples/bun-plugin && bun run ./Run.ts`. The optional [Bun plugin](packages/bun-plugin/README.md) converts typed service reads into per-node runtime waits.
+
+### Headless Agent examples
+
+Run the [headless hosts](examples/agent-headless/README.md) with the same simulated model and in-memory tool. No model credentials are required.
+
+```sh
+bun examples/agent-headless/OneShot.ts
+bun examples/agent-headless/LongLived.ts
+bun examples/agent-headless/LongLived.ts --reject
+```
+
+The [Headless API](packages/agent-headless/README.md) supports live output, reconnection, turn controls and optional approvals.
 
 ## Documentation
 

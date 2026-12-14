@@ -1,6 +1,6 @@
-# Headless 宿主接口设计草案
+# Headless 宿主接口设计
 
-H1 已实现 [snapshot(agent)](../packages/agent-headless/src/Snapshot.ts) 与 [attach(agent, options?)](../packages/agent-headless/src/Headless.ts)。H2 已接入调度状态、输入归属、回合、工具调用和助手消息。[验收测试](../test/agent/headless.test.ts) 覆盖接入、并行调用、拒绝、取消、写入失败和释放。H3 已实现按来源去重、在途工具视图、历史回退和重连。H4 已完成可选审批与回合控制，见[审批与控制测试](../test/agent/headless-approvals.test.ts)。H5 的宿主示例与独立打包验收待完成。
+H1 已实现 [snapshot(agent)](../packages/agent-headless/src/Snapshot.ts) 与 [attach(agent, options?)](../packages/agent-headless/src/Headless.ts)。H2 已接入调度状态、输入归属、回合、工具调用和助手消息。[验收测试](../test/agent/headless.test.ts) 覆盖接入、并行调用、拒绝、取消、写入失败和释放。H3 已实现按来源去重、在途工具视图、历史回退和重连。H4 已完成可选审批与回合控制，见[审批与控制测试](../test/agent/headless-approvals.test.ts)。H5 已提供[两个可运行的宿主](../examples/agent-headless/README.md)和[独立打包验收](../scripts/pack-release.sh)。
 
 每个 Agent 拥有独立的 EventFeed。创建时 `eventCapacity` 默认为每个订阅者 256 条，接入时 `includeReasoning` 默认关闭，同时过滤初始历史、实时增量与已提交消息中的推理内容。直接读取 `snapshot` 和底层订阅仍保留原始内容。接入时先注册，再分别按 Driver 版本和原生 Session 位置过滤已经包含在快照里的更新。
 
@@ -136,6 +136,8 @@ Runtime 定义 RuntimeEvent，每个 Agent 在自身 Scope 创建一个 [EventFe
 | 2. 回合与工具（已完成） | 已提交事件、输入归属、工具关联、异常收尾                      | 同一步两次调用可交错。拒绝没有 started。工具失败可以继续。中断保留部分输出。写入失败时不宣告成功         |
 | 3. 快照与恢复（已完成） | 同源版本、当前回合工具视图、重入、溢出处理                    | 在接入的各个间隙主动推进回合。重复或漏收均可检测。覆盖回退、慢消费者、JSONL 重启和兼容会话限制           |
 | 4. 审批与控制（已完成） | 可选审批接入、指定回合插话、取消与撤回                        | 审批期间重连、并发待办、重复应答、跨会话、超时。回合 A 结束后发给 A 的插话不能进入 B。取消 A 后 B 可继续 |
-| 5. 示例与打包           | 一次性与长驻宿主示例、包使用说明、打包验证                    | 同一模拟任务跑通两种模式。未安装权限包仍可使用基本接入。架构测试继续禁止 Runtime 反向依赖                |
+| 5. 示例与打包（已完成） | 一次性与长驻宿主示例、包使用说明、打包验证                    | 同一模拟任务跑通两种模式。未安装权限包仍可使用基本接入。架构测试继续禁止 Runtime 反向依赖                |
 
-并发测试用 Deferred 控制接入、提交、审批和释放顺序。验收观察宿主收到的内容、最终会话记录与工具实际执行次数。首批先跑通文本和作用域，后续按真实消费需求扩展事件集合。
+并发测试用 Deferred 控制接入、提交、审批和释放顺序。验收观察宿主收到的内容、最终会话记录与工具实际执行次数。[示例测试](../test/agent/headless-examples.test.ts) 使用同一模拟任务比较一次性命令和长驻宿主。一次性命令持有 Agent 并等待事件流排空。长驻应用在审批期间切换窗口，重新接入后答复，再通过下一轮对话确认同一条工具结果仍可读取。
+
+`bun run pack:release` 将两个消费项目放在同级临时目录，避免依赖解析时从父目录找到另一套安装。精简项目只安装 Headless、Runtime、必要的底层包和 Effect，确认无法解析权限包后运行一次性示例并检查类型。完整项目运行两种宿主的集成测试，覆盖审批通过和拒绝。[架构测试](../test/architecture/dependencies.test.ts) 持续检查 Runtime 的依赖方向和 Headless 的可选审批边界。
