@@ -24,6 +24,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
 
   return {
     set(name, value) {
+      if (scope.state._tag === "Closed") throw new Error("cannot set property on inactive context")
       const tag = Plugin.service(name)()
       const realm = MountSettings.realmFor(mountSettings, name)
       Effect.runSync(

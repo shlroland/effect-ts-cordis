@@ -156,7 +156,7 @@ export const collectEffectResult = (
       return isThenable(nested) ? nested : undefined
     }) as Promise<void>
   }
-  if (Predicate.isObject(raw) && Symbol.asyncIterator in (raw as object)) {
+  if (Predicate.isObjectOrArray(raw) && Symbol.asyncIterator in raw) {
     return (async () => {
       const iterator = (raw as unknown as AsyncIterable<unknown>)[Symbol.asyncIterator]()
       const stop = () => iterator.return?.(undefined)
@@ -183,7 +183,7 @@ export const collectEffectResult = (
       }
     })()
   }
-  if (Predicate.isObject(raw) && Symbol.iterator in (raw as object)) {
+  if (Predicate.isObjectOrArray(raw) && Symbol.iterator in raw) {
     const pending: Array<Promise<void>> = []
     for (const item of raw as unknown as Iterable<unknown>) {
       const nested = collectEffectResult(item, collect, stale)

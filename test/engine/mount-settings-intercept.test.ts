@@ -57,3 +57,12 @@ describe("MountSettings.intercept", () => {
     expect(MountSettings.realmFor(isolatedAgain, "database")).toBe("lab")
   })
 })
+
+test("configuration merge preserves special own keys as data", () => {
+  const outer = MountSettings.intercept(MountSettings.make(), "db", { ["__proto__"]: { enabled: false } })
+  const inner = MountSettings.intercept(outer, "db", { ["__proto__"]: { enabled: true } })
+  const result = MountSettings.resolveConfig(inner, "db")
+  expect(Object.hasOwn(result, "__proto__")).toBe(true)
+  expect(result["__proto__"]).toEqual({ enabled: true })
+  expect(result.enabled).toBeUndefined()
+})
