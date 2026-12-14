@@ -186,10 +186,9 @@ export const supervise = (
       // Cordis `_reload` yields once before execute, so update() calls in the same turn land first.
       yield* Effect.promise(() => Promise.resolve())
       const ready = yield* attemptExit(awaitRequirements(registry, child, node, settings, changes))
-      // Preparing a coalesced request may throw synchronously. Settle its
-      // waiters through the same failure path as setup and keep supervising.
-      const prepared = yield* attemptExit(child.reload.begin)
-      const result = Exit.isFailure(prepared) ? prepared : ready
+      // A failed preparation while Pending already owns its batch. Leave new
+      // requests in the queue until that batch has been settled.
+      const result = Exit.isFailure(ready) ? ready : yield* attemptExit(child.reload.begin)
       if (Exit.isFailure(result)) {
         yield* clearWaitReason(child)
         if ((yield* child.status) === "Failed") yield* transition(child, "Pending")

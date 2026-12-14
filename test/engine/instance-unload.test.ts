@@ -298,3 +298,34 @@ test("unregister inside a dependent finalizer cannot wait for that same finalize
     })).pipe(Effect.provide(Registry.layer))
   )
 })
+
+test("a failed preparation while pending cannot fail a new request queued during that preparation", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const registry = yield* Registry.Registry
+      const root = yield* Effect.acquireRelease(
+        Instance.use(Plugin.gen([db], function*() {
+          yield* db
+        })),
+        Instance.dispose
+      )
+      const child = (yield* root.children)[0]!
+      yield* child.states.pipe(Stream.filter((s) => Option.isSome(s.waitReason)), Stream.runHead)
+      const failed = new Error("invalid config")
+      const order: Array<string> = []
+      let nested: ReturnType<typeof child.reload.enqueue> | undefined
+      const first = child.reload.enqueue(() => {
+        nested = child.reload.enqueue(() => {
+          order.push("retry")
+        })
+        throw failed
+      })
+      const result = yield* Effect.exit(Deferred.await(first))
+      expect(Exit.isFailure(result) && Cause.squash(result.cause)).toBe(failed)
+      yield* Deferred.await(nested!)
+      expect(order).toEqual(["retry"])
+      yield* registry.provide(db, "ok")
+      yield* waitActive(child)
+    })).pipe(Effect.timeout("2 seconds"), Effect.provide(Registry.layer))
+  )
+})
