@@ -112,10 +112,7 @@ export const make = Effect.fnUntraced(function*(): Effect.fn.Return<Logger> {
         // A callback assignable to () => void may still return a promise.
         if (result !== undefined) {
           yield* Effect.forkDetach(
-            Effect.tryPromise({
-              try: () => result,
-              catch: (error) => error
-            }).pipe(Effect.catch(report)),
+            Effect.promise(() => result).pipe(Effect.catchDefect(report)),
             { startImmediately: true }
           )
         }

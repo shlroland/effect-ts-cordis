@@ -243,17 +243,14 @@ export const make = Effect.fnUntraced(function*(
         to
       })
     }
-    try {
-      publishStatus({
-        ...state,
-        status: to,
-        failure: to === "Failed" ? Option.fromUndefinedOr(failure) : Option.none()
-      })
-    } catch (error) {
-      // A supervisor has already committed Active. Tap failures cannot undo that load.
-      if (activationGuard === undefined) throw error
-      yield* Effect.logError(error)
+    const next = {
+      ...state,
+      status: to,
+      failure: to === "Failed" ? Option.fromUndefinedOr(failure) : Option.none()
     }
+    // A supervisor has already committed Active. Tap failures cannot undo that load.
+    if (activationGuard === undefined) publishStatus(next)
+    else yield* Effect.sync(() => publishStatus(next)).pipe(Effect.catchDefect((error) => Effect.logError(error)))
     return true
   })
 
