@@ -1,7 +1,7 @@
 import { Effect, Predicate, Schema, Scope } from "effect"
 import * as Instance from "../../engine/Instance.ts"
 import * as Plugin from "../../engine/Plugin.ts"
-import { adoptPluginResult } from "./core/effect.ts"
+import { adoptPendingScope, adoptPluginResult } from "./core/effect.ts"
 import type { Context } from "./core/types.ts"
 import type { CordisEntry, CordisFiber } from "./fiberControl.ts"
 import { symbols } from "./service.ts"
@@ -141,6 +141,7 @@ export const componentRuntimeParts = (
     const fiber = yield* Instance.Current
     const ctx = parentCtx.extend({ fiber, activeScope: scope })
     Reflect.set(fiber, "ctx", ctx)
+    yield* adoptPendingScope(fiber, scope)
     yield* Scope.addFinalizer(
       scope,
       Effect.sync(() => {

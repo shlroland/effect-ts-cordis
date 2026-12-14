@@ -1,7 +1,7 @@
 import { Effect, Option, Scope } from "effect"
 import * as Events from "../../../engine/Events.ts"
 import { addSyncStatusListener } from "../lifecycleEvents.ts"
-import { cordisArgs, eventFilter, isCordisArgs, runImmediate, toEffect } from "../utils.ts"
+import { cordisArgs, eventFilter, isCordisArgs, isThenable, runImmediate, toEffect } from "../utils.ts"
 import type { createEffectApi } from "./effect.ts"
 import type { Context, EventArguments } from "./types.ts"
 
@@ -57,7 +57,11 @@ export const createEventsBridge = (
       )
       if (name === "internal/status") {
         const removeSync = addSyncStatusListener(sharedEvents, (fiber, oldState) => {
-          if (scope.state._tag !== "Closed") invoke(null, [fiber, oldState])
+          if (scope.state._tag === "Closed") return
+          const result = invoke(null, [fiber, oldState])
+          if (isThenable(result)) {
+            void Promise.resolve(result).catch((error) => context.logger.error(error)).catch(() => undefined)
+          }
         }, prepend)
         Effect.runSync(Scope.addFinalizer(scope, Effect.sync(removeSync)))
       }
