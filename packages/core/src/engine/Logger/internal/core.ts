@@ -1,4 +1,4 @@
-import { Context, Effect } from "effect"
+import { Context, Effect, Predicate } from "effect"
 
 /** Severity name. Higher {@link rank} is more verbose. */
 export type LevelName = "error" | "warn" | "info" | "debug"
@@ -98,16 +98,25 @@ export const make = Effect.fnUntraced(function*(): Effect.fn.Return<Logger> {
         ...(input.fiber !== undefined ? { fiber: input.fiber } : {})
       }
       for (const [exporterId, exporter] of exporters) {
-        try {
+        const report = (error: unknown) =>
+          Effect.logWarning("Logger exporter failed", { exporterId, name: entry.name, error }).pipe(Effect.ignoreCause)
+        const result = yield* Effect.sync(() => {
           const levels = exporter.levels
           const named = levels && Object.hasOwn(levels, input.name) ? levels[input.name] : undefined
           const fallback = levels && Object.hasOwn(levels, "default") ? levels.default : undefined
           const target = named ?? fallback ?? input.minimum ?? rank.info
-          if (target < input.level) continue
-          exporter.export(entry)
-        } catch (error) {
-          yield* Effect.logWarning("Logger exporter failed", { exporterId, name: entry.name, error }).pipe(
-            Effect.ignoreCause
+          if (target < input.level) return
+          const written: unknown = exporter.export(entry)
+          return Predicate.isPromiseLike(written) ? Promise.resolve(written) : undefined
+        }).pipe(Effect.catchDefect(report))
+        // A callback assignable to () => void may still return a promise.
+        if (result !== undefined) {
+          yield* Effect.forkDetach(
+            Effect.tryPromise({
+              try: () => result,
+              catch: (error) => error
+            }).pipe(Effect.catch(report)),
+            { startImmediately: true }
           )
         }
       }
