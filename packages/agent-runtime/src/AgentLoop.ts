@@ -2,7 +2,7 @@ import { Events, Plugin } from "@etsc/core"
 import * as Uuid from "@etsc/shared/Uuid"
 import { Cause, Context, Effect, Exit, Option, Result, Schema, Stream } from "effect"
 import { Prompt } from "effect/ai"
-import type { AgentLoopEvents, ModelRequestError, ModelStep } from "./AgentLoopEvents.ts"
+import type { AgentLoopEvents, ModelRequestError, ModelStep, StepDecision } from "./AgentLoopEvents.ts"
 import { toPrompt } from "./AgentPrompt.ts"
 import { Llm, LlmError, type LlmRequest, ModelLimitReason } from "./Llm.ts"
 import {
@@ -21,9 +21,12 @@ export class AgentLoopError extends Schema.TaggedError<AgentLoopError>()("AgentL
   reason: Schema.optionalKey(ModelLimitReason)
 }) {}
 
+const isStepDecision = Schema.is(Schema.Struct({ action: Schema.Literals(["continue", "end"]) }))
+
 export interface RunTurnOptions extends Pick<LlmRequest, "provider" | "model" | "reasoningEffort"> {
   readonly session: Session
   readonly text: string
+  /** Optional hard limit including the final text reply. Omit for unlimited steps. */
   readonly maxSteps?: number
   readonly turnId?: TurnId
   /** Claim inputs for the next model request. Close steering on a final reply when the inbox is empty. */
@@ -63,10 +66,9 @@ export const agentLoopPlugin = () =>
     const events = yield* Events.as<AgentLoopEvents>()
 
     const runStep = Effect.fnUntraced(function*(
-      { session, provider, model, reasoningEffort }: RunTurnOptions,
+      { session, provider, model, reasoningEffort, maxSteps }: RunTurnOptions,
       turnId: TurnId,
-      step: number,
-      maxSteps: number
+      step: number
     ) {
       const onOutput = yield* TurnOutput
       const instructions = yield* systemPrompt.assemble({ sessionId: session.id, provider, model })
@@ -225,7 +227,7 @@ export const agentLoopPlugin = () =>
           ),
           Effect.uninterruptible
         )
-        return { text, finishing: calls.size === 0 }
+        return { text, hasToolCalls: calls.size > 0 }
       }).pipe(Effect.onExit(Effect.fnUntraced(function*(exit) {
         if (Exit.isSuccess(exit) || committed) return
         yield* batch.stop
@@ -252,11 +254,17 @@ export const agentLoopPlugin = () =>
       })))
     })
 
-    const runSteps = Effect.fnUntraced(function*(options: RunTurnOptions, turnId: TurnId, maxSteps: number) {
-      const { session, takeSteering } = options
-      for (let step = 1; step <= maxSteps; step++) {
-        const { finishing, text } = yield* Effect.scoped(runStep(options, turnId, step, maxSteps))
-        const steering = takeSteering !== undefined && step < maxSteps
+    const runSteps = Effect.fnUntraced(function*(options: RunTurnOptions, turnId: TurnId) {
+      const { session, takeSteering, maxSteps } = options
+      for (let step = 1;; step++) {
+        const { text, hasToolCalls } = yield* Effect.scoped(runStep(options, turnId, step))
+        const result = yield* events.bail("etsc/agent/finish-step", { session, turnId, step, text, hasToolCalls })
+        const decision: StepDecision | undefined = Option.isSome(result) && isStepDecision(result.value)
+          ? result.value
+          : undefined
+        if (decision?.action === "end" || step === maxSteps) return text
+        const finishing = !hasToolCalls && decision?.action !== "continue"
+        const steering = takeSteering !== undefined
           ? yield* takeSteering(finishing).pipe(
             Effect.tap((messages) =>
               Effect.forEach(messages, (text) => session.append({ kind: "user", text }), { discard: true })
@@ -268,15 +276,14 @@ export const agentLoopPlugin = () =>
           return text
         }
       }
-      return yield* new AgentLoopError({ message: `Turn reached its ${maxSteps}-step limit` })
     })
 
     return {
       runTurn: (options) => {
         const { session, text } = options
-        const maxSteps = options.maxSteps ?? 16
+        const { maxSteps } = options
         return session.turns.withPermit(Effect.gen(function*() {
-          if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) {
+          if (maxSteps !== undefined && (!Number.isSafeInteger(maxSteps) || maxSteps < 1)) {
             return yield* new AgentLoopError({ message: "maxSteps must be a positive safe integer" })
           }
           return yield* Effect.uninterruptibleMask((restore) =>
@@ -284,7 +291,7 @@ export const agentLoopPlugin = () =>
               const turnId = options.turnId ?? TurnId.make(yield* Uuid.v4)
               yield* session.append({ kind: "turn-started", turnId })
               return yield* session.append({ kind: "user", text }).pipe(
-                Effect.andThen(restore(runSteps(options, turnId, maxSteps))),
+                Effect.andThen(restore(runSteps(options, turnId))),
                 Effect.onExit(Effect.fnUntraced(function*(exit) {
                   const status = Exit.isSuccess(exit)
                     ? "completed"

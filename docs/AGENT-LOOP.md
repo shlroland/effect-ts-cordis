@@ -56,7 +56,13 @@ Codex 留下两条约束：一个 turn 的第一次采样不被排队输入插�
 - Driver 的 `admission` 信号量让消息和提交信息一起登记、领取或撤回。`runTurn` 仍使用 `session.turns`，保证同一个 Session 同时只执行一轮，包括直接调用 `runTurn` 的情况。
 - Agent 的 Scope 关闭时，中断 Driver 和当前 Turn，并清空 Inbox。仍在排队的提交以 `AgentError` 结束。
 
-`runTurn` 将领取的输入追加为用户消息，从 Session 历史组装每次模型请求。带 `withOutput` 的调用逐段输出正文和 reasoning。中止时，Loop 保存已接收的内容，并为已记录但尚无结果的工具调用补齐结果。`Session.records` 中的 `turn-started` 和 `turn-ended` 共享同一个 Turn ID，结束状态为 `completed`、`failed` 或 `interrupted`。`Session.history` 继续提供原有的对话投影，失败或中断会映射为 `turn-failed`。工具在模型响应结束后串行执行。`maxSteps` 默认是 16。[AgentLoop](../packages/agent-runtime/src/AgentLoop.ts) · [中止测试](../test/agent/agent-loop.test.ts)
+`runTurn` 将领取的输入追加为用户消息，从 Session 历史组装每次模型请求。带 `withOutput` 的调用逐段输出正文和 reasoning。中止时，Loop 保存已接收的内容，并为已记录但尚无结果的工具调用补齐结果。`Session.records` 中的 `turn-started` 和 `turn-ended` 共享同一个 Turn ID，结束状态为 `completed`、`failed` 或 `interrupted`。`Session.history` 继续提供原有的对话投影，失败或中断会映射为 `turn-failed`。`maxSteps` 默认不限步数。显式上限须为正安全整数，包含最终文字回复。最后一步请求本地工具会失败，工具不会启动。[AgentLoop](../packages/agent-runtime/src/AgentLoop.ts) · [中止测试](../test/agent/agent-loop.test.ts)
+
+每个成功的 step 在工具结算、回复写入 Session 且本步 Scope 关闭后，领取插话前触发 `etsc/agent/finish-step`。监听器收到 `CompletedStep`（session、turnId、从 1 开始的 step、text、hasToolCalls）。按注册顺序调用，首个明确的 `StepDecision` 生效。监听器失败会使 Turn 失败，已提交的步骤仍保留。失败或中断的步骤不触发该事件。
+
+- 返回 `undefined` 交给后续监听器。无人决策时沿用工具和插话调度。
+- 返回 `{ action: "continue" }` 请求再走一步。工具结果和插话共用这一步。达到显式上限时直接返回当前回复。
+- 返回 `{ action: "end" }` 正常结束并返回本步文字（仅有工具调用时可能为空）。未领取的插话按 Turn 结束规则清理，普通排队消息留到下一轮。
 
 ## 插话、撤回、中止和撤销
 

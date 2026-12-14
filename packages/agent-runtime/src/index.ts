@@ -26,7 +26,7 @@ export {
   type RunTurnOptions,
   withOutput
 } from "./AgentLoop.ts"
-export type { AgentLoopEvents, ModelRequestError, ModelStep } from "./AgentLoopEvents.ts"
+export type { AgentLoopEvents, CompletedStep, ModelRequestError, ModelStep, StepDecision } from "./AgentLoopEvents.ts"
 export {
   type Agent,
   AgentError,
