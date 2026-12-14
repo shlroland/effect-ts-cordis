@@ -22,6 +22,8 @@ Each Agent owns a scoped event feed. `yield* agent.events.subscribe` registers o
 
 Use [@etsc/agent-headless](../agent-headless/README.md) for a connection with an initial snapshot and opt-in reasoning. Set `eventCapacity` when creating the Agent to change the per-reader buffer from its default of 256 events. A stalled reader fails independently. The feed never writes deltas to the session log.
 
+Use `agent.stateSnapshot` to read the inbox, active turn and scheduling version together. Native sessions expose `session.timeline.snapshot` with the projected history, current step, pending tools and a position in the current history segment. Native commit notifications carry the position after the write. A successful revert emits `history-changed` even if the record sequence stays unchanged. The DSH session adapter omits the timeline.
+
 ## Public hooks
 
 Importing the runtime brings `ToolEvents` and `AgentLoopEvents` into the default event map. Use `yield* Events.Events` inside a plugin or `launched.events` in a host. Both local interfaces remain available for explicitly typed listeners.

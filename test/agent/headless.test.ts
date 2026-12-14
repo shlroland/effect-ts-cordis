@@ -1,15 +1,23 @@
 import { type AgentEvent, attach, snapshot } from "@etsc/agent-headless"
 import {
   AgentLoop,
+  agentLoopPlugin,
   Agents,
+  agentsPlugin,
   Llm,
+  llmPlugin,
   memorySessionPersistencePlugin,
   type OutputDelta,
   plugin as runtime,
   RuntimeEvent,
   SessionError,
+  sessionManagerPlugin,
+  type SessionRecord,
+  systemPromptPlugin,
   ToolError,
   Tools,
+  toolsPlugin,
+  TurnId,
   withOutput
 } from "@etsc/agent-runtime"
 import { App, Plugin } from "@etsc/core"
@@ -75,14 +83,18 @@ test("attach buffers the first delta during the initial history read and isolate
     expect(agent.events).not.toHaveProperty("close")
     const reading = yield* Deferred.make<void>()
     const release = yield* Deferred.make<void>()
+    const timeline = agent.session.timeline!
     const connecting = yield* Effect.forkChild(attach({
       ...agent,
       session: {
         ...agent.session,
-        history: agent.session.history.pipe(
-          Effect.tap(() => Deferred.succeed(reading, undefined)),
-          Effect.tap(() => Deferred.await(release))
-        )
+        timeline: {
+          ...timeline,
+          snapshot: timeline.snapshot.pipe(
+            Effect.tap(() => Deferred.succeed(reading, undefined)),
+            Effect.tap(() => Deferred.await(release))
+          )
+        }
       }
     }))
     yield* Deferred.await(reading)
@@ -236,7 +248,8 @@ test("a failed snapshot releases its subscription before returning the error", (
     const failed = yield* Effect.flip(attach({
       ...agent,
       events: {
-        subscribe: agent.events.subscribe.pipe(Effect.tap(() =>
+        ...agent.events,
+        open: agent.events.open.pipe(Effect.tap(() =>
           Effect.addFinalizer(() =>
             Effect.sync(() => {
               released = true
@@ -244,7 +257,7 @@ test("a failed snapshot releases its subscription before returning the error", (
           )
         ))
       },
-      session: { ...agent.session, history: Effect.fail(failure) }
+      session: { ...agent.session, timeline: { ...agent.session.timeline!, snapshot: Effect.fail(failure) } }
     }))
     expect(failed).toBe(failure)
     expect(released).toBe(true)
@@ -442,10 +455,10 @@ for (const kind of ["turn-started", "tool-started", "tool-result", "assistant", 
         text: "go",
         session: {
           ...agent.session,
-          append: (record) =>
+          append: (record, notify) =>
             record.kind === kind && (record.kind !== "tool-result" || record.result.kind === "success")
               ? Effect.fail(failure)
-              : agent.session.append(record)
+              : agent.session.append(record, notify)
         },
         publisher: {
           publish: (event) =>
@@ -474,3 +487,257 @@ for (const kind of ["turn-started", "tool-started", "tool-result", "assistant", 
       }
     }))))
 }
+
+test("subscription before both reads drops buffered state, claims, output and commits already in the snapshot", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { agents } = yield* setup(() => reply("answer"))
+    const agent = yield* agents.create(selection)
+    const connection = yield* attach({
+      ...agent,
+      stateSnapshot: agent.send("included").pipe(Effect.orDie, Effect.andThen(agent.stateSnapshot))
+    })
+    expect(connection.initial).toMatchObject({
+      recovery: "versioned",
+      version: 3,
+      position: { nextSeq: 4 },
+      pendingTools: [],
+      history: [{ kind: "user", text: "included" }, { kind: "assistant", text: "answer" }]
+    })
+    const next = yield* agent.submit("fresh")
+    yield* next.await
+    yield* agent.dispose
+    const events = yield* Stream.runCollect(connection.events)
+    expect(events.filter((event) => event.kind === "state-changed").map((event) => event.version)).toEqual([4, 5, 6])
+    expect(events.filter((event) => event.kind === "input-claimed")).toMatchObject([{ submissionId: next.id }])
+    expect(events.filter(isText)).toMatchObject([{ turnId: next.id }])
+    expect(events.flatMap((event) => "position" in event && event.position ? [event.position.nextSeq] : [])).toEqual([
+      5,
+      7,
+      8
+    ])
+  }))))
+
+test("a turn committed between reads advances only the session cursor", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { agents } = yield* setup(() => reply("already committed"))
+    const agent = yield* agents.create(selection)
+    const timeline = agent.session.timeline!
+    const connection = yield* attach({
+      ...agent,
+      session: {
+        ...agent.session,
+        timeline: {
+          ...timeline,
+          snapshot: agent.send("between").pipe(Effect.orDie, Effect.andThen(timeline.snapshot))
+        }
+      }
+    })
+    expect(connection.initial.version).toBe(0)
+    expect(connection.initial.history.at(-1)).toMatchObject({ text: "already committed" })
+    yield* agent.dispose
+    const events = yield* Stream.runCollect(connection.events)
+    expect(events.map((event) => event.kind)).toEqual([
+      "state-changed",
+      "state-changed",
+      "input-claimed",
+      "state-changed"
+    ])
+  }))))
+
+test("reconnecting to a later step distinguishes a running call from one awaiting permission", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const started = yield* Deferred.make<void>()
+    const waiting = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    let step = 0
+    const { agents, tools } = yield* setup(() => {
+      if (++step === 1) return modelStream(Effect.succeed([call("reuse", "old")]))
+      if (step === 2) return modelStream(Effect.succeed([call("reuse", "new"), call("pending")]))
+      return reply("finished")
+    })
+    yield* tools.registerPolicy({
+      visible: () => true,
+      authorize: ({ callId }) =>
+        callId === "pending"
+          ? Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Deferred.await(release)))
+          : Effect.void
+    })
+    yield* tools.register({
+      ...probe,
+      parallelSafe: true,
+      run: ({ value }) =>
+        value === "new"
+          ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)), Effect.as(value))
+          : Effect.succeed(value)
+    })
+    const agent = yield* agents.create(selection)
+    const submission = yield* agent.submit("run")
+    yield* Deferred.await(started)
+    yield* Deferred.await(waiting)
+    const connection = yield* attach(agent)
+    const turnId = TurnId.make(submission.id)
+    expect(connection.initial.activeStep).toEqual({ turnId, step: 2 })
+    expect(connection.initial.pendingTools).toEqual([
+      { turnId, step: 2, callId: "reuse", name: "probe", input: { value: "new" }, status: "started" },
+      { turnId, step: 2, callId: "pending", name: "probe", input: { value: "pending" }, status: "queued" }
+    ])
+    yield* Deferred.succeed(release, undefined)
+    expect(yield* submission.await).toBe("finished")
+    expect((yield* snapshot(agent)).pendingTools).toEqual([])
+    yield* agent.dispose
+    const events = yield* Stream.runCollect(connection.events)
+    expect(events.filter((event) => event.kind === "tool-started")).toMatchObject([{ callId: "pending" }])
+    expect(events.filter((event) => event.kind === "tool-result")).toHaveLength(2)
+    expect(events.filter(isText)).toMatchObject([{ step: 3, text: "finished" }])
+  }))))
+
+test("a slow host replaces reverted history once and skips commits already in the replacement", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { agents } = yield* setup(() =>
+      modelStream(Effect.succeed([
+        { type: "reasoning-delta", id: "plan", delta: "hidden" },
+        { type: "text-delta", id: "reply", delta: "answer" }
+      ]))
+    )
+    const agent = yield* agents.create(selection)
+    const first = yield* agent.submit("first")
+    yield* first.await
+    const second = yield* agent.submit("second")
+    yield* second.await
+    const connection = yield* attach(agent)
+    const verbose = yield* attach(agent, { includeReasoning: true })
+    const raw = yield* agent.events.subscribe
+    yield* agent.session.revertBefore(TurnId.make(second.id))
+    yield* agent.session.revertBefore(TurnId.make(first.id))
+    const empty = yield* snapshot(agent)
+    expect(empty.position?.nextSeq).toBe(connection.initial.position?.nextSeq)
+    expect(empty.position?.segmentId).not.toBe(connection.initial.position?.segmentId)
+    expect(empty.history).toEqual([])
+    yield* agent.send("replacement")
+    const current = yield* snapshot(agent)
+    yield* agent.dispose
+    const changes = (yield* Stream.runCollect(raw)).filter((event) => event.kind === "history-changed")
+    expect(changes).toHaveLength(2)
+    expect(changes.every(Schema.is(RuntimeEvent))).toBe(true)
+    const events = yield* Stream.runCollect(connection.events)
+    expect(events.filter((event) => event.kind === "history-changed")).toMatchObject([{
+      snapshot: {
+        position: current.position,
+        history: [
+          { text: "replacement" },
+          { text: "answer", content: [{ type: "text", text: "answer" }] }
+        ]
+      }
+    }])
+    expect(events.some((event) => isText(event) || event.kind === "assistant-committed")).toBe(false)
+    const full = yield* Stream.runCollect(verbose.events)
+    expect(full.find((event) => event.kind === "history-changed")?.snapshot.history).toEqual(current.history)
+  }))))
+
+test("overflow during attach fails immediately and a new connection starts at the settled position", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { agents } = yield* setup(() => reply("answer"))
+    const agent = yield* agents.create({ ...selection, eventCapacity: 2 })
+    const failed = yield* Effect.flip(attach({
+      ...agent,
+      stateSnapshot: agent.send("overflow").pipe(Effect.orDie, Effect.andThen(agent.stateSnapshot))
+    }))
+    expect(failed).toBeInstanceOf(EventFeed.OverflowError)
+    const connection = yield* attach(agent)
+    expect(connection.initial.history.at(-1)).toMatchObject({ text: "answer" })
+    yield* agent.dispose
+    expect(yield* Stream.runCollect(connection.events)).toEqual([])
+  }))))
+
+test("the DSH adapter supports history and live output without inventing positions or pending tools", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const records: Array<SessionRecord> = []
+    const append = (type: string, data: Schema.Json) => records.push({ type, data, time: 0, seq: records.length })
+    const session = { id: "dsh", snapshotEvents: () => records, append }
+    const store = {
+      prepare: () => session,
+      enter: () => () => {},
+      announce: () => {},
+      get: () => session,
+      list: () => [session]
+    }
+    const app = yield* App.launch(Plugin.mergeAll(
+      Plugin.effect(Plugin.service("sessions")<typeof store>(), function*() {
+        return store
+      }),
+      sessionManagerPlugin({
+        appendNativeRecord: (_, type, event) => {
+          append(type, event)
+        },
+        createUserMessage: (text) => ({ content: [{ type: "text", text }] })
+      }),
+      toolsPlugin(),
+      llmPlugin(),
+      systemPromptPlugin(),
+      agentLoopPlugin(),
+      agentsPlugin()
+    ))
+    const llm = yield* app.registry.get(Llm)
+    const model = yield* LanguageModel.make({
+      generateText: () => Effect.die("expected streaming"),
+      streamText: () => reply("ok")
+    })
+    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    const agent = yield* (yield* app.registry.get(Agents)).create(selection)
+    yield* agent.send("first")
+    const connection = yield* attach(agent)
+    expect(connection.initial.recovery).toBe("unversioned")
+    expect(connection.initial.position).toBeUndefined()
+    expect(connection.initial.pendingTools).toBeUndefined()
+    expect(connection.initial.history).toMatchObject([{ text: "first" }, { text: "ok" }])
+    yield* agent.send("second")
+    yield* agent.dispose
+    const events = yield* Stream.runCollect(connection.events)
+    expect(events.filter(isText)).toMatchObject([{ text: "ok" }])
+    expect(events.filter((event) => event.kind === "turn-ended")).toMatchObject([{ status: "completed" }])
+    expect(events.some((event) => "position" in event)).toBe(false)
+  }))))
+
+test("a buffered live delta survives attachment when the previous step of the same turn has committed", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const reading = yield* Deferred.make<void>()
+    const partial = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    let step = 0
+    const { agents, tools } = yield* setup(() => {
+      if (++step === 1) {
+        return modelStream(Effect.succeed([
+          { type: "text-delta", id: "reply", delta: "first" },
+          call("run")
+        ]))
+      }
+      return Stream.make({ type: "text-delta", id: "reply", delta: "second" }).pipe(
+        Stream.concat(Stream.unwrap(
+          Deferred.succeed(partial, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as(reply("!"))
+          )
+        ))
+      )
+    })
+    yield* tools.register({ ...probe, run: () => Effect.succeed(true) })
+    const agent = yield* agents.create(selection)
+    const connecting = yield* Effect.forkChild(attach({
+      ...agent,
+      stateSnapshot: Deferred.succeed(reading, undefined).pipe(
+        Effect.andThen(Deferred.await(partial)),
+        Effect.andThen(agent.stateSnapshot)
+      )
+    }))
+    yield* Deferred.await(reading)
+    const running = yield* agent.submit("go")
+    const connection = yield* Fiber.join(connecting)
+    expect(connection.initial.activeStep?.step).toBe(2)
+    expect(connection.initial.history).toContainEqual(expect.objectContaining({ kind: "assistant", text: "first" }))
+    yield* Deferred.succeed(release, undefined)
+    expect(yield* running.await).toBe("second!")
+    yield* agent.dispose
+    const events = yield* Stream.runCollect(connection.events)
+    expect(events.filter(isText).map((event) => event.text)).toEqual(["second", "!"])
+    expect(events.filter((event) => event.kind === "assistant-committed")).toMatchObject([{ step: 2, text: "second!" }])
+  }))))

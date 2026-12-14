@@ -1,3 +1,4 @@
+import { attach } from "@etsc/agent-headless"
 import { Agents, Llm, SessionManager, Tools, TurnId, withOutput } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { layer } from "@etsc/loader"
@@ -289,7 +290,21 @@ await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
         const { launched } = yield* boot(profile)
         const manager = yield* launched.registry.get(SessionManager)
         const session = yield* manager.resume(id)
-        return yield* session.records
+        const agents = yield* launched.registry.get(Agents)
+        const agent = yield* agents.create({ provider: "test", model: "test", sessionId: id })
+        const { initial } = yield* attach(agent)
+        const records = yield* session.records
+        expect(initial).toMatchObject({
+          recovery: "versioned",
+          inbox: [],
+          pendingTools: [],
+          activeTurn: undefined,
+          activeStep: undefined,
+          position: { nextSeq: records.length }
+        })
+        expect(initial.history.at(-1)).toEqual({ kind: "turn-failed" })
+        expect(initial.history).toEqual(yield* session.history)
+        return records
       }))
       const records = yield* resume
       expect(records.slice(-5).map(({ data }) => data)).toMatchObject([

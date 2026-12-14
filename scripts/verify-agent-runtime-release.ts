@@ -98,6 +98,10 @@ for (const layout of ["bundle", "toml", "dsh"] as const) {
     assert.equal(state.sessionId, agent.id)
     assert.equal(state.activeTurn, undefined)
     assert.equal(state.history.at(-1)?.kind, "assistant")
+    assert.equal(state.recovery, "versioned")
+    assert.deepEqual(state.pendingTools, [])
+    assert.ok(Schema.is(Runtime.SessionPosition)(state.position))
+    assert.ok(state.version > connection.initial.version)
     yield* agent.dispose
     const events = yield* Stream.runCollect(connection.events)
     const decoded = events.map((event) => Schema.decodeUnknownSync(RuntimeEvent)(event))
@@ -108,6 +112,7 @@ for (const layout of ["bundle", "toml", "dsh"] as const) {
         event.kind === "turn-ended" && event.status === "completed" && event.turnId === delta.turnId
       )
     )
+    assert.deepEqual(decoded.find((event) => event.kind === "turn-ended")?.position, state.position)
     assert.equal(delta.text, "Packaged reply")
     assert.equal(delta.sessionId, agent.id)
   })))

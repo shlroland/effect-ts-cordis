@@ -61,6 +61,13 @@ export const agentsPlugin = () =>
             yield* Scope.addFinalizer(scope, Effect.sync(() => agents.delete(session.id)))
             const feed = yield* EventFeed.make<RuntimeEvent>({ capacity: eventCapacity }).pipe(Scope.provide(scope))
             const publisher = { publish: feed.publish }
+            if (session.timeline) {
+              yield* session.timeline.onSegmentChange((previousSegmentId, position) =>
+                feed.publish(
+                  Object.freeze({ kind: "history-changed", sessionId: session.id, previousSegmentId, position })
+                )
+              ).pipe(Scope.provide(scope))
+            }
             const driver = yield* makeAgentLoopDriver(
               scope,
               session.id,
@@ -71,7 +78,7 @@ export const agentsPlugin = () =>
               ...driver,
               id: session.id,
               session,
-              events: Object.freeze({ subscribe: feed.subscribe }),
+              events: Object.freeze({ open: feed.open, subscribe: feed.subscribe }),
               dispose: Scope.close(scope, Exit.void)
             }
             return yield* Effect.suspend(() => {

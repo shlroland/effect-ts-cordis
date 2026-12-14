@@ -22,7 +22,10 @@ export interface AgentState {
   readonly activeTurn: TurnId | undefined
 }
 
+type VersionedState = AgentState & { readonly version: number }
+
 export interface AgentDriver {
+  readonly stateSnapshot: Effect.Effect<VersionedState, AgentError>
   readonly inbox: Pick<Inbox, "list" | "update" | "move" | "remove">
   readonly activeTurn: Effect.Effect<TurnId | undefined>
   /** Current scheduling state followed by updates until the agent is disposed. */
@@ -49,7 +52,8 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
 ): Effect.fn.Return<AgentDriver> {
   const inbox = yield* makeInbox
   const admission = yield* Semaphore.make(1)
-  const state = yield* SubscriptionRef.make<AgentState | undefined>(Object.freeze({
+  const state = yield* SubscriptionRef.make<VersionedState | undefined>(Object.freeze({
+    version: 0,
     inbox: Object.freeze([]),
     activeTurn: undefined
   }))
@@ -72,15 +76,17 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
     if (
       previous.activeTurn === activeTurn && previous.inbox.length === messages.length &&
       messages.every((message, index) => message === previous.inbox[index])
-    ) return
-    const next = Object.freeze({ inbox: Object.freeze(messages), activeTurn })
+    ) return previous.version
+    const next = Object.freeze({ version: previous.version + 1, inbox: Object.freeze(messages), activeTurn })
     yield* SubscriptionRef.set(state, next)
     yield* publisher.publish(Object.freeze({ kind: "state-changed", sessionId: agentId, ...next }))
+    return next.version
   })
 
-  const claimed = (turnId: TurnId, message: PendingMessage) =>
+  const claimed = (turnId: TurnId, message: PendingMessage, version: number) =>
     publisher.publish(Object.freeze({
       kind: "input-claimed",
+      version,
       sessionId: agentId,
       turnId,
       submissionId: message.id,
@@ -155,8 +161,8 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
             submissions.delete(message.id)
             replies.set(message.id, submission.reply)
           }
-          yield* publishState
-          for (const message of messages) yield* claimed(id, message)
+          const version = yield* publishState
+          if (version !== undefined) { for (const message of messages) yield* claimed(id, message, version) }
           return messages.map(({ text }) => text)
         }).pipe(Effect.uninterruptible)
       )
@@ -172,8 +178,8 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
     const settled = yield* Deferred.make<void>()
     const turn = { id, fiber, settled, replies, acceptsSteering: true }
     active = turn
-    yield* publishState
-    yield* claimed(id, message)
+    const version = yield* publishState
+    if (version !== undefined) yield* claimed(id, message, version)
     yield* Deferred.succeed(admitted, undefined)
     return turn
   })).pipe(Effect.uninterruptible)
@@ -218,7 +224,13 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
 
   return {
     activeTurn: Effect.sync(() => active?.id),
-    observeState: SubscriptionRef.changes(state).pipe(Stream.takeWhile((snapshot) => snapshot !== undefined)),
+    stateSnapshot: SubscriptionRef.get(state).pipe(
+      Effect.flatMap((current) => current === undefined ? Effect.fail(closed) : Effect.succeed(current))
+    ),
+    observeState: SubscriptionRef.changes(state).pipe(
+      Stream.takeWhile((snapshot) => snapshot !== undefined),
+      Stream.map(({ inbox, activeTurn }) => Object.freeze({ inbox, activeTurn }))
+    ),
     cancelTurn: (id) => Effect.suspend(() => active?.id === id ? Effect.as(stop(active), true) : Effect.succeed(false)),
     inbox: {
       list: inbox.list,

@@ -1,17 +1,27 @@
-import { type Agent, AgentError, type AgentState, type SessionError, type SessionEvent } from "@etsc/agent-runtime"
-import { Effect, Option, Stream } from "effect"
+import type { Agent, AgentError, AgentState, SessionError, SessionEvent, SessionSnapshot } from "@etsc/agent-runtime"
+import { Effect } from "effect"
 
-export interface AgentSnapshot extends AgentState {
-  readonly sessionId: Agent["id"]
+type History = (SessionSnapshot & { readonly recovery: "versioned" }) | {
+  readonly recovery: "unversioned"
   readonly history: ReadonlyArray<SessionEvent>
+  readonly position?: never
+  readonly pendingTools?: never
+  readonly activeStep?: never
 }
 
-/** The driver publishes the turn and inbox together. Committed history is read separately. */
+export type AgentSnapshot = AgentState & History & {
+  readonly sessionId: Agent["id"]
+  readonly version: number
+}
+
+/** Driver and Session advance independently. Each read includes its own position. */
 export const snapshot = Effect.fn("Headless.snapshot")(function*(
   agent: Agent
 ): Effect.fn.Return<AgentSnapshot, AgentError | SessionError> {
-  const state = yield* Stream.runHead(agent.observeState)
-  if (Option.isNone(state)) return yield* new AgentError({ message: `Agent ${agent.id} is closed` })
-  const history = yield* agent.session.history
-  return { sessionId: agent.id, ...state.value, history }
+  const state = yield* agent.stateSnapshot
+  const base = { sessionId: agent.id, ...state }
+  if (!agent.session.timeline) {
+    return { ...base, recovery: "unversioned", history: yield* agent.session.history }
+  }
+  return { ...base, recovery: "versioned", ...yield* agent.session.timeline.snapshot }
 })

@@ -24,6 +24,7 @@ const read = Effect.scoped(Effect.gen(function*() {
 ```
 
 - `capacity` is a positive safe integer counting events per subscription. The stream starts buffering when `subscribe` completes. It has one consumer. Subscribe again for an independent reader.
+- Use `const { events, check } = yield* feed.open` when you need to load a snapshot before reading. Run `yield* check` after loading to detect overflow without consuming events. The stream still reports overflow if it happens later.
 - Publication never waits for a reader. If a buffer fills, the next publication removes that subscriber, discards its backlog and fails its stream with `EventFeed.OverflowError`. Reconnect and refresh application state to recover. Events are passed by reference, so treat their payloads as immutable.
 - Closing a subscriber scope discards that subscription's buffer. Closing the feed or its owner scope lets remaining subscribers drain accepted events. Publishing after closure has no effect and new subscriptions end immediately.
 - Use `EventFeed.Publisher<A>` and `EventFeed.Subscriber<A>` to narrow the types exposed to callers.

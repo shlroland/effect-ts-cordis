@@ -21,7 +21,7 @@
 | 1    | 工作区与项目指令                | 固定 cwd、工作区根目录、AGENTS.md 发现与加载规则                                                                                                                            |
 | 1    | Skills                          | 发现与元数据目录、按需读取正文、显式调用、相对资源定位、重名诊断                                                                                                            |
 | 1    | 权限策略                        | [@etsc/agent-permissions](../packages/agent-permissions/README.md) 提供 allow / deny / ask、审批等待与取消、非交互策略                                                      |
-| 1    | 最小 Headless 接口              | [@etsc/agent-headless](../packages/agent-headless/README.md) 已提供快照、实时文本、输入归属、回合与工具事件，后续按[接入方案](HEADLESS-PLAN.md)补充恢复和审批               |
+| 1    | 最小 Headless 接口              | [@etsc/agent-headless](../packages/agent-headless/README.md) 已提供实时事件、在途工具、快照去重与重连，后续按[接入方案](HEADLESS-PLAN.md)补充审批与控制                     |
 | 1    | 上下文管理验证                  | 复用已有压缩，补工具输出预算，验证真实长任务                                                                                                                                |
 | 2    | 模型接入                        | 可复用 provider 配置、凭据入口、模型能力与用量记录                                                                                                                          |
 | 后续 | 统一上下文预算与动态 Token 配额 | 根据模型窗口和输出预留统一分配输入预算，先接入 [Skill 目录](SKILL-LOADING-PLAN.md#动态-token-配额)，与[上下文压缩](CONTEXT-COMPACTION-PLAN.md#6-自动触发与预算)共用计量规则 |

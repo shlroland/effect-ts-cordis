@@ -31,7 +31,8 @@ test("subscriptions start immediately, see no replay and drain in order on close
 test("overflow fails only the stalled subscriber and allows a fresh subscription", () =>
   Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const feed = yield* EventFeed.make<number>({ capacity: 1 })
-    const slow = yield* feed.subscribe
+    const slow = yield* feed.open
+    yield* slow.check
     const fast = yield* feed.subscribe
     const received = yield* Queue.unbounded<number>()
     const reader = yield* Effect.forkScoped(Stream.runForEach(fast, (n) => Queue.offer(received, n)))
@@ -39,9 +40,10 @@ test("overflow fails only the stalled subscriber and allows a fresh subscription
       yield* feed.publish(n)
       expect(yield* Queue.take(received)).toBe(n)
     }
-    const failure = yield* Effect.flip(Stream.runForEach(slow, () => Effect.die("stale event")))
+    const failure = yield* Effect.flip(Stream.runForEach(slow.events, () => Effect.die("stale event")))
     expect(failure).toBeInstanceOf(EventFeed.OverflowError)
     expect(failure.capacity).toBe(1)
+    expect(yield* Effect.flip(slow.check)).toBe(failure)
     const fresh = yield* feed.subscribe
     yield* feed.publish(4)
     yield* feed.close

@@ -8,7 +8,14 @@ export interface Publisher<A> {
   readonly publish: (event: A) => Effect.Effect<void>
 }
 
+export interface Subscription<A> {
+  readonly events: Stream.Stream<A, OverflowError>
+  /** Detect overflow during initialization without consuming any events. */
+  readonly check: Effect.Effect<void, OverflowError>
+}
+
 export interface Subscriber<A> {
+  readonly open: Effect.Effect<Subscription<A>, never, Scope.Scope>
   /** Registers immediately. Each subscription has one consumer and its own buffer. */
   readonly subscribe: Effect.Effect<Stream.Stream<A, OverflowError>, never, Scope.Scope>
 }
@@ -26,42 +33,51 @@ export const make = Effect.fn("EventFeed.make")(function*<A>(
   if (!Number.isSafeInteger(capacity) || capacity < 1) {
     return yield* Effect.die(new RangeError("EventFeed capacity must be a positive safe integer"))
   }
-  const subscribers = new Set<Buffer<A>>()
+  const subscribers = new Map<Buffer<A>, { failure?: OverflowError }>()
   let closed = false
   const close = Effect.sync(() => {
     closed = true
-    for (const queue of subscribers) Queue.endUnsafe(queue)
+    for (const queue of subscribers.keys()) Queue.endUnsafe(queue)
     subscribers.clear()
   })
   yield* Effect.addFinalizer(() => close)
 
-  const subscribe = Effect.acquireRelease(
-    Queue.bounded<A, OverflowError | Cause.Done>(capacity).pipe(
-      Effect.tap((queue) =>
+  const open = Effect.gen(function*() {
+    const status: { failure?: OverflowError } = {}
+    const queue = yield* Effect.acquireRelease(
+      Queue.bounded<A, OverflowError | Cause.Done>(capacity).pipe(
+        Effect.tap((queue) =>
+          Effect.sync(() => {
+            if (closed) Queue.endUnsafe(queue)
+            else subscribers.set(queue, status)
+          })
+        )
+      ),
+      (queue) =>
         Effect.sync(() => {
-          if (closed) Queue.endUnsafe(queue)
-          else subscribers.add(queue)
+          subscribers.delete(queue)
+          Queue.endUnsafe(queue)
+          Queue.shutdownUnsafe(queue)
         })
-      )
-    ),
-    (queue) =>
-      Effect.sync(() => {
-        subscribers.delete(queue)
-        Queue.endUnsafe(queue)
-        Queue.shutdownUnsafe(queue)
-      })
-  ).pipe(Effect.map(Stream.fromQueue))
+    )
+    return {
+      events: Stream.fromQueue(queue),
+      check: Effect.suspend(() => status.failure ? Effect.fail(status.failure) : Effect.void)
+    }
+  })
+  const subscribe = Effect.map(open, (subscription) => subscription.events)
 
   const publish = (event: A) =>
     Effect.sync(() => {
       // One synchronous pass preserves the same order for all active subscribers.
-      for (const queue of subscribers) {
+      for (const [queue, status] of subscribers) {
         if (Queue.offerUnsafe(queue, event)) continue
         subscribers.delete(queue)
-        Queue.failCauseUnsafe(queue, Cause.fail(new OverflowError({ capacity })))
+        status.failure = new OverflowError({ capacity })
+        Queue.failCauseUnsafe(queue, Cause.fail(status.failure))
         Queue.shutdownUnsafe(queue)
       }
     })
 
-  return { publish, subscribe, close }
+  return { publish, open, subscribe, close }
 })

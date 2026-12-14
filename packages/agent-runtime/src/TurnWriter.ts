@@ -6,14 +6,27 @@ import type { Session, SessionEvent, ToolResult, TurnId } from "./Session.ts"
 type Boundary = Extract<SessionEvent, { kind: "turn-started" | "turn-ended" }>
 type Assistant = Extract<SessionEvent, { kind: "assistant" | "assistant-incomplete" }>
 
+function append(
+  session: Session,
+  publisher: EventFeed.Publisher<RuntimeEvent> | undefined,
+  record: SessionEvent,
+  event: RuntimeEvent
+) {
+  if (!publisher) return session.append(record)
+  const notification = Object.freeze(structuredClone(event))
+  if (!session.timeline) return session.append(record).pipe(Effect.andThen(() => publisher.publish(notification)))
+  return session.append(record, (position) => publisher.publish(Object.freeze({ ...notification, position })))
+}
+
 export function writeBoundary(
   session: Session,
   publisher: EventFeed.Publisher<RuntimeEvent> | undefined,
   record: Boundary
 ) {
-  if (!publisher) return session.append(record)
   const sessionId = session.id
-  return session.append(record).pipe(
+  const write = append(session, publisher, record, { ...record, sessionId })
+  if (!publisher) return write
+  return write.pipe(
     Effect.onError(() =>
       publisher.publish(Object.freeze({
         kind: "turn-error",
@@ -21,8 +34,7 @@ export function writeBoundary(
         turnId: record.turnId,
         phase: record.kind === "turn-started" ? "start" : "end"
       }))
-    ),
-    Effect.andThen(() => publisher.publish(Object.freeze({ ...record, sessionId })))
+    )
   )
 }
 
@@ -33,14 +45,11 @@ export function makeStepWriter(
   step: number
 ) {
   const position = { sessionId: session.id, turnId, step }
-  // Parallel tools may finish together. Keep each append and its notification in the same order on every backend.
-  const writes = Semaphore.makeUnsafe(1)
+  // Native sessions publish under their mutation permit. Other backends need a local permit for parallel tools.
+  const writes = publisher && !session.timeline ? Semaphore.makeUnsafe(1) : undefined
   const commit = (record: SessionEvent, event: RuntimeEvent) => {
-    if (!publisher) return session.append(record)
-    return session.append(record).pipe(
-      Effect.andThen(() => publisher.publish(Object.freeze(structuredClone(event)))),
-      writes.withPermit
-    )
+    const write = append(session, publisher, record, event)
+    return writes ? writes.withPermit(write) : write
   }
   return {
     queued: (id: string, name: string, input: Schema.Json) =>
