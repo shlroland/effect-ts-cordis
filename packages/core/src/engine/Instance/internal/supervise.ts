@@ -5,7 +5,8 @@ import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
 import type { Registry as RegistryService } from "../../Registry/internal/core.ts"
 import { activationGuard, type CommittedView, isStale, missingKeys, readRevision, snapshot } from "./committed.ts"
-import { activateIf, dispose, type Instance, isDisposeRequested, isHoldRetry } from "./lifecycle.ts"
+import { Cleanup, CurrentLoad } from "./current.ts"
+import { activateIf, closeLoad, dispose, type Instance, isDisposeRequested, isHoldRetry, newLoad } from "./lifecycle.ts"
 import { load } from "./load.ts"
 
 type Requirements = PluginNode<any, any, any>["requirements"]
@@ -43,6 +44,13 @@ const waitUntilStale = (
   })
 
 const clearWaitReason = (child: Instance) => child.updateWaitReason(Option.none())
+
+// Status is committed before taps run. A broken observer must not strand tickets or reload callers.
+const transition = (
+  child: Instance,
+  to: "Pending" | "Loading" | "Unloading" | "Failed",
+  cause?: Cause.Cause<unknown>
+) => child.transition(to, cause).pipe(Effect.catchDefect((defect) => Effect.logError(defect)))
 
 const activateWhenReady = Effect.fnUntraced(function*(
   registry: RegistryService,
@@ -112,7 +120,7 @@ const awaitRequirements = Effect.fnUntraced(
       // Deps are ready and a newer config is queued. Load it; do not settle the update yet.
       if (missing.length === 0) break
       yield* child.updateWaitReason(`waiting for service ${missing.join(", ")}`)
-      if ((yield* child.status) === "Failed") yield* child.transition("Pending")
+      if ((yield* child.status) === "Failed") yield* transition(child, "Pending")
       yield* child.reload.complete(Exit.void)
     }
   }
@@ -122,7 +130,7 @@ const failAndWait = Effect.fnUntraced(
   function*(registry: RegistryService, child: Instance, cause: Cause.Cause<unknown>) {
     const revision = yield* Stream.runHead(registry.changes)
     reportLoadFailure(child, cause)
-    yield* child.transition("Failed", cause)
+    yield* transition(child, "Failed", cause)
     yield* child.reload.complete(Exit.failCause(cause))
     const retry = registry.changes.pipe(
       Stream.filter((next) => !Option.contains(revision, next)),
@@ -179,7 +187,7 @@ export const supervise = (
       const ready = yield* attemptExit(awaitRequirements(registry, child, node, settings))
       if (Exit.isFailure(ready)) {
         yield* clearWaitReason(child)
-        if ((yield* child.status) === "Failed") yield* child.transition("Pending")
+        if ((yield* child.status) === "Failed") yield* transition(child, "Pending")
         yield* child.reload.begin
         return yield* failAndWait(registry, child, ready.cause)
       }
@@ -190,13 +198,13 @@ export const supervise = (
         return yield* Effect.never
       }
       yield* clearWaitReason(child)
-      yield* child.transition("Loading")
+      yield* transition(child, "Loading")
       if (isDisposeRequested(child)) {
         yield* child.reload.complete(Exit.void)
         return yield* Effect.never
       }
 
-      const lifetime = yield* Scope.fork(child.scope)
+      const lifetime = yield* newLoad(child)
       // Tickets before fork(activeScope): LIFO close runs close(active) first.
       yield* registerDependents(registry, child, node.requirements, settings).pipe(Scope.provide(lifetime))
       const activeScope = yield* Scope.fork(lifetime)
@@ -207,14 +215,19 @@ export const supervise = (
       }
       if (Option.isNone(view.value)) {
         yield* Scope.close(lifetime, Exit.void)
-        yield* child.transition("Pending")
+        yield* transition(child, "Pending")
         yield* child.reload.complete(Exit.void)
         return
       }
       const committed = view.value.value
 
+      // A cancelled load can call dispose from its interruption handler while disposal is awaiting this fiber.
+      const loading = new Cleanup(child.scope, undefined)
       let exit = yield* attemptExit(
-        load(registry, node, activeScope, committed, settings, events, child)
+        load(registry, node, activeScope, committed, settings, events, child).pipe(
+          Effect.provideService(CurrentLoad, loading),
+          Effect.ensuring(Effect.sync(() => loading.finish()))
+        )
       )
       if (Exit.isSuccess(exit)) {
         exit = yield* attemptExit(Effect.gen(function*() {
@@ -227,31 +240,34 @@ export const supervise = (
             yield* Effect.raceFirst(waitUntilStale(registry, committed, settings), child.reload.wait)
           }
         }))
-        yield* child.transition("Unloading")
+        yield* transition(child, "Unloading")
       }
       // Nested instances own separate scopes. Close them before releasing this load's tickets.
-      const closed = yield* registry.withOwnerDrain(
-        child.id,
-        Effect.gen(function*() {
-          const exits = yield* Effect.forEach(
-            yield* child.children,
-            (kid) => Effect.exit(dispose(kid).pipe(Effect.provideService(Registry.Registry, registry))),
-            { concurrency: "unbounded" }
-          )
-          exits.push(yield* Effect.exit(Scope.close(lifetime, exit)))
-          return Exit.asVoidAll(exits)
-        })
+      const closed = yield* closeLoad(
+        child,
+        registry.withOwnerDrain(
+          child.id,
+          Effect.gen(function*() {
+            const exits = yield* Effect.forEach(
+              yield* child.children,
+              (kid) => Effect.exit(dispose(kid).pipe(Effect.provideService(Registry.Registry, registry))),
+              { concurrency: "unbounded" }
+            )
+            exits.push(yield* Effect.exit(Scope.close(lifetime, exit)))
+            return Exit.asVoidAll(exits)
+          })
+        )
       )
       if (Exit.isFailure(closed)) yield* Effect.logError(closed.cause)
       if (Exit.isSuccess(exit)) {
-        yield* child.transition("Pending")
+        yield* transition(child, "Pending")
         return
       }
       // A newer update is already queued. This load's error is logged and does not fail that update.
       if (child.reload.hasQueued) {
         reportLoadFailure(child, exit.cause)
         child.reload.carry()
-        yield* child.transition("Pending")
+        yield* transition(child, "Pending")
         return
       }
       return yield* failAndWait(registry, child, exit.cause)
