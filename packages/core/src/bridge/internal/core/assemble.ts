@@ -57,7 +57,7 @@ export const assemble = (options: AssembleOptions): Context => {
       mountSettings: next.mountSettings ?? mountSettings,
       logger,
       runtimeScope: next.fiber === undefined ? runtimeScope : nextFiber.scope,
-      activeScope: next.activeScope ?? (next.fiber === undefined ? activeScope : undefined),
+      activeScope: next.activeScope ?? (nextFiber.id === fiber.id ? activeScope : undefined),
       parentContext: next.parentContext,
       mixinProps,
       accessorProps,
