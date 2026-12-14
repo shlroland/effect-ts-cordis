@@ -24,16 +24,22 @@ export interface AgentState {
 
 type VersionedState = AgentState & { readonly version: number }
 
+interface TurnTarget {
+  readonly expectedTurnId: TurnId
+}
+
 export interface AgentDriver {
   readonly stateSnapshot: Effect.Effect<VersionedState, AgentError>
-  readonly inbox: Pick<Inbox, "list" | "update" | "move" | "remove">
+  readonly inbox: Pick<Inbox, "list" | "update" | "remove"> & {
+    readonly move: (id: PendingMessageId, target: InboxTarget, options?: TurnTarget) => Effect.Effect<boolean>
+  }
   readonly activeTurn: Effect.Effect<TurnId | undefined>
   /** Current scheduling state followed by updates until the agent is disposed. */
   readonly observeState: Stream.Stream<AgentState>
   /** Request interruption of the matching active turn and wait for the Driver to settle it. */
   readonly cancelTurn: (id: TurnId) => Effect.Effect<boolean>
   readonly submit: (text: string) => Effect.Effect<AgentSubmission, AgentError>
-  readonly steer: (text: string) => Effect.Effect<AgentSubmission, AgentError>
+  readonly steer: (text: string, options?: TurnTarget) => Effect.Effect<AgentSubmission, AgentError>
   readonly send: (text: string) => Effect.Effect<string, SendError>
 }
 
@@ -94,11 +100,19 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
       text: message.text
     }))
 
+  // Check the view's target and enqueue under one permit so a late action cannot enter the next turn.
+  const accepts = (target: InboxTarget, options?: TurnTarget) =>
+    (options === undefined || active?.id === options.expectedTurnId) &&
+    (target !== "next-step" || active?.acceptsSteering === true)
+
   // Update the Inbox and its submission metadata under the same permit.
   const submit = Effect.fnUntraced(
-    function*(text: string, target: InboxTarget) {
+    function*(text: string, target: InboxTarget, options?: TurnTarget) {
       if (scope.state._tag === "Closed") return yield* closed
-      if (target === "next-step" && !active?.acceptsSteering) {
+      if (!accepts(target, options)) {
+        if (options) {
+          return yield* new AgentError({ message: `Turn ${options.expectedTurnId} is not accepting steering` })
+        }
         return yield* new AgentError({ message: `Agent ${agentId} has no turn accepting steering` })
       }
       const context = yield* Effect.context()
@@ -236,16 +250,17 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
       list: inbox.list,
       update: (id, text) =>
         inbox.update(id, text).pipe(Effect.tap(() => publishState), Effect.uninterruptible, admission.withPermit),
-      move: (id, target) =>
+      move: (id, target, options) =>
         admission.withPermit(
-          Effect.suspend(() =>
-            target === "next-step" && !active?.acceptsSteering ? Effect.succeed(false) : inbox.move(id, target)
-          ).pipe(Effect.tap(() => publishState), Effect.uninterruptible)
+          Effect.suspend(() => accepts(target, options) ? inbox.move(id, target) : Effect.succeed(false)).pipe(
+            Effect.tap(() => publishState),
+            Effect.uninterruptible
+          )
         ),
       remove: (id) => withdraw(id).pipe(admission.withPermit, Effect.uninterruptible)
     },
     submit: (text) => submit(text, "next-turn"),
-    steer: (text) => submit(text, "next-step"),
+    steer: (text, options) => submit(text, "next-step", options),
     send: (text) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function*() {

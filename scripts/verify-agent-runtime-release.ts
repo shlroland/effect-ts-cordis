@@ -1,5 +1,5 @@
 import { attach, snapshot } from "@etsc/agent-headless"
-import { type ApprovalRequest, Permission, PermissionEvents } from "@etsc/agent-permissions"
+import { Approval, type ApprovalRequest, Permission, PermissionEvents } from "@etsc/agent-permissions"
 import * as Runtime from "@etsc/agent-runtime"
 import { AgentEvents, AgentLoop } from "@etsc/agent-runtime/agent-loop"
 import { Agents, RuntimeEvent } from "@etsc/agent-runtime/agents"
@@ -91,7 +91,17 @@ for (const layout of ["bundle", "toml", "dsh"] as const) {
     })
     yield* llm.registerProvider("probe", () => Effect.succeed(model))
     const agent = yield* agents.create({ provider: "probe", model: "probe" })
-    const connection = yield* attach(agent)
+    const connection = yield* attach(
+      agent,
+      layout === "toml" ? { approval: yield* launched.registry.get(Approval) } : {}
+    )
+    if (layout === "toml") {
+      assert.ok(connection.approvals)
+      assert.deepEqual(connection.approvals.initial, [])
+      assert.equal(yield* connection.approvals.respond("missing", "allow-once"), false)
+    } else {
+      assert.equal(connection.approvals, undefined)
+    }
     assert.equal(connection.initial.sessionId, agent.id)
     assert.equal(yield* agent.send("Hello"), "Packaged reply")
     const state = yield* snapshot(agent)

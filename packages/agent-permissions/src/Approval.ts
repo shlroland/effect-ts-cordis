@@ -2,7 +2,7 @@ import type { PermissionRequest } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Events } from "@etsc/event"
 import * as Uuid from "@etsc/shared/Uuid"
-import { Deferred, Effect, Exit, Option, Schema } from "effect"
+import { Deferred, Effect, Exit, Option, Queue, Schema, type Scope, Stream } from "effect"
 
 export const ApprovalDecision = Schema.Literals(["allow-once", "allow-session", "reject"])
 export type ApprovalDecision = typeof ApprovalDecision.Type
@@ -35,6 +35,8 @@ declare module "@etsc/event/event-map" {
 export const Approval = Plugin.service("@etsc/agent-permissions/Approval")<{
   readonly request: (request: PermissionRequest) => Effect.Effect<Outcome>
   readonly pending: Effect.Effect<ReadonlyArray<ApprovalRequest>>
+  /** Scoped invalidations only. Read pending after registration and on each signal. */
+  readonly changes: (sessionId: string) => Effect.Effect<Stream.Stream<void>, never, Scope.Scope>
   readonly respond: (reply: ApprovalKey & { readonly decision: ApprovalDecision }) => Effect.Effect<boolean>
   readonly cancel: (key: ApprovalKey) => Effect.Effect<boolean>
 }>()
@@ -101,6 +103,13 @@ export const approvalPlugin = (interactive: boolean, timeoutMs: number) =>
 
     return Approval.of({
       request,
+      changes: Effect.fnUntraced(function*(sessionId) {
+        const signals = yield* Effect.acquireRelease(Queue.dropping<void>(1), Queue.shutdown)
+        const notify = (key: ApprovalKey) => key.sessionId === sessionId ? Queue.offer(signals, undefined) : Effect.void
+        yield* events.on(PermissionEvents.ApprovalRequested, notify)
+        yield* events.on(PermissionEvents.ApprovalResolved, notify)
+        return Stream.fromQueue(signals)
+      }),
       pending: Effect.sync(() => Array.from(waiting.values(), ({ request }) => structuredClone(request))),
       respond: (reply) => valid(reply.decision) ? settle(reply, reply.decision) : Effect.succeed(false),
       cancel: (key) => settle(key, "cancelled")

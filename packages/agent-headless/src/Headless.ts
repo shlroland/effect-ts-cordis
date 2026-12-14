@@ -1,18 +1,23 @@
 import type { Agent, AgentError, RuntimeEvent, SessionError, SessionSnapshot } from "@etsc/agent-runtime"
 import type { EventFeed } from "@etsc/event"
 import { Effect, Exit, Scope, Stream } from "effect"
+import { type Approvals, type ApprovalSource, watchApprovals } from "./Approvals.ts"
 import { type AgentSnapshot, snapshot } from "./Snapshot.ts"
 
 export type AgentEvent =
+  | { readonly kind: "approvals-changed"; readonly sessionId: string }
   | Exclude<RuntimeEvent, { kind: "history-changed" }>
   | { readonly kind: "history-changed"; readonly sessionId: string; readonly snapshot: SessionSnapshot }
 
 export interface AttachOptions {
+  /** Opt in only for hosts trusted to display approval targets. */
+  readonly approval?: ApprovalSource
   /** Include reasoning blocks in the initial history and the live stream. Defaults to false. */
   readonly includeReasoning?: boolean
 }
 
 export interface Connection {
+  readonly approvals?: Approvals
   readonly initial: AgentSnapshot
   readonly events: Stream.Stream<AgentEvent, EventFeed.OverflowError | SessionError>
 }
@@ -98,16 +103,19 @@ function follow(agent: Agent, initial: AgentSnapshot, includeReasoning: boolean)
 /** Subscribe before reading history. The caller owns only this connection's subscription. */
 export const attach = Effect.fn("Headless.attach")(function*(
   agent: Agent,
-  { includeReasoning = false }: AttachOptions = {}
+  { includeReasoning = false, approval }: AttachOptions = {}
 ): Effect.fn.Return<Connection, AgentError | SessionError | EventFeed.OverflowError, Scope.Scope> {
   const scope = yield* Scope.fork(yield* Effect.scope)
   return yield* Effect.gen(function*() {
     const subscription = yield* agent.events.open
+    const watcher = approval ? yield* watchApprovals(agent, approval) : undefined
     const initial = yield* snapshot(agent)
     yield* subscription.check
+    const events = subscription.events.pipe(follow(agent, initial, includeReasoning))
     return {
       initial: includeReasoning ? initial : withoutReasoning(initial),
-      events: subscription.events.pipe(follow(agent, initial, includeReasoning))
+      ...(watcher ? { approvals: watcher.approvals } : {}),
+      events: watcher ? Stream.merge(events, watcher.changes, { haltStrategy: "left" }) : events
     }
   }).pipe(
     Scope.provide(scope),

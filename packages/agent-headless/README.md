@@ -35,6 +35,41 @@ Every event carries a `sessionId`. Use the event's `kind` to select its payload.
 - Track each tool by `turnId`, `step` and `callId`. Parallel calls can interleave. A rejected call goes from `tool-queued` to a failed `tool-result` without `tool-started`. The next model step can still succeed.
 - `assistant-committed` replaces provisional output for that turn and step. It carries the complete text, content blocks and status. Interrupted output can contain partial text. An incomplete message also carries a failure reason.
 
+## Interactive approvals
+
+A trusted host can install `@etsc/agent-permissions` and enable `interactive = true`. Wait for the `Permission` service before accepting work. Pass the `Approval` service only to connections allowed to see commands and resource details.
+
+```ts
+import { attach } from "@etsc/agent-headless"
+import { Approval, Permission } from "@etsc/agent-permissions"
+import { Effect, Stream } from "effect"
+
+// Inside the connection Scope, showPending updates the UI and returns immediately.
+yield* launched.registry.get(Permission)
+const approval = yield* launched.registry.get(Approval)
+const connection = yield* attach(agent, { approval })
+const approvals = connection.approvals!
+yield* showPending(approvals.initial)
+yield* Stream.runForEach(connection.events, (event) =>
+  event.kind === "approvals-changed"
+    ? approvals.pending.pipe(Effect.flatMap(showPending))
+    : renderEvent(event)
+)
+```
+
+Handle user input separately so the event reader can keep running. Call `yield* approvals.respond(id, decision)` with `"allow-once"`, `"allow-session"` or `"reject"`. Hide the session option when `onceOnly` is true. Use `yield* approvals.cancel(id)` to cancel one request. A stale, duplicate or wrong-session answer returns `false`. Refresh the list after a failed answer.
+
+The connection binds the session ID. Requests without a turn or tool call ID can still belong to this session. Notifications carry no targets and may coalesce. Replace the displayed list from `pending` on each signal. Closing the connection releases its listeners and leaves unanswered requests available to other hosts until timeout or cancellation. Without the `approval` option, `connection.approvals` is absent and the stream omits approval notifications.
+
+## Turn controls
+
+Use the turn ID shown by the UI when the user acted. The driver checks it while holding the same permit used for queue changes.
+
+- `agent.steer(text, { expectedTurnId })` submits input for the next step of that turn. A stale or closed turn fails with `AgentError`.
+- `agent.inbox.move(id, "next-step", { expectedTurnId })` promotes queued input. A stale target returns `false` and leaves the queue unchanged.
+- `agent.inbox.update(id, text)` and `agent.inbox.remove(id)` edit or withdraw unclaimed input. After the driver claims it, they return `false` and `undefined` respectively.
+- `agent.cancelTurn(turnId)` waits for cleanup, including pending approvals for the turn. A stale ID returns `false`. Later queued turns continue.
+
 ## Reconnecting
 
 Call `attach` again on a live Agent. After a restart, use `agents.create({ ...options, sessionId })` with the original persistence backend first. Restore the display from `initial` and then process the stream.

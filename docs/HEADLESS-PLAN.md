@@ -1,6 +1,6 @@
 # Headless 宿主接口设计草案
 
-H1 已实现 [snapshot(agent)](../packages/agent-headless/src/Snapshot.ts) 与 [attach(agent, options?)](../packages/agent-headless/src/Headless.ts)。H2 已接入调度状态、输入归属、回合、工具调用和助手消息。[验收测试](../test/agent/headless.test.ts) 覆盖接入、并行调用、拒绝、取消、写入失败和释放。H3 已实现按来源去重、在途工具视图、历史回退和重连。H4 和 H5 仍为提案。
+H1 已实现 [snapshot(agent)](../packages/agent-headless/src/Snapshot.ts) 与 [attach(agent, options?)](../packages/agent-headless/src/Headless.ts)。H2 已接入调度状态、输入归属、回合、工具调用和助手消息。[验收测试](../test/agent/headless.test.ts) 覆盖接入、并行调用、拒绝、取消、写入失败和释放。H3 已实现按来源去重、在途工具视图、历史回退和重连。H4 已完成可选审批与回合控制，见[审批与控制测试](../test/agent/headless-approvals.test.ts)。H5 的宿主示例与独立打包验收待完成。
 
 每个 Agent 拥有独立的 EventFeed。创建时 `eventCapacity` 默认为每个订阅者 256 条，接入时 `includeReasoning` 默认关闭，同时过滤初始历史、实时增量与已提交消息中的推理内容。直接读取 `snapshot` 和底层订阅仍保留原始内容。接入时先注册，再分别按 Driver 版本和原生 Session 位置过滤已经包含在快照里的更新。
 
@@ -22,11 +22,11 @@ H1 已实现 [snapshot(agent)](../packages/agent-headless/src/Snapshot.ts) 与 [
 | 模块                                                                | 已有行为                                                           | 宿主接入要点                             |
 | ------------------------------------------------------------------- | ------------------------------------------------------------------ | ---------------------------------------- |
 | [Agents](../packages/agent-runtime/src/Agents.ts)                   | 创建、按 sessionId 恢复、查找活动 Agent、按 Scope 释放和关闭事件源 | 保持 Agent 与宿主连接的生命周期独立      |
-| [AgentLoopDriver](../packages/agent-runtime/src/AgentLoopDriver.ts) | 发布带版本的活动回合、队列和提交归属，支持插话、取消与提交结果     | 原子校验插话目标                         |
+| [AgentLoopDriver](../packages/agent-runtime/src/AgentLoopDriver.ts) | 发布带版本的活动回合、队列和提交归属，支持指定回合插话和取消       | 从当前视图传入目标回合                   |
 | [AgentLoop](../packages/agent-runtime/src/AgentLoop.ts)             | 关联工具、回合、模型增量与原生提交位置，保留 withOutput            | 保持现有输出回调兼容                     |
 | [Session](../packages/agent-runtime/src/Session.ts)                 | 历史段切换通知、带位置的历史和在途工具视图、中断恢复               | 保持 DSH 兼容会话的能力边界              |
-| [Approval](../packages/agent-permissions/src/Approval.ts)           | 待审批列表、答复、超时、取消、通知                                 | 受信任宿主按会话接入，重连时重新核对待办 |
-| [Headless](../packages/agent-headless/src/Snapshot.ts)              | 先订阅再读快照，按来源去重，历史回退后刷新，慢消费者独立失败       | 接入可选审批和宿主控制                   |
+| [Approval](../packages/agent-permissions/src/Approval.ts)           | 待审批列表、答复、超时、取消、会话级刷新通知                       | 受信任宿主按会话接入，重连时重新核对待办 |
+| [Headless](../packages/agent-headless/src/Snapshot.ts)              | 先订阅再读快照，按来源去重，历史回退后刷新，慢消费者独立失败       | 仅为受信任连接传入 Approval              |
 
 保留 [单一 Driver 的决策](adr/0004-one-agent-loop-driver.md)。Runtime 持有执行状态，Session 持有历史，Approval 持有待办。Headless 只保存每个连接所需的缓冲与位置，不再维护一份可独立修改的会话。
 
@@ -52,16 +52,16 @@ const run = Effect.scoped(Effect.gen(function*() {
 
 这是调用形状示意。示例省略了订阅失败恢复和审批处理。若一次性命令还要输出完整的事件序列，需在退出 Scope 前确认消费方已处理本次终态，不能只等待提交结果。`attach` 返回时订阅必须已经注册完成，不能依赖消费 Fiber 恰好先启动。一个连接的事件流由一个消费者读取，多个观察者各自接入。
 
-| 意图             | 接口与语义                                                                                                              |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| 新建             | `agents.create(options)`，在拥有 Agent 的 Scope 内调用                                                                  |
-| 接入运行中的会话 | `agents.get(sessionId)` 后 `attach(agent)`。已有活动 Agent 时再次创建会失败                                             |
-| 恢复历史         | 没有活动 Agent 时由宿主显式调用 `agents.create({ ...options, sessionId })`                                              |
-| 排队             | `agent.submit(text)` 返回提交 ID 和等待结果的 Effect。使用现有 next-turn 语义                                           |
-| 插话             | 提议增加 `agent.steer(text, { expectedTurnId })`。在 Driver 的 admission 许可内校验活动回合和接纳状态，再写入 next-step |
-| 编辑或撤回       | 复用 `agent.inbox.update/remove`。消息已被领取时报告未修改。若暴露把消息移动到 next-step 的操作，同样校验目标回合       |
-| 取消             | `agent.cancelTurn(turnId)` 等待匹配回合清理完毕，过期 ID 返回 false。后续排队任务继续                                   |
-| 断开             | 释放连接 Scope。Agent 所有者才负责 `agent.dispose`                                                                      |
+| 意图             | 接口与语义                                                                                                                        |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| 新建             | `agents.create(options)`，在拥有 Agent 的 Scope 内调用                                                                            |
+| 接入运行中的会话 | `agents.get(sessionId)` 后 `attach(agent)`。已有活动 Agent 时再次创建会失败                                                       |
+| 恢复历史         | 没有活动 Agent 时由宿主显式调用 `agents.create({ ...options, sessionId })`                                                        |
+| 排队             | `agent.submit(text)` 返回提交 ID 和等待结果的 Effect。使用现有 next-turn 语义                                                     |
+| 插话             | `agent.steer(text, { expectedTurnId })` 在同一许可内校验回合和接纳状态再入队。过期时返回 AgentError                               |
+| 编辑或撤回       | `agent.inbox.update/remove` 只处理未领取的输入。用 `agent.inbox.move(id, "next-step", { expectedTurnId })` 移动，过期时返回 false |
+| 取消             | `agent.cancelTurn(turnId)` 等待匹配回合清理完毕，过期 ID 返回 false。后续排队任务继续                                             |
+| 断开             | 释放连接 Scope。Agent 所有者才负责 `agent.dispose`                                                                                |
 
 区分四个时刻。提交成功表示消息已入队。消息被领取后才确定执行回合。提交者通过 `submission.await` 获得该次结果。一次状态观察中活动回合为空且队列为空，才表示当时空闲。空闲随后仍可能变化。
 
@@ -71,16 +71,16 @@ const run = Effect.scoped(Effect.gen(function*() {
 
 Runtime 定义 RuntimeEvent，每个 Agent 在自身 Scope 创建一个 [EventFeed](../packages/event/README.md)，对宿主仅暴露订阅能力。Headless 订阅并映射成宿主协议。禁止 Runtime 引用 Headless 的类型、队列和实现。继续保留面向插件的 `AgentLoopEvents` 以及已有 `withOutput`。
 
-| 来源               | 候选事件                                     | 发出时机与用途                                                             |
-| ------------------ | -------------------------------------------- | -------------------------------------------------------------------------- |
-| Driver             | `state-changed`、`input-claimed`             | 发布当前调度状态，以及某次提交归属的回合。状态变化携带完整的活动回合和队列 |
-| TurnWriter         | `turn-started`、`turn-ended`                 | 记录提交成功后发布。结束状态为 completed、failed、interrupted              |
-| AgentLoop          | `text-delta`、`reasoning-delta`              | 读取模型增量时发布。携带 turnId、step、blockId，推理内容由宿主显式选择     |
-| TurnWriter         | `tool-queued`、`tool-started`、`tool-result` | 依次对应已接纳、获准开始、结果已提交。允许并行工具交错和未开始就失败       |
-| TurnWriter         | `assistant-committed`                        | 用已提交内容替换同一步的临时文本。保留中断或不完整标记                     |
-| TurnWriter         | `turn-error`                                 | 回合开始或结束标记写入失败，phase 区分 start 和 end                        |
-| Session（H3）      | `history-changed`                            | 历史段切换时重读投影                                                       |
-| 可选审批接入（H4） | `approvals-changed`                          | 通知宿主刷新本会话的待审批列表。等待用户输入不阻塞通用事件消费             |
+| 来源          | 候选事件                                     | 发出时机与用途                                                             |
+| ------------- | -------------------------------------------- | -------------------------------------------------------------------------- |
+| Driver        | `state-changed`、`input-claimed`             | 发布当前调度状态，以及某次提交归属的回合。状态变化携带完整的活动回合和队列 |
+| TurnWriter    | `turn-started`、`turn-ended`                 | 记录提交成功后发布。结束状态为 completed、failed、interrupted              |
+| AgentLoop     | `text-delta`、`reasoning-delta`              | 读取模型增量时发布。携带 turnId、step、blockId，推理内容由宿主显式选择     |
+| TurnWriter    | `tool-queued`、`tool-started`、`tool-result` | 依次对应已接纳、获准开始、结果已提交。允许并行工具交错和未开始就失败       |
+| TurnWriter    | `assistant-committed`                        | 用已提交内容替换同一步的临时文本。保留中断或不完整标记                     |
+| TurnWriter    | `turn-error`                                 | 回合开始或结束标记写入失败，phase 区分 start 和 end                        |
+| Session（H3） | `history-changed`                            | 历史段切换时重读投影                                                       |
+| 可选审批接入  | `approvals-changed`                          | 通知宿主刷新本会话的待审批列表。等待用户输入不阻塞通用事件消费             |
 
 ### 事件语义
 
@@ -111,13 +111,13 @@ Runtime 定义 RuntimeEvent，每个 Agent 在自身 Scope 创建一个 [EventFe
 
 ## 6. 审批接入
 
-沿用 [权限决策](adr/0006-tool-permissions.md)。宿主负责装配可选审批能力。Headless 主入口可在完全未安装权限包时加载。第一版可让宿主直接组合 `Approval` 与连接，等到多个宿主需要复用时再提取共享适配器。
+沿用 [权限决策](adr/0006-tool-permissions.md)。宿主负责装配可选审批能力。Headless 主入口可在完全未安装权限包时加载。通过 `attach(agent, { approval })` 显式启用[审批适配器](../packages/agent-headless/src/Approvals.ts)。默认连接不包含审批入口或审批通知。
 
 1. 需要权限的宿主先等待 Permission 服务就绪。交互模式显式配置 `interactive = true`，宿主提供应答 UI。默认非交互模式遇到 ask 会立即失败。
-2. 先订阅 requested 和 resolved，再读取 `approval.pending`。两类通知均触发刷新，避免异步通知晚到时重新打开过期请求。按 sessionId 隔离，显式 Skill 调用可能没有 turnId 或 callId。
+2. `approval.changes(sessionId)` 先注册 requested 和 resolved，再由连接读取 `connection.approvals.initial`。单槽队列合并连续通知。收到 `approvals-changed` 后重读 `connection.approvals.pending` 替换列表，避免异步通知晚到时重新打开过期请求。按 sessionId 隔离，显式 Skill 调用可能没有 turnId 或 callId。
 3. 单独处理审批输入。用户考虑期间仍继续消费输出和其他审批。只向受信任的审批端提供命令和资源详情。
-4. 用绑定的 sessionId、请求 id 和决定调用 `approval.respond`。支持 allow-once、allow-session、reject。仅单次许可的请求不展示会话许可。过期或重复应答返回 false，宿主刷新待办。
-5. 拒绝、超时和取消关闭待办。工具拒绝可以产生失败结果并让模型继续。连接断开不默认批准，也不自动取消其他连接仍可处理的请求。
+4. 使用 `connection.approvals.respond(id, decision)` 答复，或用 `connection.approvals.cancel(id)` 取消单个请求。适配器绑定当前 sessionId。支持 allow-once、allow-session、reject。仅单次许可的请求不展示会话许可。过期或重复应答返回 false，宿主刷新待办。
+5. 拒绝、超时和取消关闭待办。工具拒绝可以产生失败结果并让模型继续。关闭连接 Scope 后该连接无法继续答复，其他连接仍可处理待办。使用 `agent.cancelTurn(turnId)` 中断整个回合时，该回合等待中的审批随之关闭。
 
 ## 7. 消费速度和错误隔离
 
@@ -135,7 +135,7 @@ Runtime 定义 RuntimeEvent，每个 Agent 在自身 Scope 创建一个 [EventFe
 | 1. 接入与文本（已完成） | Runtime 事件源、Headless.attach、复用 EventFeed、最小事件类型 | 模拟模型在提交后立刻输出仍收到第一段。两名观察者互不影响。关闭其一后继续生成。关闭 Agent 后流结束        |
 | 2. 回合与工具（已完成） | 已提交事件、输入归属、工具关联、异常收尾                      | 同一步两次调用可交错。拒绝没有 started。工具失败可以继续。中断保留部分输出。写入失败时不宣告成功         |
 | 3. 快照与恢复（已完成） | 同源版本、当前回合工具视图、重入、溢出处理                    | 在接入的各个间隙主动推进回合。重复或漏收均可检测。覆盖回退、慢消费者、JSONL 重启和兼容会话限制           |
-| 4. 审批与控制           | 可选审批接入、指定回合插话、取消与撤回                        | 审批期间重连、并发待办、重复应答、跨会话、超时。回合 A 结束后发给 A 的插话不能进入 B。取消 A 后 B 可继续 |
+| 4. 审批与控制（已完成） | 可选审批接入、指定回合插话、取消与撤回                        | 审批期间重连、并发待办、重复应答、跨会话、超时。回合 A 结束后发给 A 的插话不能进入 B。取消 A 后 B 可继续 |
 | 5. 示例与打包           | 一次性与长驻宿主示例、包使用说明、打包验证                    | 同一模拟任务跑通两种模式。未安装权限包仍可使用基本接入。架构测试继续禁止 Runtime 反向依赖                |
 
 并发测试用 Deferred 控制接入、提交、审批和释放顺序。验收观察宿主收到的内容、最终会话记录与工具实际执行次数。首批先跑通文本和作用域，后续按真实消费需求扩展事件集合。

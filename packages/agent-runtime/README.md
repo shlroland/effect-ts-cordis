@@ -24,6 +24,8 @@ Use [@etsc/agent-headless](../agent-headless/README.md) for a connection with an
 
 Use `agent.stateSnapshot` to read the inbox, active turn and scheduling version together. Native sessions expose `session.timeline.snapshot` with the projected history, current step, pending tools and a position in the current history segment. Native commit notifications carry the position after the write. A successful revert emits `history-changed` even if the record sequence stays unchanged. The DSH session adapter omits the timeline.
 
+For UI actions, pass the displayed turn ID to `agent.steer(text, { expectedTurnId })` and `agent.inbox.move(id, "next-step", { expectedTurnId })`. The driver checks the ID and updates the queue under the same permit. Omitting the options targets whichever turn is accepting input at execution time. Use `agent.cancelTurn(turnId)` to cancel a specific turn.
+
 ## Public hooks
 
 Importing the runtime brings `ToolEvents` and `AgentLoopEvents` into the default event map. Use `yield* Events.Events` inside a plugin or `launched.events` in a host. Both local interfaces remain available for explicitly typed listeners.

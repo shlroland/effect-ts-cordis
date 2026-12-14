@@ -43,6 +43,8 @@ const answer = (request: ApprovalRequest, decision: ApprovalDecision) =>
   approval.respond({ ...request, decision })
 ```
 
+For a session-scoped view, `yield* approval.changes(sessionId)` registers both request and resolution listeners in the caller's Scope and returns a stream of refresh signals. Read `approval.pending` after registration and on each signal, filtering by session ID. Signals can coalesce. [Headless connections](../agent-headless/README.md#interactive-approvals) provide this filtering and bind replies to the session.
+
 Reply with `allow-once`, `allow-session` or `reject`. Use `approval.cancel(request)` to decline a pending request without interrupting the turn. Use `agent.cancelTurn(turnId)` to interrupt the turn. Stale, duplicate and wrong-session replies return `false`. A session grant covers the same ordered action, resource and working directory tuples in that session. Grants live in memory until `permission.clearSession(sessionId)` or plugin disposal. Calls without a session and tools without declared targets only support single-use approval.
 
 Declare a tool's `permission.action` and `permission.resolve(input)` alongside its schema. The resolver runs on validated input and must be repeatable because targets are checked again after approval. Tools without a declaration use their name for both action and resource. A blanket denial hides the tool from future model snapshots unless there is a later exception. Existing `etsc/tools/pre-execute` listeners can still reject calls. Removing the active policy closes access until a replacement is installed.
