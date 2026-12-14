@@ -1,8 +1,8 @@
-import { snapshot } from "@etsc/agent-headless"
+import { attach, snapshot } from "@etsc/agent-headless"
 import { type ApprovalRequest, Permission, PermissionEvents } from "@etsc/agent-permissions"
 import * as Runtime from "@etsc/agent-runtime"
 import { AgentEvents, AgentLoop } from "@etsc/agent-runtime/agent-loop"
-import { Agents } from "@etsc/agent-runtime/agents"
+import { Agents, RuntimeEvent } from "@etsc/agent-runtime/agents"
 import { Llm } from "@etsc/agent-runtime/llm"
 import { SessionManager } from "@etsc/agent-runtime/session"
 import { SystemPrompt } from "@etsc/agent-runtime/system-prompt"
@@ -32,6 +32,7 @@ assert.equal(Runtime.AgentEvents, AgentEvents)
 assert.equal(Runtime.ToolEvents, ToolEvents)
 assert.equal(PermissionEvents.Decision, "etsc/permission/decision")
 assert.equal(Runtime.Agents, Agents)
+assert.equal(Runtime.RuntimeEvent, RuntimeEvent)
 assert.equal(Runtime.Llm, Llm)
 assert.equal(Runtime.SessionManager, SessionManager)
 assert.equal(Runtime.SystemPrompt, SystemPrompt)
@@ -90,11 +91,20 @@ for (const layout of ["bundle", "toml", "dsh"] as const) {
     })
     yield* llm.registerProvider("probe", () => Effect.succeed(model))
     const agent = yield* agents.create({ provider: "probe", model: "probe" })
+    const connection = yield* attach(agent)
+    assert.equal(connection.initial.sessionId, agent.id)
     assert.equal(yield* agent.send("Hello"), "Packaged reply")
     const state = yield* snapshot(agent)
     assert.equal(state.sessionId, agent.id)
     assert.equal(state.activeTurn, undefined)
     assert.equal(state.history.at(-1)?.kind, "assistant")
+    yield* agent.dispose
+    const events = yield* Stream.runCollect(connection.events)
+    assert.equal(events.length, 1)
+    const delta = Schema.decodeUnknownSync(RuntimeEvent)(events[0])
+    assert.equal(delta.kind, "text-delta")
+    assert.equal(delta.text, "Packaged reply")
+    assert.equal(delta.sessionId, agent.id)
   })))
   process.stdout.write(`Packaged runtime verified with ${layout} profile\n`)
 }

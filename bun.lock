@@ -85,6 +85,7 @@
       "version": "0.1.0-alpha.1",
       "dependencies": {
         "@etsc/agent-runtime": "workspace:*",
+        "@etsc/event": "workspace:*",
       },
       "peerDependencies": {
         "effect": "^4.1.4",

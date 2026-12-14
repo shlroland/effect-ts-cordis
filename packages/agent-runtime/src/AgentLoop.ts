@@ -1,5 +1,5 @@
 import { Plugin } from "@etsc/core"
-import { Events } from "@etsc/event"
+import { type EventFeed, Events } from "@etsc/event"
 import * as Uuid from "@etsc/shared/Uuid"
 import { Cause, Context, Effect, Exit, Option, Result, Schema, Semaphore, Stream } from "effect"
 import { Prompt } from "effect/ai"
@@ -7,6 +7,7 @@ import { AgentEvents, type ModelRequestError, type ModelStep, type StepDecision 
 import { toPrompt } from "./AgentPrompt.ts"
 import { ContextMessages, contextMessagesPlugin } from "./ContextMessages.ts"
 import { Llm, LlmError, type LlmRequest, ModelLimitReason } from "./Llm.ts"
+import type { RuntimeEvent } from "./RuntimeEvent.ts"
 import {
   type Session,
   type SessionError,
@@ -31,6 +32,7 @@ export interface RunTurnOptions extends Pick<LlmRequest, "provider" | "model" | 
   /** Optional hard limit including the final text reply. Omit for unlimited steps. */
   readonly maxSteps?: number
   readonly turnId?: TurnId
+  readonly publisher?: EventFeed.Publisher<RuntimeEvent>
   /** Claim inputs for the next model request. Close steering on a final reply when the inbox is empty. */
   readonly takeSteering?: (finishing: boolean) => Effect.Effect<ReadonlyArray<string>>
 }
@@ -69,7 +71,7 @@ export const agentLoopPlugin = () =>
     const events = yield* Events.Events
 
     const runStep = Effect.fnUntraced(function*(
-      { session, provider, model, reasoningEffort, maxSteps }: RunTurnOptions,
+      { session, provider, model, reasoningEffort, maxSteps, publisher }: RunTurnOptions,
       turnId: TurnId,
       step: number,
       inputs: ReadonlyArray<string>
@@ -182,6 +184,16 @@ export const agentLoopPlugin = () =>
                 const block = blocks.get(key) ?? { type, text: "" }
                 block.text += part.delta
                 blocks.set(key, block)
+                if (publisher) {
+                  yield* publisher.publish(Object.freeze({
+                    kind: part.type,
+                    sessionId: session.id,
+                    turnId,
+                    step,
+                    blockId: part.id,
+                    text: part.delta
+                  }))
+                }
                 onOutput?.({ type, text: part.delta })
                 break
               }

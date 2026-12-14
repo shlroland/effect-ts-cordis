@@ -16,6 +16,12 @@ Register an LLM provider with `Llm.registerProvider()` before sending a message.
 
 For custom compositions, declare `@etsc/agent-runtime/tools`, `/llm`, `/system-prompt`, `/session`, `/agent-loop`, and `/agents` individually in TOML or in a DSH YAML profile launched by ETSC. The subpaths expose the same service definitions as the package root.
 
+## Live output
+
+Each Agent owns a scoped event feed. `yield* agent.events.subscribe` registers one reader immediately. It receives future `RuntimeEvent` values across turns, including both text and reasoning deltas. The submitter's `withOutput` callback still runs. Use one output path per view to avoid duplicate rendering.
+
+Use [@etsc/agent-headless](../agent-headless/README.md) for a connection with an initial snapshot and opt-in reasoning. Set `eventCapacity` when creating the Agent to change the per-reader buffer from its default of 256 events. A stalled reader fails independently. The feed never writes deltas to the session log.
+
 ## Public hooks
 
 Importing the runtime brings `ToolEvents` and `AgentLoopEvents` into the default event map. Use `yield* Events.Events` inside a plugin or `launched.events` in a host. Both local interfaces remain available for explicitly typed listeners.

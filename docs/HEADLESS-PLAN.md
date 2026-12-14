@@ -1,6 +1,8 @@
 # Headless 宿主接口设计草案
 
-本文用于评审。当前 `@etsc/agent-headless` 只导出 [snapshot(agent) 与 AgentSnapshot](../packages/agent-headless/src/Snapshot.ts)。下文的接入接口、事件和验收用例均为提案。
+H1 已实现 [snapshot(agent)](../packages/agent-headless/src/Snapshot.ts) 与 [attach(agent, options?)](../packages/agent-headless/src/Headless.ts)。[验收测试](../test/agent/headless.test.ts) 覆盖首段输出、中途接入、独立订阅、取消、溢出和释放。H2 至 H5 仍为提案。
+
+每个 Agent 拥有独立的 EventFeed。创建时 `eventCapacity` 默认为每个订阅者 256 条，接入时 `includeReasoning` 默认关闭，同时过滤初始历史中的推理块和实时推理增量。直接读取 `snapshot` 和底层订阅仍保留原始内容。H1 先注册再读历史，接入期间提交的消息可能与实时增量重叠。按版本去重留给 H3。
 
 设计取舍延续前一轮源码对比。接口组织参考 [OpenCode 的 Effect SDK](https://github.com/anomalyco/opencode/blob/a03f753648bb9fc535a5323df973d05ed1e60ee8/packages/sdk/src/effect/opencode.ts)，宿主交互参考 [Pi 的会话接口](https://github.com/earendil-works/pi/blob/73180a22aab6da688ef9e6953d225a9293b1c0c6/packages/coding-agent/docs/sdk.md)，一次性任务与长驻交互的划分参考 [DSH Headless](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/bundle/headless/src/index.ts) 和 [SDK Server](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/sdk/server/src/server.ts)。
 
@@ -17,14 +19,14 @@
 
 ## 2. 已有能力与缺口
 
-| 模块                                                                | 已有行为                                                            | 本次要补的部分                                   |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------ |
-| [Agents](../packages/agent-runtime/src/Agents.ts)                   | 创建、按 sessionId 恢复、查找活动 Agent、按 Scope 释放              | 保持生命周期所有权，避免连接关闭时销毁共享 Agent |
-| [AgentLoopDriver](../packages/agent-runtime/src/AgentLoopDriver.ts) | 消息队列、插话、取消、提交结果，observeState 同时发布活动回合与队列 | 原子校验插话目标，关联提交与实际领取的回合       |
-| [AgentLoop](../packages/agent-runtime/src/AgentLoop.ts)             | 模型流、工具批次、回合收尾，withOutput 绑定提交上下文               | 为后接入的宿主提供带回合、步骤与内容块标识的增量 |
-| [Session](../packages/agent-runtime/src/Session.ts)                 | 已提交记录、分段、历史投影、中断恢复                                | 提供具有位置标识的已提交变更，处理历史段切换     |
-| [Approval](../packages/agent-permissions/src/Approval.ts)           | 待审批列表、答复、超时、取消、通知                                  | 受信任宿主按会话接入，重连时重新核对待办         |
-| [Headless](../packages/agent-headless/src/Snapshot.ts)              | 分别读取调度状态和历史                                              | 先订阅后读取，处理重复、漏收、慢消费者和资源释放 |
+| 模块                                                                | 已有行为                                                            | 本次要补的部分                               |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------------- |
+| [Agents](../packages/agent-runtime/src/Agents.ts)                   | 创建、按 sessionId 恢复、查找活动 Agent、按 Scope 释放和关闭事件源  | 保持 Agent 与宿主连接的生命周期独立          |
+| [AgentLoopDriver](../packages/agent-runtime/src/AgentLoopDriver.ts) | 消息队列、插话、取消、提交结果，observeState 同时发布活动回合与队列 | 原子校验插话目标，关联提交与实际领取的回合   |
+| [AgentLoop](../packages/agent-runtime/src/AgentLoop.ts)             | 模型增量附带回合、步骤和内容块标识，保留 withOutput                 | 关联工具、回合与已提交消息                   |
+| [Session](../packages/agent-runtime/src/Session.ts)                 | 已提交记录、分段、历史投影、中断恢复                                | 提供具有位置标识的已提交变更，处理历史段切换 |
+| [Approval](../packages/agent-permissions/src/Approval.ts)           | 待审批列表、答复、超时、取消、通知                                  | 受信任宿主按会话接入，重连时重新核对待办     |
+| [Headless](../packages/agent-headless/src/Snapshot.ts)              | 先订阅，再读取调度状态与历史。慢消费者独立失败                      | 重连时根据版本核对并去重                     |
 
 保留 [单一 Driver 的决策](adr/0004-one-agent-loop-driver.md)。Runtime 持有执行状态，Session 持有历史，Approval 持有待办。Headless 只保存每个连接所需的缓冲与位置，不再维护一份可独立修改的会话。
 
@@ -67,7 +69,7 @@ const run = Effect.scoped(Effect.gen(function*() {
 
 ## 4. 事件从哪里产生
 
-计划由 Runtime 定义 RuntimeEvent，每个 Agent 在自身 Scope 创建一个 [EventFeed](../packages/event/README.md)，对宿主仅暴露订阅能力。Headless 订阅并映射成宿主协议。禁止 Runtime 引用 Headless 的类型、队列和实现。继续保留面向插件的 `AgentLoopEvents` 以及已有 `withOutput`。
+Runtime 定义 RuntimeEvent，每个 Agent 在自身 Scope 创建一个 [EventFeed](../packages/event/README.md)，对宿主仅暴露订阅能力。Headless 订阅并映射成宿主协议。禁止 Runtime 引用 Headless 的类型、队列和实现。继续保留面向插件的 `AgentLoopEvents` 以及已有 `withOutput`。
 
 | 来源         | 候选事件                                     | 发出时机与用途                                                             |
 | ------------ | -------------------------------------------- | -------------------------------------------------------------------------- |
@@ -126,12 +128,12 @@ const run = Effect.scoped(Effect.gen(function*() {
 
 ## 8. 实施与验收
 
-| 批次          | 交付物                                                        | 关键验收                                                                                                 |
-| ------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| 1. 接入与文本 | Runtime 事件源、Headless.attach、复用 EventFeed、最小事件类型 | 模拟模型在提交后立刻输出仍收到第一段。两名观察者互不影响。关闭其一后继续生成。关闭 Agent 后流结束        |
-| 2. 回合与工具 | 已提交事件、输入归属、工具关联、异常收尾                      | 同一步两次调用可交错。拒绝没有 started。工具失败可以继续。中断保留部分输出。写入失败时不宣告成功         |
-| 3. 快照与恢复 | 同源版本、当前回合工具视图、重入、溢出处理                    | 在接入的各个间隙主动推进回合。重复或漏收均可检测。覆盖回退、慢消费者、JSONL 重启和兼容会话限制           |
-| 4. 审批与控制 | 可选审批接入、指定回合插话、取消与撤回                        | 审批期间重连、并发待办、重复应答、跨会话、超时。回合 A 结束后发给 A 的插话不能进入 B。取消 A 后 B 可继续 |
-| 5. 示例与打包 | 一次性与长驻宿主示例、包使用说明、打包验证                    | 同一模拟任务跑通两种模式。未安装权限包仍可使用基本接入。架构测试继续禁止 Runtime 反向依赖                |
+| 批次                    | 交付物                                                        | 关键验收                                                                                                 |
+| ----------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| 1. 接入与文本（已完成） | Runtime 事件源、Headless.attach、复用 EventFeed、最小事件类型 | 模拟模型在提交后立刻输出仍收到第一段。两名观察者互不影响。关闭其一后继续生成。关闭 Agent 后流结束        |
+| 2. 回合与工具           | 已提交事件、输入归属、工具关联、异常收尾                      | 同一步两次调用可交错。拒绝没有 started。工具失败可以继续。中断保留部分输出。写入失败时不宣告成功         |
+| 3. 快照与恢复           | 同源版本、当前回合工具视图、重入、溢出处理                    | 在接入的各个间隙主动推进回合。重复或漏收均可检测。覆盖回退、慢消费者、JSONL 重启和兼容会话限制           |
+| 4. 审批与控制           | 可选审批接入、指定回合插话、取消与撤回                        | 审批期间重连、并发待办、重复应答、跨会话、超时。回合 A 结束后发给 A 的插话不能进入 B。取消 A 后 B 可继续 |
+| 5. 示例与打包           | 一次性与长驻宿主示例、包使用说明、打包验证                    | 同一模拟任务跑通两种模式。未安装权限包仍可使用基本接入。架构测试继续禁止 Runtime 反向依赖                |
 
 并发测试用 Deferred 控制接入、提交、审批和释放顺序。验收观察宿主收到的内容、最终会话记录与工具实际执行次数。首批先跑通文本和作用域，后续按真实消费需求扩展事件集合。
