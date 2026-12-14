@@ -643,9 +643,10 @@ const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
   const outsidePackage = (files: ReadonlyArray<string>) =>
     files.filter((file) => !pluginDirs.some((dir) => within(file, dir)))
   const initial = yield* Ref.get(current)
+  type WatchSet = { readonly profile: ReadonlyArray<string>; readonly imported: ReadonlyArray<string> }
   // Profile files, plus files a plugin imports that live outside its package. Those are watched as files, so an
   // unimported file under node_modules still does not trigger a reload.
-  const watchSet = yield* SubscriptionRef.make({
+  const watchSet = yield* SubscriptionRef.make<WatchSet>({
     profile: first.watched,
     imported: outsidePackage(yield* initial.moduleCache.importedFiles)
   })
@@ -665,17 +666,16 @@ const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
       Effect.map(hash),
       Effect.orElseSucceed(() => "")
     )
-  const recordLoaded = (profile: typeof first, changed?: ReadonlyMap<string, string>) =>
-    Effect.gen(function*() {
-      const next = new Map(yield* Ref.get(seen))
-      for (const [file, hash] of changed ?? []) next.set(file, hash)
-      for (const file of profile.watched) next.set(file, profile.hashes.get(file) ?? "")
-      // Native imports bypass the profile reader. Only newly discovered modules need a baseline here.
-      for (const file of yield* trackedFiles) {
-        if (!next.has(file)) next.set(file, yield* digest(file))
-      }
-      yield* Ref.set(seen, next)
-    })
+  const recordLoaded = Effect.fnUntraced(function*(profile: typeof first, changed?: ReadonlyMap<string, string>) {
+    const next = new Map(yield* Ref.get(seen))
+    for (const [file, hash] of changed ?? []) next.set(file, hash)
+    for (const file of profile.watched) next.set(file, profile.hashes.get(file) ?? "")
+    // Native imports bypass the profile reader. Only newly discovered modules need a baseline here.
+    for (const file of yield* trackedFiles) {
+      if (!next.has(file)) next.set(file, yield* digest(file))
+    }
+    yield* Ref.set(seen, next)
+  })
   const isNewer = (file: string) =>
     digest(file).pipe(Effect.flatMap((hash) => Ref.get(seen).pipe(Effect.map((map) => map.get(file) !== hash))))
   const scanFiber = yield* Ref.make<Fiber.Fiber<void, never> | undefined>(undefined)
@@ -714,8 +714,12 @@ const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
       if (count === 0) Deferred.doneUnsafe(gate, Effect.void)
       return gate
     })
-  const watcherCount = (set: { readonly profile: ReadonlyArray<string>; readonly imported: ReadonlyArray<string> }) =>
-    set.profile.length + set.imported.length + pluginDirs.length
+  const watcherCount = (set: WatchSet) => set.profile.length + set.imported.length + pluginDirs.length
+  const attach = Effect.fnUntraced(function*(set: WatchSet) {
+    const gate = yield* arm(watcherCount(set))
+    yield* SubscriptionRef.set(watchSet, set)
+    yield* Deferred.await(gate)
+  })
   const ready = yield* arm(watcherCount(yield* SubscriptionRef.get(watchSet)))
   yield* Effect.forkScoped(
     SubscriptionRef.changes(watchSet).pipe(
@@ -754,9 +758,7 @@ const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
           // A write during the switch can change the bundle list again. Attach the paths of the final read.
           while (!samePaths(attached.profile, next.watched)) {
             attached = { profile: next.watched, imported: attached.imported }
-            const gate = yield* arm(watcherCount(attached))
-            yield* SubscriptionRef.set(watchSet, attached)
-            yield* Deferred.await(gate)
+            yield* attach(attached)
             next = yield* read
           }
           const previous = yield* Ref.get(current)
@@ -769,9 +771,7 @@ const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
           )
           const imported = outsidePackage(yield* reloaded.moduleCache.importedFiles)
           if (!samePaths(attached.imported, imported)) {
-            const gate = yield* arm(watcherCount({ profile: attached.profile, imported }))
-            yield* SubscriptionRef.set(watchSet, { profile: attached.profile, imported })
-            yield* Deferred.await(gate)
+            yield* attach({ profile: attached.profile, imported })
           }
           yield* Ref.set(current, reloaded)
           for (const failure of reloaded.rolledBack) {
