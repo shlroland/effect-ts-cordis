@@ -266,7 +266,8 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
       ) {
         return yield* new ServiceNotFound({ key: tag.key })
       }
-      const { owner, value } = found.value
+      const { owner, generation } = found.value
+      let { value } = found.value
 
       if (options?.strict === true && Predicate.isNotNullish(owner)) {
         const status = yield* owner.status
@@ -276,6 +277,12 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
           Match.orElse(() => Effect.void)
         )
 
+        // set() retains the generation. Check the value installed after the status wait.
+        const installed = yield* lookupBinding(tag, label)
+        if (Option.isNone(installed) || installed.value.generation !== generation) {
+          return yield* new ServiceNotFound({ key: tag.key })
+        }
+        value = installed.value.value
         if (Predicate.isNotNullish(owner.check)) {
           const check = owner.check
           const receiver = yield* CheckReceiver
@@ -285,8 +292,8 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
           })
           if (!available) return yield* new ServiceNotFound({ key: tag.key })
         }
-        // Both the status effect and the readiness callback can outlive this binding.
-        if (current(Realm.resolveRealm(label), tag.key)?.generation !== found.value.generation) {
+        const latest = current(Realm.resolveRealm(label), tag.key)
+        if (latest?.generation !== generation || !Object.is(latest.value, value)) {
           return yield* new ServiceNotFound({ key: tag.key })
         }
       }
