@@ -253,6 +253,8 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
     const scope = executing ? instance.ctx.activeScope : undefined
     const revision = ++latestUpdate
     const rawAtStart = rawRevision
+    const canCommit = () =>
+      rawAtStart === rawRevision && !Instance.isDisposeRequested(fiber) && fiber.scope.state._tag !== "Closed"
     latestReload = undefined
     let reloading = false
     const reload = () => {
@@ -261,12 +263,12 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
       if (revision !== latestUpdate) return awaitReload(fiber, latestReload)
       // A coalesced restart can replace this request. Keep the target on the mount,
       // respecting rawConfig writes made while the listener was waiting to call next().
-      if (rawAtStart === rawRevision && fiber.scope.state._tag !== "Closed") mount.config.value = candidate
+      if (canCommit()) mount.config.value = candidate
       latestReload = fiber.reload.enqueue(() => {})
       return awaitReload(fiber, latestReload)
     }
     const accept = (result: unknown) => {
-      if (!reloading && revision === latestUpdate && rawAtStart === rawRevision && scope?.state._tag !== "Closed") {
+      if (!reloading && revision === latestUpdate && canCommit() && scope?.state._tag !== "Closed") {
         mount.config.value = candidate
         mount.config.effective = resolved
       }

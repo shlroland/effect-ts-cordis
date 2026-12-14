@@ -52,6 +52,25 @@ describe("Cordis config writes during update", () => {
     }))
 
   for (const reload of [false, true]) {
+    test(`a listener cannot commit config once disposal starts (reload: ${reload})`, () =>
+      withRoot(async (root) => {
+        const release = Promise.withResolvers<void>()
+        const mount = await root.plugin((ctx) => {
+          ctx.on("internal/update", async (_value: string, next: () => unknown) => {
+            await release.promise
+            if (reload) return next()
+          })
+        }, "initial")
+
+        const update = Promise.resolve(mount.update("pending")).then(() => "accepted", () => "rejected")
+        const closing = mount.dispose()
+        release.resolve()
+        await closing
+        if (reload) expect(await update).toBe("rejected")
+        else await update
+        expect(mount.rawConfig).toBe("initial")
+      }))
+
     test(`a later rawConfig write survives a pending update listener (reload: ${reload})`, () =>
       withRoot(async (root) => {
         const release = Promise.withResolvers<void>()
