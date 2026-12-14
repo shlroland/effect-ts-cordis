@@ -64,6 +64,7 @@ export const agentsPlugin = () =>
             const driver = yield* makeAgentLoopDriver(
               scope,
               session.id,
+              publisher,
               (turn) => loop.runTurn({ ...selection, session, publisher, ...turn })
             )
             const agent: Agent = {

@@ -18,6 +18,7 @@ import {
 } from "./Session.ts"
 import { SystemPrompt } from "./SystemPrompt.ts"
 import { ToolError, Tools } from "./Tools.ts"
+import { makeStepWriter, writeBoundary } from "./TurnWriter.ts"
 
 export class AgentLoopError extends Schema.TaggedError<AgentLoopError>()("AgentLoopError", {
   message: Schema.String,
@@ -77,6 +78,7 @@ export const agentLoopPlugin = () =>
       inputs: ReadonlyArray<string>
     ) {
       const onOutput = yield* TurnOutput
+      const write = makeStepWriter(session, publisher, turnId, step)
       const instructions = yield* systemPrompt.assemble({ sessionId: session.id, provider, model })
       const stepTools = yield* tools.snapshot
       const buildRequest = Effect.fnUntraced(function*(drain: boolean): Effect.fn.Return<LlmRequest, SessionError> {
@@ -129,13 +131,11 @@ export const agentLoopPlugin = () =>
         if (step === maxSteps) return
         const input = yield* Effect.result(Schema.decodeUnknownEffect(Schema.Json)(params))
         const call = { name, started: false }
-        yield* session.append({
-          kind: "tool-queued",
-          id,
-          name,
-          input: Result.isSuccess(input) ? input.success : null
-        }).pipe(Effect.tap(() => Effect.sync(() => pending.set(id, call))), Effect.uninterruptible)
-        const started = session.append({ kind: "tool-started", id }).pipe(
+        yield* write.queued(id, name, Result.isSuccess(input) ? input.success : null).pipe(
+          Effect.tap(() => Effect.sync(() => pending.set(id, call))),
+          Effect.uninterruptible
+        )
+        const started = write.started(id, name).pipe(
           Effect.tap(() =>
             Effect.sync(() => {
               call.started = true
@@ -165,7 +165,7 @@ export const agentLoopPlugin = () =>
                   return yield* executed.failure
                 }
               }
-              yield* session.append({ kind: "tool-result", id, name, result })
+              yield* write.result(id, name, result)
               pending.delete(id)
             })
           )
@@ -245,7 +245,7 @@ export const agentLoopPlugin = () =>
         if (calls.size === 0 && text === "") {
           return yield* new AgentLoopError({ message: "Model returned no reply" })
         }
-        yield* session.append({ kind: "assistant", text, ...(content.length > 0 ? { content } : {}) }).pipe(
+        yield* write.assistant({ kind: "assistant", text, ...(content.length > 0 ? { content } : {}) }).pipe(
           Effect.tap(() =>
             Effect.sync(() => {
               committed = true
@@ -258,24 +258,19 @@ export const agentLoopPlugin = () =>
         if (Exit.isSuccess(exit) || committed) return
         yield* batch.stop
         for (const [id, { name, started }] of pending) {
-          yield* session.append({
-            kind: "tool-result",
-            id,
-            name,
-            result: { kind: "failure", message: started ? toolOutcomeUnknown : toolNotStarted }
-          })
+          yield* write.result(id, name, { kind: "failure", message: started ? toolOutcomeUnknown : toolNotStarted })
         }
         const content = [...blocks.values()]
         if (content.length === 0) return
         const text = outputText(content)
         if (Cause.hasInterruptsOnly(exit.cause)) {
-          yield* session.append({ kind: "assistant", text, content, interrupted: true })
+          yield* write.assistant({ kind: "assistant", text, content, interrupted: true })
         } else {
           const failure = Cause.findError(exit.cause)
           const reason = Result.isSuccess(failure) && failure.success instanceof LlmError
             ? failure.success.reason ?? "failed"
             : "failed"
-          yield* session.append({ kind: "assistant-incomplete", reason, text, content })
+          yield* write.assistant({ kind: "assistant-incomplete", reason, text, content })
         }
       })))
     })
@@ -307,8 +302,7 @@ export const agentLoopPlugin = () =>
 
     return {
       runTurn: (options) => {
-        const { session, text } = options
-        const { maxSteps } = options
+        const { session, text, maxSteps, publisher } = options
         return session.turns.withPermit(Effect.gen(function*() {
           if (maxSteps !== undefined && (!Number.isSafeInteger(maxSteps) || maxSteps < 1)) {
             return yield* new AgentLoopError({ message: "maxSteps must be a positive safe integer" })
@@ -316,7 +310,7 @@ export const agentLoopPlugin = () =>
           return yield* Effect.uninterruptibleMask((restore) =>
             Effect.gen(function*() {
               const turnId = options.turnId ?? TurnId.make(yield* Uuid.v4)
-              yield* session.append({ kind: "turn-started", turnId })
+              yield* writeBoundary(session, publisher, { kind: "turn-started", turnId })
               return yield* session.append({ kind: "user", text }).pipe(
                 Effect.andThen(restore(runSteps(options, turnId))),
                 Effect.onExit(Effect.fnUntraced(function*(exit) {
@@ -325,7 +319,7 @@ export const agentLoopPlugin = () =>
                     : Cause.hasInterruptsOnly(exit.cause)
                     ? "interrupted"
                     : "failed"
-                  yield* session.append({ kind: "turn-ended", turnId, status })
+                  yield* writeBoundary(session, publisher, { kind: "turn-ended", turnId, status })
                 }))
               )
             })

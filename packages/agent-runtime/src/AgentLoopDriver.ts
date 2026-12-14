@@ -1,18 +1,8 @@
-import {
-  type Context,
-  Deferred,
-  Effect,
-  Exit,
-  Fiber,
-  Option,
-  Schema,
-  Scope,
-  Semaphore,
-  Stream,
-  SubscriptionRef
-} from "effect"
+import type { EventFeed } from "@etsc/event"
+import { type Context, Deferred, Effect, Exit, Fiber, Schema, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
 import type { AgentLoop, RunTurnOptions } from "./AgentLoop.ts"
 import { type Inbox, type InboxTarget, makeInbox, type PendingMessage, type PendingMessageId } from "./Inbox.ts"
+import type { RuntimeEvent } from "./RuntimeEvent.ts"
 import { TurnId } from "./Session.ts"
 
 export class AgentError extends Schema.TaggedError<AgentError>()("AgentError", {
@@ -52,6 +42,7 @@ interface Submission {
 export const makeAgentLoopDriver = Effect.fnUntraced(function*(
   scope: Scope.Scope,
   agentId: string,
+  publisher: EventFeed.Publisher<RuntimeEvent>,
   runTurn: (
     turn: Required<Pick<RunTurnOptions, "text" | "turnId" | "takeSteering">>
   ) => Effect.Effect<string, RunTurnError>
@@ -73,17 +64,29 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
   } | undefined
 
   // Read the inbox and turn together while holding admission.
-  const publishState = inbox.list.pipe(Effect.flatMap((messages) =>
-    SubscriptionRef.updateSome(state, (previous) => {
-      const activeTurn = active?.id
-      if (previous === undefined) return Option.none()
-      if (
-        previous.activeTurn === activeTurn && previous.inbox.length === messages.length &&
-        messages.every((message, index) => message === previous.inbox[index])
-      ) return Option.none()
-      return Option.some(Object.freeze({ inbox: Object.freeze(messages), activeTurn }))
-    })
-  ))
+  const publishState = Effect.gen(function*() {
+    const previous = yield* SubscriptionRef.get(state)
+    if (previous === undefined) return
+    const messages = yield* inbox.list
+    const activeTurn = active?.id
+    if (
+      previous.activeTurn === activeTurn && previous.inbox.length === messages.length &&
+      messages.every((message, index) => message === previous.inbox[index])
+    ) return
+    const next = Object.freeze({ inbox: Object.freeze(messages), activeTurn })
+    yield* SubscriptionRef.set(state, next)
+    yield* publisher.publish(Object.freeze({ kind: "state-changed", sessionId: agentId, ...next }))
+  })
+
+  const claimed = (turnId: TurnId, message: PendingMessage) =>
+    publisher.publish(Object.freeze({
+      kind: "input-claimed",
+      sessionId: agentId,
+      turnId,
+      submissionId: message.id,
+      target: message.target,
+      text: message.text
+    }))
 
   // Update the Inbox and its submission metadata under the same permit.
   const submit = Effect.fnUntraced(
@@ -153,11 +156,15 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
             replies.set(message.id, submission.reply)
           }
           yield* publishState
+          for (const message of messages) yield* claimed(id, message)
           return messages.map(({ text }) => text)
         }).pipe(Effect.uninterruptible)
       )
+    // The turn must not publish output until observers can associate its initiating input.
+    const admitted = yield* Deferred.make<void>()
     const fiber = yield* Effect.forkIn(
-      runTurn({ text: message.text, turnId: id, takeSteering }).pipe(
+      Deferred.await(admitted).pipe(
+        Effect.andThen(runTurn({ text: message.text, turnId: id, takeSteering })),
         Effect.updateContext((_: Context.Context<never>) => submission.context)
       ),
       scope
@@ -166,6 +173,8 @@ export const makeAgentLoopDriver = Effect.fnUntraced(function*(
     const turn = { id, fiber, settled, replies, acceptsSteering: true }
     active = turn
     yield* publishState
+    yield* claimed(id, message)
+    yield* Deferred.succeed(admitted, undefined)
     return turn
   })).pipe(Effect.uninterruptible)
 

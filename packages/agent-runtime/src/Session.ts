@@ -15,7 +15,7 @@ import { readMessageRecord } from "./SessionHistory.ts"
 
 export { HistorySegmentId } from "@etsc/session-persistence"
 
-const ToolResultSchema = Schema.Union([
+export const ToolResultSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("success"), value: Schema.Json }),
   Schema.Struct({ kind: Schema.Literal("failure"), message: Schema.String })
 ])
@@ -23,7 +23,7 @@ export type ToolResult = typeof ToolResultSchema.Type
 
 const AssistantToolCall = Schema.Struct({ id: Schema.String, name: Schema.String, input: Schema.Json })
 type AssistantToolCall = typeof AssistantToolCall.Type
-const AssistantContent = Schema.Array(Schema.Struct({
+export const AssistantContent = Schema.Array(Schema.Struct({
   type: Schema.Literals(["text", "reasoning"]),
   text: Schema.String
 }))
@@ -40,6 +40,9 @@ export const ContextMessage = Schema.Struct({
 })
 export type ContextMessage = typeof ContextMessage.Type
 const ContextBatch = Schema.NonEmptyArray(ContextMessage)
+
+export const TurnStatus = Schema.Literals(["completed", "failed", "interrupted"])
+export const IncompleteReason = Schema.Union([ModelLimitReason, Schema.Literal("failed")])
 
 const Event = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("user"), text: Schema.String }),
@@ -63,7 +66,7 @@ const Event = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("assistant-incomplete"),
-    reason: Schema.Union([ModelLimitReason, Schema.Literal("failed")]),
+    reason: IncompleteReason,
     text: Schema.String,
     content: AssistantContent
   }),
@@ -72,7 +75,7 @@ const Event = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("turn-ended"),
     turnId: TurnId,
-    status: Schema.Literals(["completed", "failed", "interrupted"])
+    status: TurnStatus
   })
 ])
 export type SessionEvent = typeof Event.Type

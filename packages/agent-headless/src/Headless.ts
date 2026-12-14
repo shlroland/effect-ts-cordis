@@ -3,7 +3,7 @@ import type { EventFeed } from "@etsc/event"
 import { Effect, Exit, Scope, Stream } from "effect"
 import { type AgentSnapshot, snapshot } from "./Snapshot.ts"
 
-export type AgentEvent = Extract<RuntimeEvent, { kind: "text-delta" | "reasoning-delta" }>
+export type AgentEvent = RuntimeEvent
 
 export interface AttachOptions {
   /** Include reasoning blocks in the initial history and the live stream. Defaults to false. */
@@ -36,10 +36,13 @@ export const attach = Effect.fn("Headless.attach")(function*(
     const initial = yield* snapshot(agent)
     return {
       initial: includeReasoning ? initial : withoutReasoning(initial),
-      events: Stream.filter(
-        stream,
-        (event): event is AgentEvent =>
-          event.kind === "text-delta" || (includeReasoning && event.kind === "reasoning-delta")
+      events: includeReasoning ? stream : stream.pipe(
+        Stream.filter((event) => event.kind !== "reasoning-delta"),
+        Stream.map((event) =>
+          event.kind === "assistant-committed"
+            ? { ...event, content: event.content.filter((block) => block.type === "text") }
+            : event
+        )
       )
     }
   }).pipe(

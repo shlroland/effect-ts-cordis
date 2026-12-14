@@ -18,7 +18,7 @@ For custom compositions, declare `@etsc/agent-runtime/tools`, `/llm`, `/system-p
 
 ## Live output
 
-Each Agent owns a scoped event feed. `yield* agent.events.subscribe` registers one reader immediately. It receives future `RuntimeEvent` values across turns, including both text and reasoning deltas. The submitter's `withOutput` callback still runs. Use one output path per view to avoid duplicate rendering.
+Each Agent owns a scoped event feed. `yield* agent.events.subscribe` registers one reader immediately. It receives future `RuntimeEvent` values across turns, including scheduling updates, claimed inputs, text and reasoning deltas, committed turn boundaries, tool calls and assistant messages. A failed boundary write emits `turn-error`. Correlate tools by `turnId`, `step` and `callId`. The submitter's `withOutput` callback still runs. Use one output path per view to avoid duplicate rendering.
 
 Use [@etsc/agent-headless](../agent-headless/README.md) for a connection with an initial snapshot and opt-in reasoning. Set `eventCapacity` when creating the Agent to change the per-reader buffer from its default of 256 events. A stalled reader fails independently. The feed never writes deltas to the session log.
 

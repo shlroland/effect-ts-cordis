@@ -100,9 +100,14 @@ for (const layout of ["bundle", "toml", "dsh"] as const) {
     assert.equal(state.history.at(-1)?.kind, "assistant")
     yield* agent.dispose
     const events = yield* Stream.runCollect(connection.events)
-    assert.equal(events.length, 1)
-    const delta = Schema.decodeUnknownSync(RuntimeEvent)(events[0])
-    assert.equal(delta.kind, "text-delta")
+    const decoded = events.map((event) => Schema.decodeUnknownSync(RuntimeEvent)(event))
+    const delta = decoded.find((event) => event.kind === "text-delta")
+    assert.ok(delta)
+    assert.ok(
+      decoded.some((event) =>
+        event.kind === "turn-ended" && event.status === "completed" && event.turnId === delta.turnId
+      )
+    )
     assert.equal(delta.text, "Packaged reply")
     assert.equal(delta.sessionId, agent.id)
   })))
