@@ -50,7 +50,8 @@ export const assemble = (options: AssembleOptions): Context => {
     }
   ): Context => {
     const nextFiber = next.fiber ?? fiber
-    return assemble({
+    const definition = shadowOf(next.parentContext)
+    const derived = assemble({
       fiber: nextFiber,
       registry,
       events,
@@ -58,13 +59,14 @@ export const assemble = (options: AssembleOptions): Context => {
       logger,
       runtimeScope: next.fiber === undefined ? runtimeScope : nextFiber.scope,
       activeScope: next.activeScope ?? (nextFiber.id === fiber.id ? activeScope : undefined),
-      parentContext: next.parentContext,
+      parentContext: unwrapShadow(next.parentContext),
       mixinProps,
       accessorProps,
       declaredServices,
       ...(next.isolateRecord !== undefined ? { isolateRecord: next.isolateRecord } : {}),
       runtimes
     })
+    return definition === undefined ? derived : createShadowContext(derived, definition)
   }
 
   const resolvedSettings = loaderMountSettings(mountSettings, () => ctx)
@@ -237,14 +239,14 @@ export const assemble = (options: AssembleOptions): Context => {
         }
       }) as IsolateRecord
       return reassemble({
-        parentContext: unwrapShadow(this),
+        parentContext: this,
         mountSettings: MountSettings.isolate(this.mountSettings, name, realm),
         isolateRecord: realms
       })
     },
     intercept(this: Context, name: string, config: MountSettings.InterceptFragment): Context {
       return reassemble({
-        parentContext: unwrapShadow(this),
+        parentContext: this,
         mountSettings: MountSettings.intercept(mountSettings, name, config)
       })
     },

@@ -83,3 +83,64 @@ test("isolated mounts inherit extension properties without inheriting services f
     expect(root.get("db")).toBe("public")
   })
 })
+
+test("intercept and isolate preserve the service definition site across different callers", () =>
+  withRoot(async (root) => {
+    await root.plugin((ctx) => {
+      ctx.provide("db", "database")
+    })
+    class Reader extends Cordis.Service {
+      constructor(ctx: CompatContext) {
+        super(ctx, "reader")
+      }
+      read() {
+        return [this.ctx.isolate("other"), this.ctx.intercept("other", {})].map((ctx) => {
+          try {
+            return Reflect.get(ctx, "db")
+          } catch (error) {
+            if (error instanceof Error && error.message.includes("without inject")) return "undeclared"
+            throw error
+          }
+        })
+      }
+    }
+    class Admitted extends Reader {
+      static inject = ["db"]
+    }
+    for (const plugin of [Reader, Admitted]) {
+      const mounted = await root.plugin(plugin)
+      const consumer = await root.inject(["reader"], () => {})
+      const expected = plugin === Reader ? "undeclared" : "database"
+      for (const ctx of [root, consumer.ctx]) {
+        expect((ctx.get("reader") as Reader).read()).toEqual([expected, expected])
+      }
+      await consumer.dispose()
+      await mounted.dispose()
+    }
+  }))
+
+test("inherited extension properties use the original descriptor and the derived receiver", () =>
+  withRoot(async (root) => {
+    const label = Symbol("label")
+    const parent = root.extend({
+      tag: "outer",
+      [label]: "symbol",
+      get readonlyTag() {
+        return this
+      },
+      set child(value: string) {
+        Reflect.set(this, "tag", value)
+      }
+    })
+    const derived = parent.isolate("db").intercept("db", {})
+    expect("tag" in derived).toBe(true)
+    expect(label in derived).toBe(true)
+    expect(Reflect.get(derived, "readonlyTag")).toBe(derived)
+    expect(Reflect.set(derived, "readonlyTag", null)).toBe(false)
+    expect(Reflect.set(derived, "child", "inner")).toBe(true)
+    expect(Reflect.get(derived, "tag")).toBe("inner")
+    expect(Reflect.get(parent, "tag")).toBe("outer")
+    expect(Reflect.set(derived, "tag", "edited")).toBe(true)
+    expect(Reflect.get(derived, "tag")).toBe("edited")
+    expect(Reflect.get(derived.isolate("more"), "tag")).toBe("edited")
+  }))
