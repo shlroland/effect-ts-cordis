@@ -1,4 +1,5 @@
 import { Context, Deferred, Effect, Layer, Match, Option, Predicate, Schema, type Scope, type Stream } from "effect"
+import { CurrentCleanup } from "../../Instance/internal/current.ts"
 import type * as InstanceId from "../../Instance/internal/id.ts"
 import type { InstanceStatus } from "../../Instance/internal/lifecycle.ts"
 import * as Changes from "./Changes.ts"
@@ -340,16 +341,22 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
       })
       if (slot === undefined) return
       yield* notify()
-      yield* awaitDependents([slot])
-      yield* Effect.sync(() => {
+      const finish = Effect.gen(function*() {
+        yield* awaitDependents([slot])
         slotsByGeneration.delete(slot.generation)
         const slots = realms.get(slot.realm)
         if (slots?.get(key) === slot) {
           slots.delete(key)
           if (slots.size === 0) realms.delete(slot.realm)
         }
+        yield* notify()
       })
-      yield* notify()
+      const caller = yield* CurrentCleanup
+      if (caller?.dependsOn(changes.changes, slot.generation)) {
+        yield* Effect.forkDetach(finish, { startImmediately: true, uninterruptible: true })
+      } else {
+        yield* finish
+      }
     }).pipe(Effect.uninterruptible)
   }
 

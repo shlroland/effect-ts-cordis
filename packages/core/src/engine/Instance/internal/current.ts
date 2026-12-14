@@ -1,4 +1,6 @@
 import { Context, Effect, Scope } from "effect"
+import type { Registry } from "../../Registry/internal/core.ts"
+import type { CommittedView } from "./committed.ts"
 import type { Instance } from "./lifecycle.ts"
 
 /**
@@ -21,12 +23,17 @@ export const CurrentLoad = Context.Reference<Cleanup | undefined>("effect-ts-cor
 
 // A provider waits for its consumers' activation scopes to close. Track the
 // providers of the committed load, including a binding that has since moved.
-const providers = new WeakMap<Scope.Scope, ReadonlyArray<Scope.Scope>>()
+const providers = new WeakMap<Scope.Scope, { changes: Registry["changes"]; entries: CommittedView }>()
 
-export const trackProviders = (consumer: Scope.Scope, active: Scope.Scope, owners: ReadonlyArray<Scope.Scope>) =>
+export const trackProviders = (
+  consumer: Scope.Scope,
+  active: Scope.Scope,
+  registry: Registry,
+  entries: CommittedView
+) =>
   Effect.suspend(() => {
-    if (owners.length === 0) return Effect.void
-    providers.set(consumer, owners)
+    if (entries.length === 0) return Effect.void
+    providers.set(consumer, { changes: registry.changes, entries })
     return Scope.addFinalizer(active, Effect.sync(() => providers.delete(consumer)))
   })
 
@@ -40,6 +47,17 @@ export class Cleanup {
   }
 
   contains(scope: Scope.Scope): boolean {
+    return this.reaches((owner) => owner === scope)
+  }
+
+  dependsOn(changes: Registry["changes"], generation: number): boolean {
+    return this.reaches((owner) => {
+      const committed = providers.get(owner)
+      return committed?.changes === changes && committed.entries.some((entry) => entry.generation === generation)
+    })
+  }
+
+  private reaches(matches: (scope: Scope.Scope) => boolean): boolean {
     const pending: Array<Cleanup> = [this]
     const visited = new Set<Cleanup>()
     const scopes = new Set<Scope.Scope>()
@@ -51,9 +69,11 @@ export class Cleanup {
       for (const caller of current.callers) pending.push(caller.cleanup)
     }
     for (const owner of scopes) {
-      if (owner === scope) return true
+      if (matches(owner)) return true
       if (owner.parent !== undefined) scopes.add(owner.parent)
-      for (const provider of providers.get(owner) ?? []) scopes.add(provider)
+      for (const { provider } of providers.get(owner)?.entries ?? []) {
+        if (provider !== undefined) scopes.add(provider)
+      }
     }
     return false
   }

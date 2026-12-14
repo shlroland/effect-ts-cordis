@@ -3,7 +3,7 @@ import * as Instance from "../../../engine/Instance.ts"
 import * as MountSettings from "../../../engine/MountSettings.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
-import { eventFilter } from "../utils.ts"
+import { currentCleanup, eventFilter } from "../utils.ts"
 import { realmForContext } from "./realm.ts"
 import { type Context, contextIsolate, contextRoot } from "./types.ts"
 
@@ -128,7 +128,14 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
       })))
       Effect.runSync(Scope.addFinalizer(scope, disposeEffect))
       if (Effect.runSync(fiber.status) === "Active") announce()
-      return () => Effect.runPromise(disposeEffect)
+      return () => {
+        const cleanup = currentCleanup()
+        const closing = Effect.runPromise(disposeEffect)
+        if (!cleanup?.dependsOn(registry.changes, generation)) return closing
+        // The scope (and outside callers) still join the cached withdrawal.
+        void closing.catch(() => undefined)
+        return Promise.resolve()
+      }
     }
   }
 }

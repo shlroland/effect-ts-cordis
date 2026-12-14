@@ -271,3 +271,30 @@ for (const dependency of [false, true]) {
     expect(logged.flat()).toContain(failure)
   })
 }
+
+test("unregister inside a dependent finalizer cannot wait for that same finalizer", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const registry = yield* Registry.Registry
+      yield* registry.provide(db, "ready")
+      const order: Array<string> = []
+      const root = yield* Effect.acquireRelease(
+        Instance.use(
+          Plugin.gen(function*() {
+            yield* Effect.addFinalizer(() =>
+              Effect.gen(function*() {
+                yield* registry.unregister(db)
+                order.push("finalized")
+              })
+            )
+          }).pipe(Plugin.requires(db))
+        ),
+        Instance.dispose
+      )
+      const child = (yield* root.children)[0]!
+      yield* waitActive(child)
+      yield* registry.unregister(db)
+      expect(order).toEqual(["finalized"])
+    })).pipe(Effect.provide(Registry.layer))
+  )
+})

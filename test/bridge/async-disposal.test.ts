@@ -167,3 +167,37 @@ test("unload runs an async generator's entire finally block including yielded an
     await disposed
     expect(order).toEqual(["finished", "returned", "finally", "active"])
   }))
+
+for (const mode of ["withdraw", "consumer", "root", "transitive"] as const) {
+  test(`withdrawal joins the consumer's cleanup unless called from it (${mode})`, () =>
+    withRoot(async (root) => {
+      const withdraw = root.provide("db", "live")
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const order: Array<string> = []
+      if (mode === "transitive") {
+        await root.inject(["db"], (ctx) => {
+          ctx.provide("proxy", true)
+        })
+      }
+      const consumer = await root.inject([mode === "transitive" ? "proxy" : "db"], () => async () => {
+        await Promise.resolve()
+        await withdraw()
+        order.push("reentered")
+        entered.resolve()
+        await release.promise
+        order.push("finished")
+      })
+      const close = mode === "root" ? root.fiber.dispose() : mode === "consumer" ? consumer.dispose() : withdraw()
+      await entered.promise
+      const external = withdraw().then(() => {
+        order.push("outside")
+      })
+      await Bun.sleep(0)
+      expect(order).toEqual(["reentered"])
+      release.resolve()
+      await Promise.all([close, external])
+      expect(order).toEqual(["reentered", "finished", "outside"])
+      expect(root.get("db")).toBeUndefined()
+    }))
+}

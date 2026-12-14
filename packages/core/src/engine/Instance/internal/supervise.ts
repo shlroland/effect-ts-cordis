@@ -223,11 +223,7 @@ export const supervise = (
         return
       }
       const committed = view.value.value
-      yield* trackProviders(
-        child.scope,
-        activeScope,
-        committed.flatMap(({ provider }) => provider === undefined ? [] : [provider])
-      )
+      yield* trackProviders(child.scope, activeScope, registry, committed)
 
       // A cancelled load can call dispose from its interruption handler while disposal is awaiting this fiber.
       const loading = new Cleanup(child.scope, undefined)
