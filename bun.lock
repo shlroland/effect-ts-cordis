@@ -9,6 +9,7 @@
         "@effect/language-service": "0.87.5",
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/app-boot": "workspace:*",
+        "@etsc/bun-plugin": "workspace:*",
         "@etsc/context-compaction": "workspace:*",
         "@etsc/core": "workspace:*",
         "@etsc/loader": "workspace:*",
@@ -96,6 +97,15 @@
       },
       "peerDependencies": {
         "effect": "^4.1.4",
+      },
+    },
+    "packages/bun-plugin": {
+      "name": "@etsc/bun-plugin",
+      "version": "0.1.0-alpha.1",
+      "peerDependencies": {
+        "@etsc/core": "^1.2.0",
+        "effect": "^4.1.4",
+        "typescript": "^6.0.3",
       },
     },
     "packages/context-compaction": {
@@ -438,6 +448,8 @@
     "@etsc/agent-runtime": ["@etsc/agent-runtime@workspace:packages/agent-runtime"],
 
     "@etsc/app-boot": ["@etsc/app-boot@workspace:packages/app-boot"],
+
+    "@etsc/bun-plugin": ["@etsc/bun-plugin@workspace:packages/bun-plugin"],
 
     "@etsc/chatbot-example": ["@etsc/chatbot-example@workspace:examples/chatbot"],
 
