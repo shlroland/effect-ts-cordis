@@ -185,13 +185,15 @@ export const supervise = (
       // Cordis `_reload` yields once before execute, so update() calls in the same turn land first.
       yield* Effect.promise(() => Promise.resolve())
       const ready = yield* attemptExit(awaitRequirements(registry, child, node, settings))
-      if (Exit.isFailure(ready)) {
+      // Preparing a coalesced request may throw synchronously. Settle its
+      // waiters through the same failure path as setup and keep supervising.
+      const prepared = yield* attemptExit(child.reload.begin)
+      const result = Exit.isFailure(prepared) ? prepared : ready
+      if (Exit.isFailure(result)) {
         yield* clearWaitReason(child)
         if ((yield* child.status) === "Failed") yield* transition(child, "Pending")
-        yield* child.reload.begin
-        return yield* failAndWait(registry, child, ready.cause)
+        return yield* failAndWait(registry, child, result.cause)
       }
-      yield* child.reload.begin
 
       if (isDisposeRequested(child)) {
         yield* child.reload.complete(Exit.void)

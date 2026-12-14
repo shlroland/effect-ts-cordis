@@ -202,3 +202,40 @@ test("Disposed clears the missing service from state and ignores late readiness 
     }).pipe(Effect.timeout("2 seconds"), Effect.provide(Registry.layer))
   )
 })
+
+for (const missing of [false, true]) {
+  test(`a throwing reload preparation fails its batch and allows the next request (missing: ${missing})`, async () => {
+    await Effect.runPromise(
+      Effect.scoped(Effect.gen(function*() {
+        const registry = yield* Registry.Registry
+        const failure = new Error("bad config")
+        let loads = 0
+        const body = Plugin.gen(function*() {
+          loads++
+        })
+        const root = yield* Effect.acquireRelease(
+          Instance.use(missing ? body.pipe(Plugin.requires(db)) : body),
+          Instance.dispose
+        )
+        const child = (yield* root.children)[0]!
+        if (missing) {
+          yield* child.states.pipe(Stream.filter((s) => Option.isSome(s.waitReason)), Stream.runHead)
+        } else {
+          yield* waitActive(child)
+        }
+        const first = child.reload.enqueue(() => {})
+        const last = child.reload.enqueue(() => {
+          throw failure
+        })
+        for (const request of [first, last]) {
+          const exit = yield* Effect.exit(Deferred.await(request))
+          expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(failure)
+        }
+        yield* child.reload.request(() => {})
+        if (missing) yield* registry.provide(db, "ready")
+        yield* waitActive(child)
+        expect(loads).toBe(missing ? 1 : 2)
+      })).pipe(Effect.timeout("2 seconds"), Effect.provide(Registry.layer))
+    )
+  })
+}
