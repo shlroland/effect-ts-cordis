@@ -878,7 +878,10 @@ const profileContainers = (host: ProfileHost) =>
 const mountInto = (host: ProfileHost, slot: MountSlot) => {
   const mount = slot.mount
   if (mount._tag === "Graph") {
-    return Instance.use(mount.graph, {
+    // A dynamically imported factory erases its requirements. Its plugin must run
+    // in the profile host, and mountSlot reports missing services at runtime.
+    const graph = mount.graph as Plugin.PluginGraph<unknown, unknown, never>
+    return Instance.use(graph, {
       name: slot.id,
       parent: host.root,
       settings: slot.context,

@@ -5,7 +5,7 @@
  * use returns immediately; readiness is observed via child status / Registry.get.
  */
 import { describe, expect, test } from "bun:test"
-import { Cause, type Duration, Effect, Exit, Option, Ref, Scope } from "effect"
+import { Cause, Context, type Duration, Effect, Exit, Option, Ref, Scope } from "effect"
 import * as Instance from "../../packages/core/src/engine/Instance.ts"
 import * as Plugin from "../../packages/core/src/engine/Plugin.ts"
 import * as Registry from "../../packages/core/src/engine/Registry.ts"
@@ -384,4 +384,28 @@ describe("Instance.use (committed view / inertia)", () => {
       expect(yield* registry.get(Flaky)).toEqual({ ok: true })
     })))
   })
+})
+
+test("a rebuilt graph sees the host service while it waits for a dynamic dependency", async () => {
+  class Host extends Context.Service<Host, { prefix: string }>()("test/host") {}
+  const Result = Plugin.service("result")<string>()
+  const graph = Plugin.effect(Result, function*() {
+    const host = yield* Host
+    const db = yield* Database
+    return host.prefix + db.query("ping")
+  }).pipe(Plugin.requires(Database))
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const registry = yield* Registry.Registry
+      const root = yield* Effect.acquireRelease(
+        Instance.use(Plugin.makeGraph(graph.nodes)),
+        Instance.dispose
+      )
+      const child = (yield* root.children)[0]!
+      expect(yield* child.status).toBe("Pending")
+      yield* registry.provide(Database, { query: (sql: string) => sql })
+      yield* awaitActive(child)
+      expect(yield* registry.get(Result)).toBe("host:ping")
+    })).pipe(Effect.provide(Registry.layer), Effect.provideService(Host, { prefix: "host:" }))
+  )
 })
