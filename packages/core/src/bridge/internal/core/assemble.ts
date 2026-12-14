@@ -82,9 +82,13 @@ export const assemble = (options: AssembleOptions): Context => {
   })
 
   const effect: Context["effect"] = (execute) => scopedEffect(() => execute())
-  const isDeclaredService = (name: string) =>
-    declaredServices.has(name) ||
-    Option.isSome(Effect.runSync(registry.lookupBinding(Plugin.service(name)(), realmForContext(ctx, name))))
+  // Accessors and mixins are shared by every realm, including ones with native providers.
+  const isDeclaredService = (name: string) => {
+    if (declaredServices.has(name)) return true
+    const tag = Plugin.service(name)()
+    return registry.hasBindingInAnyRealm?.(tag) ??
+      Option.isSome(Effect.runSync(registry.lookupBinding(tag, realmForContext(ctx, name))))
+  }
   const mixin = createMixinApi({ mixinProps, accessorProps, isDeclaredService, effect })
   const accessor = createAccessorApi({ accessorProps, mixinProps, isDeclaredService, effect })
   const provide = (name: string, value?: unknown, check?: () => boolean) => {
@@ -134,7 +138,7 @@ export const assemble = (options: AssembleOptions): Context => {
     const hooks = accessorProps.get(name)
     if (hooks !== undefined) return { type: "accessor", ...hooks }
     if (mixinProps.has(name)) return { type: "accessor" }
-    if (isDeclaredService(name)) return { type: "service" }
+    if (declaredServices.has(name) || hasProvided.call(ctx, name)) return { type: "service" }
   }
   const reflectProps: Context["reflect"]["props"] = new Proxy(Object.create(null), {
     get: (_target, name) => property(name),

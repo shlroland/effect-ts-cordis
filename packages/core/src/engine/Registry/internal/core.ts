@@ -152,6 +152,8 @@ export interface Registry {
     realm: Realm.RealmLabel,
     generation: number
   ) => boolean
+  /** Check a shared declaration against all installed bindings without exposing their values. */
+  readonly hasBindingInAnyRealm?: (tag: Context.Key<any, any>) => boolean
   readonly bindingInRealm: (realm: Realm.RealmLabel) => Effect.Effect<Option.Option<Binding<unknown> & { key: string }>>
   readonly moveBinding: (
     key: string,
@@ -363,6 +365,12 @@ const makeRegistry: Effect.Effect<Registry, never, Changes.Changes> = Effect.gen
     isCurrentGeneration: (tag, realm, generation) => {
       const slot = current(realm, tag.key)
       return slot?.generation === generation && !slot.retiring
+    },
+    hasBindingInAnyRealm: (tag) => {
+      for (const slots of realms.values()) {
+        if (slots.has(tag.key)) return true
+      }
+      return false
     },
     bindingInRealm: (realm) =>
       Effect.sync(() => {

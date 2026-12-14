@@ -60,6 +60,9 @@ test("accessors and mixins respect existing native bindings", () =>
     expect("native" in root).toBe(true)
     expect(() => root.accessor("native", { get: () => "other" })).toThrow("already declared")
     expect(() => root.mixin({ native: "other" }, ["native"])).toThrow("already declared")
+    const blue = root.isolate("native", "blue")
+    expect(() => blue.accessor("native", { get: () => "other" })).toThrow("already declared")
+    expect(() => blue.mixin({ native: "other" }, ["native"])).toThrow("already declared")
     expect(Reflect.get(root, "native")).toBe("live")
   }))))
 

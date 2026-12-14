@@ -15,14 +15,16 @@ export const createAccessorApi = (options: AccessorApiOptions): Context["accesso
 
   return (name, hooks): CordisDisposable =>
     effect(() => {
-      if (RESERVED.has(name) || mixinProps.has(name) || accessorProps.has(name) || isDeclaredService(name)) {
-        const type = accessorProps.has(name)
-          ? "accessor"
-          : mixinProps.has(name)
-          ? "mixin"
-          : isDeclaredService(name)
-          ? "service"
-          : "reserved"
+      const type = accessorProps.has(name)
+        ? "accessor"
+        : mixinProps.has(name)
+        ? "mixin"
+        : isDeclaredService(name)
+        ? "service"
+        : RESERVED.has(name)
+        ? "reserved"
+        : undefined
+      if (type !== undefined) {
         throw new Error(`property "${name}" is already declared as ${type}`)
       }
       accessorProps.set(name, hooks)
