@@ -8,8 +8,9 @@ import {
   systemPromptPlugin,
   toolsPlugin
 } from "@etsc/agent-runtime"
+import { Plugin } from "@etsc/bun-plugin/auto"
 import { ContextCompaction, contextCompactionPlugin } from "@etsc/context-compaction"
-import { App, Plugin } from "@etsc/core"
+import { App } from "@etsc/core"
 import { memorySessionPersistencePlugin } from "@etsc/session-persistence"
 import { Effect, Stream } from "effect"
 import { LanguageModel } from "effect/ai"

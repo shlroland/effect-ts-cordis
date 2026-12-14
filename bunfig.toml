@@ -1,0 +1,4 @@
+preload = ["./examples/Preload.ts"]
+
+[test]
+preload = ["./examples/Preload.ts"]

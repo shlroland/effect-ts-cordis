@@ -14,7 +14,7 @@ import {
   systemPromptPlugin,
   toolsPlugin
 } from "@etsc/agent-runtime"
-import { Plugin } from "@etsc/core"
+import { Plugin } from "@etsc/bun-plugin/auto"
 import { Effect } from "effect"
 import { createRequire } from "node:module"
 import { pathToFileURL } from "node:url"
@@ -78,9 +78,7 @@ export const nativeWebRuntime = (installAnchor: string) => {
         })
     )
     return true
-  }).pipe(
-    Plugin.requires([DshAgents, DshLlm, DshProjections, DshSessions, DshSessionData, AgentLoop, SessionManager, Llm])
-  )
+  })
 
   return Plugin.mergeAll(
     sessionManagerPlugin({

@@ -106,7 +106,6 @@ const rewrite = (source: ts.SourceFile, checker: ts.TypeChecker) => {
 export const makeTransform = () => {
   const projects = new Map<string | undefined, { program: ts.Program; loaded: Set<string> }>()
   return (file: string, source: string, reload: boolean) => {
-    if ((!source.includes(core) && !source.includes(auto)) || !/\.\s*(?:effect|gen)\b/.test(source)) return source
     const config = ts.findConfigFile(dirname(file), ts.sys.fileExists)
     let project = projects.get(config)
     // The loader can evict a module and import the same URL after just a

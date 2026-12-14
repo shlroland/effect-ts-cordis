@@ -21,6 +21,7 @@
     "@deepseek-ai/dsh-tools": "0.2.3-alpha.4",
     "@etsc/agent-runtime": "workspace:*",
     "@etsc/app-boot": "workspace:*",
+    "@etsc/bun-plugin": "workspace:*",
     "@etsc/core": "workspace:*",
     "@etsc/mixed-runtime-plugins": "workspace:*",
     "@etsc/shared": "workspace:*",

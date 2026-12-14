@@ -4,7 +4,7 @@
 
 ## 运行示例
 
-在仓库根目录运行下面的命令。示例先挂载消费者，提供者就绪后输出 `Hello, Cordis!`。
+从仓库根目录运行 `bun examples/bun-plugin/Run.ts`。示例先挂载消费者，提供者就绪后输出 `Hello, Cordis!`。也可以使用示例目录自己的 `bunfig.toml`。
 
 ```sh
 cd examples/bun-plugin
@@ -24,18 +24,23 @@ preload = ["@etsc/bun-plugin"]
 import { Plugin } from "@etsc/bun-plugin/auto"
 import { App } from "@etsc/core"
 
-const Greeting = Plugin.service("demo/greeting")<string>()
+const Greeting = Plugin.service("demo/greeting")<{
+  readonly greet: (name: string) => string
+}>()
 const Welcome = Plugin.service("demo/welcome")<string>()
 
 const welcome = Plugin.effect(Welcome, function*() {
-  return (yield* Greeting) + ", Cordis!"
+  const greeting = yield* Greeting
+  return greeting.greet("Cordis")
 })
 const greeting = Plugin.effect(Greeting, function*() {
-  return "Hello"
+  return { greet: (name) => `Hello, ${name}!` }
 })
 
 export const launch = App.launch(Plugin.mergeAll(welcome, greeting))
 ```
+
+`Greeting` 决定返回对象的类型，`name` 自动推导为 `string`。`yield* Greeting` 会让 `welcome` 在运行时等待 `greeting` 提供服务。
 
 推荐从 `@etsc/bun-plugin/auto` 导入 `Plugin`。它告诉 `tsc` 这些节点在运行前会补齐等待清单，类型里仍保留正文所需的宿主服务。漏配转换时，构造节点会抛出 `InvalidRequirement`。直接从 `@etsc/core` 导入的简写调用也会在启用插件时转换，但普通 `tsc --noEmit` 仍按 core 的 `Unlisted` 规则检查这些调用。
 
@@ -57,6 +62,7 @@ await Bun.build({
 
 ## 推导范围
 
+- 在 monorepo 中，可以从 `@etsc/bun-plugin/build` 导入 `makeRequirements(directory)`，让 Bun 只接管指定目录下的源码。仓库的[预加载入口](../../examples/Preload.ts)把范围限制在 `examples/`，根目录的 `bunfig.toml` 在运行和测试时都加载这个入口。
 - 支持本地 ESM 的 `.ts`、`.mts` 和 `.tsx` 文件。跳过 `node_modules`。仅在使用 ESM 的应用里启用，预加载会接管匹配文件的读取。其他负责读取同一文件的 Bun 插件可能产生冲突。
 - 使用具名导入 `import { Plugin }` 或 `import { Plugin as P }`，直接调用 `Plugin.effect(tag, setup)`、`Plugin.gen(setup)`。通过对象解构、二次封装后传递构造函数、使用展开参数等写法不在转换范围内。
 - 按最近的 tsconfig 解析文件及其导入，首次推导会创建 TypeScript Program。请单独运行 `tsc --noEmit` 进行完整类型检查。
