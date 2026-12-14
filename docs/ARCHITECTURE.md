@@ -178,10 +178,15 @@ const LoggerLive = Plugin.effect(Logger, function*() {
   return { info: (msg) => console.log(msg) }
 })
 
-const BotLive = Plugin.effect(Bot, function*() {
+const BotLive = Plugin.effect(Bot, [Database, Logger], function*() {
   const db = yield* Database
   const log = yield* Logger
-  return Bot.of({/* ... */})
+  return {
+    ping: () => {
+      log.info("ping")
+      return db.query("SELECT 1")
+    }
+  }
 })
 // requirements: [Database, Logger]    provides: Bot
 ```
