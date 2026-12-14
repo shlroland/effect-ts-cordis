@@ -67,13 +67,13 @@ export const withProps = (target: object, props?: object): object => {
   }
   return new Proxy(target, {
     get(t, prop, receiver) {
-      if (typeof prop === "string" && prop in props && prop !== "constructor") {
+      if (prop in props && prop !== "constructor") {
         return Reflect.get(props, prop, receiver)
       }
       return Reflect.get(t, prop, receiver)
     },
     set(t, prop, value, receiver) {
-      if (typeof prop === "string" && prop in props && prop !== "constructor") {
+      if (prop in props && prop !== "constructor") {
         return Reflect.set(props, prop, value, receiver)
       }
       return Reflect.set(t, prop, value, receiver)
