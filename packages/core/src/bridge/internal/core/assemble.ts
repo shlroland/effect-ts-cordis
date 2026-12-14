@@ -14,7 +14,7 @@ import { createMixinApi } from "./mixin.ts"
 import { createComponentRegistry } from "./plugin.ts"
 import { createProvideApi } from "./provide.ts"
 import { createContextProxy } from "./proxy.ts"
-import { createRealmStore, loaderMountSettings, realmForContext } from "./realm.ts"
+import { createRealmStore, loaderMountSettings, overrideRealms, realmForContext } from "./realm.ts"
 import {
   type AccessorEntry,
   type AssembleOptions,
@@ -82,11 +82,21 @@ export const assemble = (options: AssembleOptions): Context => {
   const scopedEffect = createEffectApi({ fiber, getScope })
 
   const effect: Context["effect"] = (execute) => scopedEffect(() => execute())
-  const mixin = createMixinApi({ mixinProps, accessorProps, effect })
-  const accessor = createAccessorApi({ accessorProps, mixinProps, declaredServices, effect })
+  // Accessors and mixins are shared by every realm, including ones with native providers.
+  const isDeclaredService = (name: string) => {
+    if (declaredServices.has(name)) return true
+    const tag = Plugin.service(name)()
+    return registry.hasBindingInAnyRealm?.(tag) ??
+      Option.isSome(Effect.runSync(registry.lookupBinding(tag, realmForContext(ctx, name))))
+  }
+  const mixin = createMixinApi({ mixinProps, accessorProps, isDeclaredService, effect })
+  const accessor = createAccessorApi({ accessorProps, mixinProps, isDeclaredService, effect })
   const provide = (name: string, value?: unknown, check?: () => boolean) => {
     if (accessorProps.has(name)) {
       throw new Error(`property "${name}" is already declared as accessor`)
+    }
+    if (mixinProps.has(name)) {
+      throw new Error(`property "${name}" is already declared as mixin`)
     }
     const dispose = provideApi.provide(name, value, check)
     declaredServices.add(name)
@@ -123,13 +133,20 @@ export const assemble = (options: AssembleOptions): Context => {
     return Exit.isSuccess(Effect.runSync(Effect.exit(registry.get(tag, realm))))
   }
 
+  const property = (name: string | symbol) => {
+    if (typeof name !== "string") return undefined
+    const hooks = accessorProps.get(name)
+    if (hooks !== undefined) return { type: "accessor", ...hooks }
+    if (mixinProps.has(name)) return { type: "accessor" }
+    if (declaredServices.has(name) || hasProvided.call(ctx, name)) return { type: "service" }
+  }
   const reflectProps: Context["reflect"]["props"] = new Proxy(Object.create(null), {
-    get(_target, name) {
-      if (typeof name !== "string") return undefined
-      const hooks = accessorProps.get(name)
-      if (hooks !== undefined) return { type: "accessor", ...hooks }
-      if (mixinProps.has(name)) return { type: "accessor" }
-      if (declaredServices.has(name) || hasProvided.call(ctx, name)) return { type: "service" }
+    get: (_target, name) => property(name),
+    has: (_target, name) => property(name) !== undefined,
+    ownKeys: () => [...declaredServices, ...accessorProps.keys(), ...mixinProps.keys()],
+    getOwnPropertyDescriptor(_target, name) {
+      const value = property(name)
+      if (value !== undefined) return { value, enumerable: true, configurable: true }
     }
   })
 
@@ -151,6 +168,9 @@ export const assemble = (options: AssembleOptions): Context => {
       const context = unwrapShadow(this)
       return context === ctx ? components : {
         ...components,
+        get size() {
+          return components.size
+        },
         plugin: components.plugin.bind(context)
       }
     },
@@ -183,7 +203,9 @@ export const assemble = (options: AssembleOptions): Context => {
           parentContext: unwrapShadow(this),
           ...(nextFiber !== undefined ? { fiber: nextFiber } : {}),
           activeScope: meta.activeScope,
-          ...(nextSettings !== undefined ? { mountSettings: nextSettings } : {})
+          ...(nextSettings !== undefined
+            ? { mountSettings: nextSettings, isolateRecord: overrideRealms(unwrapShadow(this), nextSettings) }
+            : {})
         })
         : unwrapShadow(this)
 

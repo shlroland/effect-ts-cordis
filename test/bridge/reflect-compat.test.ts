@@ -1,0 +1,96 @@
+import { App, Cordis, Plugin } from "@etsc/core"
+import { expect, test } from "bun:test"
+import { Effect } from "effect"
+import { type CompatContext, withRoot } from "../compat/cordis/harness.ts"
+
+test("plain mixin assignments update the source without leaving a context property", () =>
+  withRoot(async (root) => {
+    const source = { balance: 1 }
+    root.provide("ledger", source)
+    const dispose = root.mixin("ledger", ["balance"])
+    expect(Reflect.set(root, "balance", 2)).toBe(true)
+    expect(source.balance).toBe(2)
+    expect(Reflect.get(root, "balance")).toBe(2)
+    await dispose()
+    expect("balance" in root).toBe(false)
+    expect(Reflect.get(root, "balance")).toBeUndefined()
+  }))
+
+test("an associated mixin method sees its service receiver", () =>
+  withRoot(async (root) => {
+    class Profile extends Cordis.Service {
+      tag = "profile"
+      constructor(ctx: CompatContext) {
+        super(ctx, "profile")
+      }
+    }
+    await root.plugin(Profile)
+    root.provide("helper", {
+      read(this: { tag: string }) {
+        return this.tag
+      }
+    })
+    root.mixin("helper", { read: "profile.read" })
+    const profile = root.get("profile") as Profile & { read(): string }
+    expect(profile.read()).toBe("profile")
+  }))
+
+test("services and mixins cannot mask each other in either declaration order", () =>
+  withRoot(async (root) => {
+    root.provide("db", "db")
+    root.provide("helper", { db: "other", field: "visible" })
+    expect(() => root.mixin("helper", ["field", "db"])).toThrow("already declared")
+    expect("field" in root).toBe(false)
+    expect(Reflect.get(root, "db")).toBe(root.get("db"))
+    const stop = root.mixin("helper", ["field"])
+    expect(() => root.provide("field", "shadow")).toThrow("already declared")
+    expect(Reflect.get(root, "field")).toBe("visible")
+    await stop()
+    root.provide("field", "unmasked")
+    expect(root.get("field")).toBe("unmasked")
+  }))
+
+test("accessors and mixins respect existing native bindings", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const tag = Plugin.service("native")<string>()
+    const app = yield* App.launch(Plugin.effect(tag, function*() {
+      return "live"
+    }))
+    const root = yield* Cordis.Context.from(app)
+    expect("native" in root).toBe(true)
+    expect(() => root.accessor("native", { get: () => "other" })).toThrow("already declared")
+    expect(() => root.mixin({ native: "other" }, ["native"])).toThrow("already declared")
+    const blue = root.isolate("native", "blue")
+    expect(() => blue.accessor("native", { get: () => "other" })).toThrow("already declared")
+    expect(() => blue.mixin({ native: "other" }, ["native"])).toThrow("already declared")
+    expect(Reflect.get(root, "native")).toBe("live")
+  }))))
+
+test("in reports the service declaration even after its implementation retires", () =>
+  withRoot(async (root) => {
+    expect("db" in root).toBe(false)
+    const cleanup = root.provide("db", 42)
+    expect("db" in root).toBe(true)
+    await cleanup()
+    expect("db" in root).toBe(true)
+    expect(root.hasProvided("db")).toBe(false)
+  }))
+
+test("gateway reflection enumerates service declarations and live accessors", () =>
+  withRoot(async (root) => {
+    const props = root.reflect.props
+    const declared = () => Object.entries(props).filter(([, def]) => def?.type === "service").map(([name]) => name)
+    const clean = root.provide("db", "value")
+    const remove = root.accessor("invocation", { get: () => 1 })
+    const undo = root.mixin({ method: () => 2 }, ["method"])
+    expect(Object.hasOwn(props, "invocation")).toBe(true)
+    expect("method" in props).toBe(true)
+    expect(declared()).toContain("db")
+    expect(declared()).not.toContain("method")
+    await remove()
+    await undo()
+    await clean()
+    expect(Object.hasOwn(props, "invocation")).toBe(false)
+    expect("method" in props).toBe(false)
+    expect(declared()).toContain("db")
+  }))
