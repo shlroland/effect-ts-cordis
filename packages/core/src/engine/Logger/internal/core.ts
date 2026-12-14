@@ -99,7 +99,10 @@ export const make = Effect.fnUntraced(function*(): Effect.fn.Return<Logger> {
       }
       for (const [exporterId, exporter] of exporters) {
         try {
-          const target = exporter.levels?.[input.name] ?? exporter.levels?.default ?? input.minimum ?? rank.info
+          const levels = exporter.levels
+          const named = levels && Object.hasOwn(levels, input.name) ? levels[input.name] : undefined
+          const fallback = levels && Object.hasOwn(levels, "default") ? levels.default : undefined
+          const target = named ?? fallback ?? input.minimum ?? rank.info
           if (target < input.level) continue
           exporter.export(entry)
         } catch (error) {
