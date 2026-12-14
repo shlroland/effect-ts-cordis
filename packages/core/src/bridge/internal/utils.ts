@@ -133,6 +133,12 @@ export const runDisposable = (dispose: CordisDisposable): Effect.Effect<void> =>
     })))
   })
 
+// A Cordis generator can return one last disposer. Delegate so IteratorClose still runs on invalid yields.
+function* effectValues(iterable: Iterable<unknown>) {
+  const last = yield* iterable
+  yield last
+}
+
 /**
  * Collect disposers from a Cordis effect body (including generators).
  * Returns a setup Promise when async work is needed; otherwise void.
@@ -167,9 +173,9 @@ export const collectEffectResult = (
             return
           }
           const step = await iterator.next()
-          if (step.done) return
           const nested = collectEffectResult(step.value, collect, stale)
           if (isThenable(nested)) await nested
+          if (step.done) return
           // A newer update owns the fiber. Keep this yield and do not resume the generator.
           if (stale?.()) {
             await stop()
@@ -185,7 +191,7 @@ export const collectEffectResult = (
   }
   if (Predicate.isObjectOrArray(raw) && Symbol.iterator in raw) {
     const pending: Array<Promise<void>> = []
-    for (const item of raw as unknown as Iterable<unknown>) {
+    for (const item of effectValues(raw as unknown as Iterable<unknown>)) {
       const nested = collectEffectResult(item, collect, stale)
       if (isThenable(nested)) {
         pending.push(nested)

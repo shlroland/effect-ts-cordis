@@ -10,7 +10,7 @@ export type ProvideApiOptions = {
   readonly registry: Registry.Registry
   readonly mountSettings: MountSettings.MountSettings
   readonly fiber: Instance.Instance
-  readonly activeScope?: Scope.Scope | undefined
+  readonly getScope: () => Scope.Scope
 }
 
 export type ProvideApi = {
@@ -19,12 +19,11 @@ export type ProvideApi = {
 }
 
 export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
-  const { registry, mountSettings, fiber, activeScope } = options
-  const scope = activeScope ?? fiber.scope
+  const { registry, mountSettings, fiber, getScope } = options
 
   return {
     set(name, value) {
-      if (scope.state._tag === "Closed") throw new Error("cannot set property on inactive context")
+      if (getScope().state._tag === "Closed") throw new Error("cannot set property on inactive context")
       const tag = Plugin.service(name)()
       const realm = MountSettings.realmFor(mountSettings, name)
       Effect.runSync(
@@ -37,6 +36,7 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
       )
     },
     provide(name, value, check) {
+      const scope = getScope()
       if (
         scope.state._tag === "Closed" || Instance.isDisposeRequested(fiber) ||
         Effect.runSync(fiber.status) === "Unloading"

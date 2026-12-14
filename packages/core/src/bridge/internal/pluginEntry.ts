@@ -1,7 +1,7 @@
 import { Effect, Predicate, Schema, Scope } from "effect"
 import * as Instance from "../../engine/Instance.ts"
 import * as Plugin from "../../engine/Plugin.ts"
-import { adoptPluginResult } from "./core/effect.ts"
+import { adoptPendingScope, adoptPluginResult } from "./core/effect.ts"
 import type { Context } from "./core/types.ts"
 import type { CordisEntry, CordisFiber } from "./fiberControl.ts"
 import { symbols } from "./service.ts"
@@ -132,16 +132,16 @@ export const componentRuntimeParts = (
   component: CordisComponent,
   parentCtx: Context,
   config: ComponentConfig,
-  extraInject: ReadonlyArray<string> = []
+  names: ReadonlyArray<string>
 ) => {
   const body = componentBody(component)
-  const names = [...new Set([...componentInject(component), ...extraInject])]
-  const requirements = names.map((name) => Plugin.service(name)())
+  const requirements = Array.from(new Set(names), (name) => Plugin.service(name)())
   const effect = Effect.gen(function*() {
     const scope = yield* Scope.Scope
     const fiber = yield* Instance.Current
     const ctx = parentCtx.extend({ fiber, activeScope: scope })
     Reflect.set(fiber, "ctx", ctx)
+    yield* adoptPendingScope(fiber, scope)
     yield* Scope.addFinalizer(
       scope,
       Effect.sync(() => {
@@ -173,7 +173,10 @@ export const componentToGraph = (
   extraInject: ReadonlyArray<string> = []
 ) => {
   const config: ComponentConfig = { value: initialConfig }
-  const { requirements, effect } = componentRuntimeParts(component, parentCtx, config, extraInject)
+  const { requirements, effect } = componentRuntimeParts(component, parentCtx, config, [
+    ...componentInject(component),
+    ...extraInject
+  ])
   const graph = Plugin.makeGraph([
     { requirements, provides: [], effect }
   ]) as Plugin.PluginGraph<never, never, never>

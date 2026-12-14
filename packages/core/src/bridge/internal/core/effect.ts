@@ -1,6 +1,8 @@
 import { Cause, Effect, Exit, Scope } from "effect"
 import * as Instance from "../../../engine/Instance.ts"
 import { Cleanup, CurrentCleanup } from "../../../engine/Instance/internal/current.ts"
+import type { CordisFiber } from "../fiberControl.ts"
+import { getFiberInjectMeta } from "../fiberInject.ts"
 import {
   collectEffectResult,
   type CordisDisposable,
@@ -13,9 +15,38 @@ import { detachDisposer, ownDisposer, ownsDisposer } from "./disposerOwnership.t
 import type { Context } from "./types.ts"
 import { contextRoot } from "./types.ts"
 
+// Early registrations belong to the first load. Until it starts, the instance
+// owns them so disposing a plugin that never leaves Pending still releases them.
+const pendingScopes = new WeakMap<Instance.Instance, Scope.Closeable>()
+
+export const registrationScope = (fiber: CordisFiber, activeScope?: Scope.Scope): Scope.Scope => {
+  if (activeScope !== undefined) return activeScope
+  if (getFiberInjectMeta(fiber)?.isRoot !== false) return fiber.scope
+  const current = fiber.ctx?.activeScope
+  if (current !== undefined) {
+    if (current.state._tag !== "Closed") return current
+    // A Loading notification precedes installing the next activation context.
+    const status = Effect.runSync(fiber.status)
+    if (status !== "Pending" && status !== "Loading") return current
+  }
+  let pending = pendingScopes.get(fiber)
+  if (pending === undefined) {
+    pending = Effect.runSync(Scope.fork(fiber.scope))
+    pendingScopes.set(fiber, pending)
+  }
+  return pending
+}
+
+export const adoptPendingScope = (fiber: Instance.Instance, scope: Scope.Scope) => {
+  const pending = pendingScopes.get(fiber)
+  if (pending === undefined) return Effect.void
+  pendingScopes.delete(fiber)
+  return Scope.addFinalizer(scope, Scope.close(pending, Exit.void))
+}
+
 export type EffectApiOptions = {
   readonly fiber: Instance.Instance
-  readonly scope: Scope.Scope
+  readonly getScope: () => Scope.Scope
 }
 
 const addDisposer = (fiber: Instance.Instance, cleanup: Scope.Scope) => (finalize: CordisDisposable) => {
@@ -54,8 +85,9 @@ export const adoptPluginResult = (ctx: Context, scope: Scope.Scope, result: unkn
 }
 
 export const createEffectApi =
-  ({ fiber, scope }: EffectApiOptions) =>
+  ({ fiber, getScope }: EffectApiOptions) =>
   (execute: (cleanup: Scope.Scope) => ReturnType<Parameters<Context["effect"]>[0]>) => {
+    const scope = getScope()
     const status = Effect.runSync(fiber.status)
     if (status === "Disposed" || status === "Unloading" || scope.state._tag === "Closed") {
       throw new Error("cannot create effect on inactive context")
@@ -83,9 +115,10 @@ export const createEffectApi =
         Effect.ensuring(Effect.sync(() => cleanup.finish()))
       )
     })
+    const closeForOwner = (): Effect.Effect<void> => ownsDisposer(fiber, dispose) ? closeOwned : close
     const dispose = () => {
       aborted = true
-      return finished ? undefined : runImmediate(ownsDisposer(fiber, dispose) ? closeOwned : close)
+      return finished ? undefined : runImmediate(closeForOwner())
     }
     // A leaked disposer stays callable, but this fiber's unload skips it.
     const release = Effect.suspend(() => {
@@ -93,6 +126,8 @@ export const createEffectApi =
       aborted = true
       return closeOwned
     })
+    // Setup can throw after yielding an async disposer. Unload must join that rollback.
+    ownDisposer(fiber, dispose)
     Effect.runSync(Scope.addFinalizer(scope, release))
 
     const settle = () => {
@@ -107,16 +142,14 @@ export const createEffectApi =
       )
       if (pending === undefined) {
         settle()
-        ownDisposer(fiber, dispose)
         return dispose
       }
       const ready = pending.then(settle, async (error: unknown) => {
         settle()
-        await Effect.runPromise(Effect.exit(close))
+        await Effect.runPromise(Effect.exit(closeForOwner()))
         throw error
       })
       ready.catch(() => undefined)
-      ownDisposer(fiber, dispose)
       const disposeAfterSetup = () => dispose()
       return Object.assign(dispose, {
         // oxlint-disable-next-line unicorn/no-thenable -- Cordis exposes an awaitable disposer.
@@ -127,7 +160,7 @@ export const createEffectApi =
       })
     } catch (error) {
       settle()
-      runImmediate(Effect.exit(close))
+      runImmediate(Effect.exit(closeForOwner()))
       throw error
     }
   }

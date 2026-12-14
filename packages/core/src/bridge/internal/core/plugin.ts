@@ -200,27 +200,41 @@ export const createComponentRegistry = (
     if (!isCordisComponent(oldComponent) || !isCordisComponent(newComponent)) throw invalidComponent()
     const source = forward(oldComponent)
     const newKey = componentKey(newComponent)
-    aliases.delete(newKey)
     const oldKey = source.key
     const previous = runtimes.get(oldKey)
-    let target = runtimes.get(newKey)
+    const fibers = previous === undefined ? [] : [...previous.fibers]
+
+    // Component metadata can be implemented by throwing getters. Prepare every
+    // mount before changing aliases, memberships or scheduling a restart.
+    const target = fibers.length === 0 ? undefined : runtimes.get(newKey) ?? {
+      name: resolvePluginMountName(newComponent),
+      callback: newKey,
+      Config: newComponent.Config,
+      fibers: new Set<CordisFiber>()
+    }
+    const baseInject = target === undefined ? undefined : resolveInject(newComponent.inject)
+    const plans = fibers.map((moved) => {
+      const live = liveByFiber.get(moved)
+      if (live === undefined) return { moved }
+      const inject = resolveInject(live.extraInject, resolveInject(baseInject))
+      const parts = componentRuntimeParts(newComponent, live.parent, live.config, Object.keys(inject))
+      const apply = () => {
+        const parent = getFiberInjectMeta(moved)?.parent
+        if (parent !== undefined) setFiberInject(moved, inject, parent)
+        live.node.requirements = parts.requirements
+        live.node.effect = parts.effect
+      }
+      return { moved, live, apply }
+    })
+
+    aliases.delete(newKey)
     if (oldKey !== newKey) {
-      if (previous !== undefined) runtimes.delete(oldKey)
+      runtimes.delete(oldKey)
       aliases.set(oldKey, newComponent)
     }
-    const fibers = previous === undefined ? [] : [...previous.fibers]
-    if (fibers.length === 0 || previous === undefined) return fibers
-    if (target === undefined) {
-      target = {
-        name: resolvePluginMountName(newComponent),
-        callback: newKey,
-        Config: newComponent.Config,
-        fibers: new Set()
-      }
-      runtimes.set(newKey, target)
-    }
-    for (const moved of fibers) {
-      const live = liveByFiber.get(moved)
+    if (target === undefined || previous === undefined) return fibers
+    runtimes.set(newKey, target)
+    for (const { moved, live, apply } of plans) {
       if (target !== previous) {
         previous.fibers.delete(moved)
         target.fibers.add(moved)
@@ -228,18 +242,11 @@ export const createComponentRegistry = (
       }
       Reflect.set(moved, "runtime", target)
       if (live !== undefined) {
-        const inject = resolveInject(live.extraInject, resolveInject(newComponent.inject))
-        const parts = componentRuntimeParts(newComponent, live.parent, live.config, injectNames(live.extraInject))
-        live.pendingReplacement = () => {
-          const parent = getFiberInjectMeta(moved)?.parent
-          if (parent !== undefined) setFiberInject(moved, inject, parent)
-          live.node.requirements = parts.requirements
-          live.node.effect = parts.effect
-        }
+        live.pendingReplacement = apply
         applyReplacement(live, Effect.runSync(moved.status))
       }
-      void moved.restart().catch(() => undefined)
     }
+    for (const moved of fibers) void moved.restart().catch(() => undefined)
     for (const moved of fibers) announce(moved)
     return fibers
   }
