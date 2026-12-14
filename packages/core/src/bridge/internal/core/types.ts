@@ -73,9 +73,12 @@ export interface ExtendMeta {
   readonly [key: string | symbol]: unknown
 }
 
+/** An own undefined value marks a named realm stored in MountSettings. */
+export type IsolateRecord = Record<string, symbol | undefined>
+
 export interface Context {
   readonly [contextRoot]: Context
-  readonly [contextIsolate]: Record<string, symbol>
+  readonly [contextIsolate]: IsolateRecord
   readonly [contextIntercept]: Record<string, unknown>
   baseUrl: string | undefined
   logger: Logger
@@ -217,5 +220,5 @@ export interface AssembleOptions {
   /** Service names declared by `provide`, including ones later withdrawn. */
   readonly declaredServices?: Set<string>
   /** Cordis `[symbols.isolate]` prototype child for this context. */
-  readonly isolateRecord?: Record<string, symbol>
+  readonly isolateRecord?: IsolateRecord
 }
