@@ -242,6 +242,7 @@ export const createComponentRegistry = (
       }
       Reflect.set(moved, "runtime", target)
       if (live !== undefined) {
+        live.config.generation++
         live.pendingReplacement = apply
         applyReplacement(live, Effect.runSync(moved.status))
       }

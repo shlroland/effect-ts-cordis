@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { withRoot } from "./harness.ts"
+import { type CompatContext, withRoot } from "./harness.ts"
 
 describe("Cordis config writes during update", () => {
   test("a same-turn restart keeps the config of the queued update", () =>
@@ -99,3 +99,35 @@ describe("Cordis config writes during update", () => {
       }))
   }
 })
+
+for (const callNext of [true, false]) {
+  test(`a delayed update cannot change the replacement component (next: ${callNext})`, () =>
+    withRoot(async (root) => {
+      const release = Promise.withResolvers<void>()
+      const applied: Array<string> = []
+      const previous = (ctx: CompatContext) => {
+        ctx.on("internal/update", async (_value: string, next: () => unknown) => {
+          await release.promise
+          if (callNext) return next()
+        })
+      }
+      const mounted = await root.plugin(previous, "initial")
+      const updating = Promise.resolve(mounted.update("obsolete"))
+      root.registry.replace(previous, {
+        Config(value: string) {
+          if (value === "obsolete") throw new Error("invalid replacement config")
+          return value
+        },
+        apply(_ctx: CompatContext, config: string) {
+          applied.push(config)
+        }
+      })
+      await mounted.await()
+      release.resolve()
+      await updating
+      await mounted.await()
+      expect(applied).toEqual(["initial"])
+      expect(mounted.rawConfig).toBe("initial")
+      expect(mounted.effectiveConfig).toBe("initial")
+    }))
+}
