@@ -5,7 +5,7 @@ import { Effect, Option, Ref } from "effect"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { profileCatalog, Storage, Timer } from "../../examples/profile-plugins.ts"
+import { profileCatalog, Storage, storageLive, Timer } from "../../examples/profile-plugins.ts"
 import { eventually } from "./fixtures/eventually.ts"
 
 const layers = (root: string, timer = true) =>
@@ -142,6 +142,36 @@ const rootIfMounted = (current: Ref.Ref<LoadedProfile>) =>
   })
 
 describe("watchProfile", () => {
+  test.each(["startup", "reload"])("applies a config write made during %s", async (phase) => {
+    const dir = mkdtempSync(join(tmpdir(), "etsc-loader-watch-mount-"))
+    const write = (root: string) =>
+      writeFileSync(join(dir, "cordis.yml"), `- id: storage\n  name: storage\n  config:\n    root: ${root}\n`)
+    try {
+      writeFileSync(join(dir, "package.json"), "{}")
+      write("first")
+      await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+        let armed = phase === "startup"
+        const current = yield* watchProfile({
+          dir,
+          catalog: new Map([["storage", (entry) => {
+            if (armed) {
+              armed = false
+              write("second")
+            }
+            return storageLive(entry.config)
+          }]])
+        })
+        if (phase === "reload") {
+          armed = true
+          write("intermediate")
+        }
+        expect(yield* eventually(rootIfMounted(current), (value) => value === "second")).toBe("second")
+      })))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("rereads cordis.patch.yml and updates the running service", async () => {
     const dir = mkdtempSync(join(tmpdir(), "etsc-loader-watch-"))
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "hot" }))
@@ -191,6 +221,39 @@ describe("watchProfile", () => {
         return yield* eventually(rootIfMounted(current), (value) => value === "second")
       })))
       expect(root).toBe("second")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("keeps watching the final bundle when the list changes during resolution", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "etsc-loader-switch-"))
+    const select = (bundles: Array<string>) =>
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ dsh: { profile: { bundles } } }))
+    const write = (bundle: string, root: string) =>
+      writeFileSync(join(dir, bundle, "patch.yml"), `- id: storage\n  config:\n    root: ${root}\n`)
+    try {
+      select([])
+      writeFileSync(join(dir, "cordis.yml"), "- id: storage\n  name: storage\n  config:\n    root: base\n")
+      for (const bundle of ["one", "two"]) {
+        mkdirSync(join(dir, bundle))
+        writeFileSync(join(dir, bundle, "package.json"), JSON.stringify({ dsh: { bundle: { patch: "patch.yml" } } }))
+        write(bundle, bundle)
+      }
+      await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+        const current = yield* watchProfile({
+          dir,
+          catalog: profileCatalog(),
+          resolveBundle: (name) => {
+            if (name === "one") select(["two"])
+            return join(dir, name)
+          }
+        })
+        select(["one"])
+        expect(yield* eventually(rootIfMounted(current), (root) => root === "two")).toBe("two")
+        write("two", "updated")
+        expect(yield* eventually(rootIfMounted(current), (root) => root === "updated")).toBe("updated")
+      })))
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
