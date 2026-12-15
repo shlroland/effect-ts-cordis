@@ -105,6 +105,9 @@ The tool definitions available to an agent for a model step after applying scope
 **AgentLoop**:
 The coordination of model requests, tool calls, and tool results across steps. One driver; tool start and input admission are the loop strategy. See [AGENT-LOOP.md](docs/AGENT-LOOP.md).
 
+**Token measurement**:
+An estimate of the input size of one model request, including the assembled prompt and the resolved tool definitions. [TokenMeter](docs/adr/0008-token-meter.md) computes it. ContextCompaction decides whether it fits the available budget.
+
 **Inbox**:
 The pending inputs for one Agent. Each input has a target that determines the boundary at which the AgentLoop can claim it.
 

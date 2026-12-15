@@ -1,6 +1,6 @@
 # 工作区工具与项目指令的设计决策
 
-本文记录原生 Agent 从查找文件、读取、修改、验证到加载项目指令的决策依据。工具配置和返回字段见 [Workspace tools](../../packages/workspace-tools/README.md)。下文的提交号标出各项能力首次落地的位置。
+本文记录原生 Agent 从查找文件、读取、修改、验证到加载项目指令的决策依据。工具配置和返回字段见 [Workspace tools](../../packages/workspace-tools/README.md)。
 
 ## 1. 统一工具入口与执行时机
 
@@ -12,7 +12,7 @@ AgentLoop 在模型流产生完整调用时入队。允许并行的读取可以�
 
 ## 2. Read 按行分页
 
-`1717155` 让 `read` 接受从 1 开始的行号。搜索命中能直接转成读取位置，模型也能使用返回的下一页行号继续读。
+[Read](../../packages/workspace-tools/src/read/Read.ts) 接受从 1 开始的行号。搜索命中能直接转成读取位置，模型也能使用返回的下一页行号继续读。
 
 - 行数限制控制大量短行，字节限制控制极长行。两个限制同时生效。
 - 通过受 Scope 管理的文件句柄分块读取。每次只解码本次实际读取的字节，流式解码保留跨块的多字节字符。多看后续内容即可判断是否还有一页，省去扫描整份文件统计总行数的成本。
@@ -23,7 +23,7 @@ AgentLoop 在模型流产生完整调用时入队。允许并行的读取可以�
 
 ## 3. Write 和 Edit 共享文件发布流程
 
-`1717155` 将完整覆盖和局部替换合并到 `FileMutation`。同一插件实例内的写入共用一把锁，编辑在锁内完成读取、匹配和发布，避免两个并发编辑从同一份旧内容出发相互覆盖。
+完整覆盖和局部替换共享 [FileMutation](../../packages/workspace-tools/src/mutation/FileMutation.ts)。同一插件实例内的写入共用一把锁，编辑在锁内完成读取、匹配和发布，避免两个并发编辑从同一份旧内容出发相互覆盖。
 
 临时目录建在目标文件的父目录下，保证暂存文件和目标路径位于同一文件系统。写完内容、恢复普通权限位后用一次 rename 发布。失败或取消时 Scope 回收暂存目录。已经创建的父目录可能保留，发布完成后的取消也会保留新内容。外部进程不受插件锁约束。
 
@@ -41,7 +41,7 @@ AgentLoop 在模型流产生完整调用时入队。允许并行的读取可以�
 
 ## 5. Shell 负责验证与超长输出
 
-`f8a484f` 将 shell 作为可选插件。macOS 和 Linux 默认使用 `/bin/sh -c`，宿主可指定绝对解释器路径，例如依赖 Bash 语法时配置 `/bin/bash`。Effect 的 ChildProcessSpawner 将进程生命周期绑定到 Scope。正常退出保留退出码，非零退出也带回诊断信息。超时返回已收集的预览，取消时清理进程。
+[Shell](../../packages/workspace-tools/src/shell/ShellRunner.ts) 是可选插件。macOS 和 Linux 默认使用 `/bin/sh -c`，宿主可指定绝对解释器路径，例如依赖 Bash 语法时配置 `/bin/bash`。Effect 的 ChildProcessSpawner 将进程生命周期绑定到 Scope。正常退出保留退出码，非零退出也带回诊断信息。超时返回已收集的预览，取消时清理进程。
 
 借鉴 Pi 保留输出尾部的做法。编译错误、测试汇总通常在末尾。合并标准输出与错误输出，用环形缓冲区限制内存。字节上限额外保留一个前导字节，用来判断截断处是否恰好位于行首。再按行数倒数裁剪，处理末尾换行和 UTF-8 边界。
 
@@ -51,11 +51,11 @@ AgentLoop 在模型流产生完整调用时入队。允许并行的读取可以�
 
 ## 6. Service 的边界
 
-`1f14595` 将工具声明和执行逻辑分开。Read、Shell 以及后来加入的 Ripgrep 在插件内使用原生 Effect 服务和 Layer。测试可以替换平台能力，模型输入和审批集中在 Tools。共享配置 Workspace 由 Cordis Plugin.service 提供，让独立加载的插件复用一个工作区。Write 和 Edit 的锁由同一个文件插件创建，生命周期跟随插件实例。
+[工作区工具](../../packages/workspace-tools/src/WorkspaceTools.ts)将工具声明和执行逻辑分开。Read、Shell 以及后来加入的 Ripgrep 在插件内使用原生 Effect 服务和 Layer。测试可以替换平台能力，模型输入和审批集中在 Tools。共享配置 Workspace 由 Cordis Plugin.service 提供，让独立加载的插件复用一个工作区。Write 和 Edit 的锁由同一个文件插件创建，生命周期跟随插件实例。
 
 ## 7. Search 与 UTF-8 解码
 
-`216c2b2` 参考 OpenCode 将 ripgrep 封装为独立执行服务。直接传递参数，使用 `--no-config --json` 读取结构化结果，避免拼接 shell 命令或解析带冒号的文件名。宿主通过 PATH 或 rgPath 提供可执行文件，缺失时给出可操作的错误。匹配数、输出字节数和执行时间各有预算，长行只保留命中附近的预览。绝对路径与行号可以接续 read。
+参照 OpenCode 将 [Ripgrep](../../packages/workspace-tools/src/search/Ripgrep.ts) 封装为独立执行服务。直接传递参数，使用 `--no-config --json` 读取结构化结果，避免拼接 shell 命令或解析带冒号的文件名。宿主通过 PATH 或 rgPath 提供可执行文件，缺失时给出可操作的错误。匹配数、输出字节数和执行时间各有预算，长行只保留命中附近的预览。绝对路径与行号可以接续 read。
 
 严格 UTF-8 解码使用小型工厂。每次读取拥有独立解码器，防止流式解码的残留字节进入另一个文件。`fatal` 让非法编码显式失败，`ignoreBOM` 让上层决定如何处理开头的 U+FEFF。编辑保留它，Markdown 指令去除它。终端输出允许替换字符，以便尽量保留诊断信息。
 
@@ -63,7 +63,7 @@ AgentLoop 在模型流产生完整调用时入队。允许并行的读取可以�
 
 ## 8. 确定工作区与初始规则
 
-`216c2b2` 区分 cwd 和 root。工具以 cwd 解析相对路径，显式的工具 cwd 仍然优先。指令以 root 为发现边界。默认向上寻找最近的 .git 目录或文件，兼容 Git worktree，普通目录回退到 cwd。显式 root 必须包含 cwd。工具访问权限由宿主和 Tools 审批控制。
+[Workspace](../../packages/workspace-tools/src/workspace/Workspace.ts) 区分 cwd 和 root。工具以 cwd 解析相对路径，显式的工具 cwd 仍然优先。指令以 root 为发现边界。默认向上寻找最近的 .git 目录或文件，兼容 Git worktree，普通目录回退到 cwd。显式 root 必须包含 cwd。工具访问权限由宿主和 Tools 审批控制。
 
 从 root 到 cwd 逐层选择 AGENTS.md，同目录缺失时回退到 CLAUDE.md。Cursor 常驻规则与显式 Markdown 文件可以补充约定。按真实路径检查边界和去重，来源路径随正文进入模型请求。分块读取时最多额外探测一个字节，区分恰好达到上限和真正超限。
 

@@ -6,6 +6,6 @@ Native AgentLoop keeps one driver over `SessionManager`, `Tools`, and `Llm`. It 
 
 Two switches are enough to compare behavior: tool start (`on-call` or `after-message`) and input admission (`next-step`, `next-turn`, or later stream preemption). Compaction failure must not discard a completed answer. Retry the same step only before any output exists.
 
-Session records are append-only within history segments. A revert creates a new segment inheriting the prefix before the target Turn and selects it as the current history. Earlier segments remain available. A persistent Inbox records edits, target changes, withdrawals, and claims as additional events.
+Session records are append-only within history segments. A revert creates a new segment inheriting the prefix before the target Turn and selects it as the current history. Earlier segments remain available. The Inbox holds pending input in memory. The loop adds a user message to the Session when it accepts the input.
 
-The current Driver consumes `next-turn` messages and supports one-shot or streaming generation followed by serial tool execution. The implementation status and the semantics of steering, cancellation, withdrawal, and revert are in [AGENT-LOOP.md](../AGENT-LOOP.md).
+The Driver accepts `next-turn` and `next-step` inputs. Calls marked `parallelSafe` can overlap. After the tools settle and the assistant message commits, `AgentEvents.FinishStep` lets plugins end or continue the Turn before the Driver takes steering input. The loop has no default step limit. An explicit `maxSteps` includes the final reply. See [AgentLoop](../AGENT-LOOP.md) for cancellation, withdrawal and revert semantics.
