@@ -7,14 +7,19 @@ import { pathToFileURL } from "node:url"
 
 const [anchor, mode] = process.argv.slice(2)
 assert(
-  anchor && (mode === undefined || mode === "--native"),
-  "Usage: bun test/compat/dsh/web.ts <installation/package.json> [--native]"
+  anchor && (mode === undefined || mode === "--native" || mode === "--demo"),
+  "Usage: bun test/compat/dsh/web.ts <installation/package.json> [--native|--demo]"
 )
 const native = mode === "--native"
+const demo = mode === "--demo"
 const installAnchor = resolve(anchor)
 const playwright = createRequire(installAnchor).resolve("playwright-core")
 const { chromium } = await import(pathToFileURL(playwright).href)
-const launcher = resolve(import.meta.dir, "../../../examples/dsh-web", native ? "RunNative.ts" : "Run.ts")
+const launcher = resolve(
+  import.meta.dir,
+  "../../../examples/dsh-web",
+  demo ? "RunDemo.ts" : native ? "RunNative.ts" : "Run.ts"
+)
 const prompt = "ETSC Web chat probe"
 const reply = "The official Web App answered through ETSC."
 const failedReply = "The Web shell tool failed."
@@ -130,7 +135,8 @@ const server = Bun.serve({
 
 try {
   await mkdir(workspace)
-  const child = Bun.spawn([process.execPath, launcher, installAnchor, "--no-open", "--port", "0"], {
+  const runtime = demo ? ["node", "--experimental-transform-types"] : [process.execPath]
+  const child = Bun.spawn([...runtime, launcher, installAnchor, "--no-open", "--port", "0"], {
     cwd: workspace,
     env: {
       ...process.env,
@@ -143,17 +149,56 @@ try {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "inherit",
-    timeout: 60_000
+    timeout: demo ? 120_000 : 60_000
   })
   try {
     const url = await loginUrl(child.stdout)
+    if (demo) {
+      const origin = new URL(url).origin
+      assert.equal((await fetch(`${origin}/etsc/runtime`)).status, 401)
+      assert.equal((await fetch(`${origin}/etsc/ping`, { method: "POST" })).status, 401)
+    }
     const browser = await chromium.launch({ channel: "chrome", timeout: 15_000 })
     try {
       const page = await browser.newPage({ locale: "en-US" })
-      page.setDefaultTimeout(15_000)
+      page.setDefaultTimeout(demo ? 30_000 : 15_000)
       const response = await page.goto(url).catch(() => undefined)
       assert(response?.ok(), "Could not open the signed Web App login URL")
-      assert.equal(await page.title(), "DeepSeek Harness")
+      let instance: string | undefined
+      const inspectDemo = async (count: number) => {
+        assert.match(await page.title(), /ETSC/)
+        const host = page.locator("#etsc-host").filter({ hasText: "ETSC" })
+        await host.waitFor()
+        const bar = await host.boundingBox()
+        const root = await page.locator("#root").boundingBox()
+        assert(bar && root && bar.y + bar.height <= root.y, "ETSC bar overlaps the DSH Web App")
+        assert(root.y + root.height <= page.viewportSize().height + 1, "DSH Web App exceeds the viewport")
+        await page.locator("#etsc-inspect").click()
+        const details = page.locator("#etsc-details")
+        for (const name of ["@etsc/core", "@deepseek-ai/dsh-agent-loop", "@deepseek-ai/dsh-workflow-ptc"]) {
+          await details.filter({ hasText: name }).waitFor()
+        }
+        assert.deepEqual(await details.locator("#etsc-groups button").allTextContents(), [
+          "standard",
+          "ptc",
+          "minimal",
+          "cordis",
+          "宿主"
+        ])
+        assert.equal(await details.locator("[aria-pressed=true]").textContent(), "standard")
+        assert.match(await details.locator("#etsc-name").innerText(), /etscPing · Active/)
+        instance ??= await details.locator("#etsc-instance").innerText()
+        assert.equal(await details.locator("#etsc-instance").innerText(), instance)
+        await details.locator("summary").click()
+        await details.locator("pre").filter({ hasText: "Plugin.effect(Ping" }).waitFor()
+        await details.locator("summary").click()
+        await page.locator("#etsc-ping").click()
+        await page.locator("#etsc-result").filter({ hasText: `pong #${count}` }).waitFor()
+        await page.keyboard.press("Escape")
+        await details.waitFor({ state: "hidden" })
+      }
+      if (demo) await inspectDemo(1)
+      else assert.equal(await page.title(), "DeepSeek Harness")
       const send = async (text: string) => {
         await page.locator("[data-composer-input][contenteditable=\"true\"]").fill(text)
         await page.getByRole("button", { name: "Send message", exact: true }).click()
@@ -188,16 +233,26 @@ try {
         })
           .waitFor()
         assert(
-          toolResult?.includes(marker),
+          toolResult !== undefined && toolResult.includes(marker),
           toolResult?.includes("PTY shell exited during startup")
             ? "PTY shell exited during startup"
             : "The shell marker did not reach the model in the Web tool result"
         )
+        if (demo) {
+          const { tools } = JSON.parse(toolResult)
+          const names = tools.map((tool: { name: string }) => tool.name)
+          for (const name of [shell, "grep", "todo_write", "subagent", "workflow"]) {
+            assert(names.includes(name), `DSH Standard did not expose ${name} to the model`)
+          }
+        }
         const renderedReply = page.locator("p").filter({ hasText: reply })
         await page.reload()
         await renderedReply.waitFor()
+        if (demo) await inspectDemo(2)
         process.stdout.write(
-          "Official DSH Web App verified: authenticated chat, PTY tool result, model reply, and history after reload.\n"
+          demo ?
+            "ETSC native plugin verified across reload, with DSH Standard tools, shell result, reply, and history.\n" :
+            "Official DSH Web App verified: authenticated chat, PTY tool result, model reply, and history after reload.\n"
         )
       }
     } finally {

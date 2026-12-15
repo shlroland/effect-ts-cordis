@@ -1,0 +1,19 @@
+# Keep the Web bundle's Standard default, all preset declarations, PTC and AgentLoop.
+# ETSC owns the host profile. DSH HMR and model onboarding expect a writable DSH include.
+- id: hmr
+  disabled: true
+
+- id: ui-settings-models
+  disabled: true
+
+- id: directory-picker
+  disabled: true
+
+- insert:
+    - id: directory-picker-browse
+      name: '@deepseek-ai/dsh-host-directory-picker-browse'
+    - id: ui-directory-picker-browse
+      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'
+
+    - id: etsc-runtime-demo
+      name: etsc-runtime-demo

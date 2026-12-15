@@ -1,0 +1,134 @@
+body > #root { height: calc(100% - 48px); }
+#etsc-host, #etsc-details {
+  font: 13px/1.5 var(--dsw-font-family, system-ui, sans-serif);
+  box-sizing: border-box;
+}
+#etsc-host {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  padding: 0 18px;
+  color: #c5cde3;
+  background: #151d33;
+  white-space: nowrap;
+}
+#etsc-host strong { font: 750 18px/1 system-ui; letter-spacing: .045em; color: white; }
+#etsc-host .etsc-engine {
+  border-left: 1px solid #41506c;
+  margin-left: 6px;
+  padding-left: 16px;
+  font: 12px ui-monospace, monospace;
+}
+#etsc-summary { margin-left: auto; font-size: 12px; }
+#etsc-summary::before, #etsc-modules li::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ffbf69;
+  margin: 0 9px 1px 0;
+}
+#etsc-summary[data-ready=true]::before { background: #61e2b1; box-shadow: 0 0 0 4px #61e2b11c; }
+#etsc-host button, #etsc-details button {
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+  border-radius: 7px;
+  padding: 5px 10px;
+  color: inherit;
+  background: transparent;
+}
+#etsc-host #etsc-inspect {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: 8px;
+  color: white;
+  background: #ffffff12;
+  box-shadow: inset 0 0 0 1px #ffffff24;
+}
+#etsc-host #etsc-inspect:hover { background: #ffffff24; }
+#etsc-details {
+  margin: auto;
+  padding: 24px;
+  border: 0;
+  border-radius: 18px;
+  width: min(660px, 94vw);
+  max-height: 90dvh;
+  background: var(--dsw-alias-bg-base, white);
+  color: var(--dsw-alias-label-primary, #17233b);
+  box-shadow: 0 20px 80px #08163842;
+}
+#etsc-details::backdrop { background: #0a12285e; }
+#etsc-details form { float: right; }
+#etsc-details form button { font: 22px/1 system-ui; }
+#etsc-details h2 { font-size: 21px; font-weight: 650; margin: 0; }
+#etsc-details p { margin: 10px 0; color: var(--dsw-alias-label-secondary, #59637a); }
+#etsc-details .etsc-stack {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px 20px;
+  padding: 14px;
+  margin: 16px 0;
+  border-radius: 10px;
+  background: #718dc613;
+  overflow-wrap: anywhere;
+}
+#etsc-details .etsc-stack span { opacity: .7; }
+#etsc-groups { display: flex; flex-wrap: wrap; gap: 3px; }
+#etsc-details button:hover { background: #718dc621; }
+#etsc-details button[aria-pressed=true] { color: white; background: #385cde; }
+#etsc-modules {
+  font: 12px/2.25 ui-monospace, monospace;
+  overflow: auto;
+  height: min(224px, 26dvh);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+#etsc-modules li { border-top: 1px solid #718dc624; }
+#etsc-modules li::before { background: #26b48a; }
+#etsc-details .etsc-plugin {
+  padding: 15px 18px;
+  color: #eef3ff;
+  border-radius: 12px;
+  background: #151d33;
+}
+#etsc-details .etsc-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#etsc-name { font: 600 15px/1.7 ui-monospace, monospace; color: #87f0c8; }
+#etsc-instance { color: #c5cde3; font-size: 12px; }
+#etsc-details #etsc-ping {
+  padding: 8px 15px;
+  background: #dfe8ff;
+  color: #172555;
+  font-weight: 600;
+  white-space: nowrap;
+}
+#etsc-details #etsc-ping:hover { background: white; }
+#etsc-details #etsc-ping:disabled { opacity: .55; cursor: wait; }
+#etsc-result, #etsc-source {
+  display: block;
+  padding: 9px 12px;
+  background: #0d1426;
+  border-radius: 6px;
+  font: 12px/1.5 ui-monospace, monospace;
+  margin: 12px 0 0;
+}
+#etsc-source { white-space: pre-wrap; overflow-wrap: anywhere; }
+#etsc-details summary { cursor: pointer; color: #b9ccff; margin-top: 10px; }
+@media (max-width: 780px) {
+  #etsc-host .etsc-engine { display: none; }
+}
+@media (max-width: 530px) {
+  #etsc-host { padding: 0 12px; gap: 6px; }
+  #etsc-summary { display: none; }
+  #etsc-host #etsc-inspect { margin-left: auto; }
+  #etsc-details { padding: 16px; }
+  #etsc-details button { padding: 5px 7px; }
+  #etsc-details .etsc-plugin { padding: 12px; }
+  #etsc-details .etsc-stack { gap: 6px 9px; padding: 10px; font-size: 12px; }
+  #etsc-details #etsc-ping { padding: 7px 9px; }
+}

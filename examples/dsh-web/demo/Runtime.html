@@ -1,0 +1,44 @@
+<header id="etsc-host" lang="zh-CN">
+  <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+    <path fill="#637cff" d="m1 18 12-6 12 6-12 6z"/>
+    <path fill="#94aeff" d="m1 13 12-6 12 6-12 6z"/>
+    <path fill="#e0ebff" d="m1 8 12-6 12 6-12 6z"/>
+  </svg>
+  <strong>ETSC</strong>
+  <span class="etsc-caption">运行底座</span>
+  <span class="etsc-engine">@etsc/core &nbsp;·&nbsp; Effect v4</span>
+  <span id="etsc-summary" role="status">正在读取运行状态</span>
+  <button id="etsc-inspect" aria-haspopup="dialog">
+    查看原生插件
+    <svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.6" fill="none" aria-hidden="true">
+      <path d="M3 13 13 3M4 3h9v9"/>
+    </svg>
+  </button>
+</header>
+<dialog id="etsc-details" lang="zh-CN" aria-labelledby="etsc-title">
+  <form method="dialog"><button aria-label="关闭">×</button></form>
+  <h2 id="etsc-title">ETSC 原生插件</h2>
+  <p><b>@etsc/core</b> 管理插件生命周期，DSH 提供 AgentLoop 和 WebUI。</p>
+  <section class="etsc-plugin">
+    <div class="etsc-row">
+      <div>
+        <strong id="etsc-name"></strong>
+        <div id="etsc-instance"></div>
+      </div>
+      <button id="etsc-ping" disabled>运行 Ping</button>
+    </div>
+    <output id="etsc-result">点击运行，查看服务端实例返回的计数。</output>
+    <details>
+      <summary>查看插件源码 · Ping.ts</summary>
+      <pre id="etsc-source"></pre>
+    </details>
+  </section>
+  <div class="etsc-stack">
+    <span>运行底座</span><b>effect-ts-cordis · Effect v4</b>
+    <span>AgentLoop</span><code id="etsc-loop"></code>
+    <span>服务注册表</span><code id="etsc-revision"></code>
+  </div>
+  <div id="etsc-groups" role="group" aria-label="宿主和 Agent 预设"></div>
+  <p id="etsc-count" role="status"></p>
+  <ol id="etsc-modules"></ol>
+</dialog>
