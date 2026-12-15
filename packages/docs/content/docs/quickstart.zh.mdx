@@ -1,6 +1,6 @@
 ---
 title: 插件图
-description: 插件在启动时把服务写入 Registry，并声明要等待的键。
+description: 用 yield* 读取插件依赖，让 Bun 推导运行时要等待的服务。
 ---
 
 # 插件图
@@ -16,39 +16,51 @@ bun examples/plugin-gen-demo.ts
 
 示例启动内存 SQLite 数据库和 Bot 插件，调用 `Bot.ping()` 后输出 `pong`。退出 Effect Scope 时，SQLite 连接会关闭。
 
+仓库已为 `examples/` 启用依赖推导。在这个工作区的其他 Bun 应用里，安装 `@etsc/core` 和 `effect`，把 `@etsc/bun-plugin` 和 TypeScript 6 加入开发依赖。做类型检查时，安装 `@types/bun` 并将 `"bun"` 加入 `compilerOptions.types`。在运行目录的 `bunfig.toml` 中配置预加载。
+
+```toml
+preload = ["@etsc/bun-plugin"]
+
+[test]
+preload = ["@etsc/bun-plugin"]
+```
+
 ## 声明服务
 
 `Plugin.service` 创建一个有类型的服务标识。插件提供者和消费者应从同一个模块导入该标识。
 
 ```ts
+import { Plugin } from '@etsc/bun-plugin/auto'
+import { App } from '@etsc/core'
 import { Effect } from 'effect'
-import { Plugin } from '@etsc/core'
 
 export const Database = Plugin.service('database')<{
   readonly query: (sql: string) => Effect.Effect<string>
 }>()
 ```
 
-## 提供服务并声明依赖
+## 提供服务并读取依赖
 
-实现插件通过 `Plugin.effect` 提供服务。第二个参数列出运行时依赖。插件正文通过 `yield* Database` 读取依赖。
+`Plugin.effect` 的第一个参数决定服务实现的类型。插件正文可以直接返回对象，TypeScript 会根据 `Database` 接口推导出 `sql` 是字符串。
 
 ```ts
 const DatabaseLive = Plugin.effect(Database, function*() {
-  return Database.of({
+  return {
     query: (sql) => Effect.succeed(`result for ${sql}`),
-  })
+  }
 })
 
 const Bot = Plugin.service('bot')<{
   readonly ping: () => Effect.Effect<string>
 }>()
 
-const BotLive = Plugin.effect(Bot, [Database], function*() {
+const BotLive = Plugin.effect(Bot, function*() {
   const database = yield* Database
-  return Bot.of({ ping: () => database.query('ping') })
+  return { ping: () => database.query('ping') }
 })
 ```
+
+`yield* Database` 让 `Database` 出现在初始化函数的依赖类型里。Bun 加载模块时据此生成等待清单。宿主等到 `Database` 激活后才运行 `BotLive` 的初始化函数。
 
 ## 组合并启动
 
@@ -67,6 +79,6 @@ const result = await Effect.runPromise(program)
 console.log(result)
 ```
 
-这里的 `Effect.runPromise` 位于应用边界。运行时库本身不会替调用方启动 Effect Runtime。
+把这些 TypeScript 片段放在同一个文件里用 Bun 运行，会输出 `result for ping`。这里的 `Effect.runPromise` 位于应用边界。运行时库本身不会替调用方启动 Effect Runtime。
 
 完整可运行代码见 [`examples/plugin-gen-demo.ts`](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/plugin-gen-demo.ts) 和 [`examples/NativePlugins.ts`](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/NativePlugins.ts)。

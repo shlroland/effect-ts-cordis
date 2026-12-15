@@ -1,12 +1,7 @@
+import { Plugin } from "@etsc/bun-plugin/auto"
+import { App, Events, Instance, MountSettings, Registry, ServiceConfig } from "@etsc/core"
 import { Effect, Ref, Schema } from "effect"
 import assert from "node:assert/strict"
-import * as Events from "../packages/core/src/engine/Events.ts"
-import * as Instance from "../packages/core/src/engine/Instance.ts"
-import * as MountSettings from "../packages/core/src/engine/MountSettings.ts"
-import * as Plugin from "../packages/core/src/engine/Plugin.ts"
-import * as Registry from "../packages/core/src/engine/Registry.ts"
-import * as ServiceConfig from "../packages/core/src/engine/ServiceConfig.ts"
-import * as App from "../packages/core/src/runtime/App.ts"
 import { awaitStatus } from "./AwaitStatus.ts"
 import { Bot, BotLive, Database, type DatabaseError, DatabaseLive } from "./NativePlugins.ts"
 
@@ -39,7 +34,7 @@ const demo = Effect.scoped(Effect.gen(function*() {
         yield* Ref.update(replies, (values) => [...values, `${label}: ${result}`])
       })
     )
-  }).pipe(Plugin.requires(Bot))
+  })
 
   const BotWithListener = Plugin.mergeAll(BotLive, PingListener)
 

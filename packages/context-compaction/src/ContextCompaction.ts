@@ -312,13 +312,13 @@ const makePlugin = (loadOptions: Effect.Effect<CompactionOptions, Schema.SchemaE
         })
       )
     }
-    return ContextCompaction.of({
-      compact: Effect.fnUntraced(function*(session, request, budget) {
+    return {
+      compact: Effect.fnUntraced(function*(session: Session, request: LlmRequest, budget: RequestBudget) {
         const result = yield* session.turns.withPermitsIfAvailable(1)(execute(session, request, budget))
         if (result._tag === "None") return yield* invalid("SessionBusy")
         return result.value
       })
-    })
+    }
   }).pipe(Plugin.requires(Llm))
 
 const asSessionError = (error: unknown) => error instanceof SessionError ? error : invalid(String(error))

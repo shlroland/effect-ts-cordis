@@ -22,6 +22,8 @@ New plugins can declare events with `declare module "@etsc/core/event-map"`. Exi
 
 Run `bun examples/minimal-app/Run.ts` to start the empty TOML profile and close it at the end of the command. An application can call `boot` from `@etsc/app-boot` inside its Effect Scope to keep the profile running for the lifetime of that Scope.
 
+Run `bun examples/bun-plugin/Run.ts` for a minimal example or `bun examples/native-plugin-lifecycle.ts` to see consumers pause and resume as a provider is replaced. The repository enables the [Bun plugin](packages/bun-plugin/README.md) for `examples/` so each native plugin can read services with `yield* Tag` and let Bun infer its runtime dependencies.
+
 ## Documentation
 
 The Fumadocs site runs on TanStack Start and explains the runtime architecture and APIs in Chinese.

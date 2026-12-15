@@ -1,6 +1,6 @@
+import { Plugin } from "@etsc/bun-plugin/auto"
 import { Database as SQLite } from "bun:sqlite"
 import { Effect, Schema } from "effect"
-import * as Plugin from "../packages/core/src/engine/Plugin.ts"
 
 export class DatabaseError extends Schema.TaggedError<DatabaseError>()("DatabaseError", {
   operation: Schema.Literals(["open", "query"]),
@@ -26,16 +26,16 @@ export const DatabaseLive = Plugin.effect(Database, function*() {
     (connection) => Effect.sync(() => connection.close())
   )
 
-  return Database.of({
+  return {
     query: (sql) =>
       Effect.try({
         try: () => decodeRow(connection.query(sql).get()),
         catch: (cause) => new DatabaseError({ operation: "query", cause })
       }).pipe(Effect.map((row) => row.value))
-  })
+  }
 })
 
-export const BotLive = Plugin.effect(Bot, [Database], function*() {
+export const BotLive = Plugin.effect(Bot, function*() {
   const database = yield* Database
-  return Bot.of({ ping: () => database.query("SELECT 'pong' AS value") })
+  return { ping: () => database.query("SELECT 'pong' AS value") }
 })

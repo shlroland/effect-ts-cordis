@@ -75,7 +75,7 @@ true satisfies Eq<PaidR, DatabaseId | LoggerId>
 
 Plugin.effect(Database, [Logger], function*() {
   yield* Logger
-  return { query: (sql: string) => sql }
+  return { query: (sql) => sql.trim() }
 })
 
 // @ts-expect-error immediate cover: Logger required by body but omitted
@@ -84,10 +84,22 @@ Plugin.effect(Database, [], function*() {
   return { query: (sql: string) => sql }
 })
 
-Plugin.effect(Database, function*() {
+const checked = Plugin.effect(Database, function*() {
   yield* Logger
-  return { query: (sql: string) => sql }
-}).pipe(Plugin.requires(Logger))
+  if ((yield* Config).port < 1) return yield* Effect.fail("invalid port" as const)
+  return { query: (sql) => sql.trim() }
+})
+true satisfies Eq<typeof checked, Plugin.PluginGraph<DatabaseId, "invalid port", LoggerId | Cfg, LoggerId>>
+
+// @ts-expect-error the returned implementation must provide query
+Plugin.effect(Database, function*() {
+  return {}
+})
+
+// @ts-expect-error a query must return a string
+Plugin.effect(Database, function*() {
+  return { query: () => 42 }
+})
 
 const DatabaseLive = Plugin.effect(Database, function*() {
   return { query: (sql: string) => sql }
@@ -125,6 +137,11 @@ const BotLive = Plugin.effect(Bot, inject, function*($) {
   yield* $.Database
   yield* $.Logger
   return { ready: true as const }
+})
+
+Plugin.effect(Database, Plugin.dependencies({ Logger }), function*($) {
+  yield* $.Logger
+  return { query: (sql) => sql.trim() }
 })
 
 const injected = Plugin.gen(inject, function*($) {

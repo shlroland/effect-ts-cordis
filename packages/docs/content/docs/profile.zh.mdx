@@ -1,19 +1,20 @@
 ---
 title: Profile 宿主
-description: 用包清单和补丁文件装载一组原生插件，再交给 App.launch。
+description: 用包清单和补丁文件装载一组共享 Registry 的原生插件。
 ---
 
 # Profile 宿主
 
-`@etsc/host` 读取一份 profile，把补丁叠成插件条目，再交给目录里的工厂函数生成原生插件图。它不另建生命周期。条目对应的插件仍由 `App.launch` 启动，依赖等待、卸载和资源清理沿用 `@etsc/core`。
+`@etsc/loader` 读取一份 profile，把补丁叠成插件条目，再交给目录里的工厂函数生成原生插件图。`@etsc/core` 负责等待依赖、卸载插件和清理资源。
 
-这个包目前是仓库内的私有 workspace 包，还没有单独发布到 npm。在仓库根目录运行示例：
+在仓库根目录分别运行 YAML 和 TOML 示例。
 
 ```sh
 bun examples/profile-demo.ts
+bun examples/profile-demo.ts --toml
 ```
 
-示例会装载 `timer`、`storage` 和 `storage-json`。用户补丁把存储根目录改成 `second` 之后，`storage-json` 的写入结果是 `second:json:note`。
+两个示例都把 `storage-json` 列在 `storage` 前面。Bun 插件从 `storage-json` 工厂里的 `yield* Storage` 推导出依赖，宿主会等 `storage` 激活后再初始化 `storage-json`。两次运行的写入结果都是 `second:json:note`。
 
 ## 补丁从哪一层来
 
@@ -53,19 +54,19 @@ profile 目录自己的 `cordis.patch.yml` 如果存在，会作为最后一层�
 
 ```ts
 export const profileCatalog = (): ReadonlyMap<string, PluginFactory> =>
-  new Map([
+  new Map<string, PluginFactory>([
     ['timer', () => timerLive()],
     ['storage', (entry) => storageLive(entry.config)],
     ['storage-json', (entry) => storageJsonLive(entry.config)],
   ])
 ```
 
-`loadProfile` 会跳过 `disabled` 条目。目录里没有的名字记入 `unknown`，不进入插件图。其余工厂的图用 `Plugin.mergeAll` 合并，再由 `App.launch` 启动。返回值里的 `launched.registry` 就是这张图的服务注册表。
+`loadProfile` 会跳过 `disabled` 条目。本例只从目录查找插件，找不到的名字会记入 `unknown`。宿主通过 `Instance.use` 分别挂载各工厂返回的图。所有图共享 `launched.registry`，因此 `storage-json` 能读到另一个条目提供的 `Storage`。
 
-读取文件需要 Effect 的 `FileSystem` 和 `Path`。仓库示例用 `@etsc/host` 的 `layer` 提供 Bun 平台实现，并用 `Effect.scoped` 包住启动过程：
+读取文件需要 Effect 的 `FileSystem` 和 `Path`。仓库示例用 `@etsc/loader` 的 `layer` 提供 Bun 平台实现，并用 `Effect.scoped` 包住启动过程：
 
 ```ts
-import { layer, loadProfile, readProfileLayers } from '@etsc/host'
+import { layer, loadProfile, readProfileLayers } from '@etsc/loader'
 import { Effect } from 'effect'
 
 const program = Effect.gen(function*() {
@@ -75,6 +76,7 @@ const program = Effect.gen(function*() {
   })
   const loaded = yield* loadProfile({
     name: 'profile-demo',
+    base: profile.base,
     layers: profile.layers,
     catalog: profileCatalog(),
   })

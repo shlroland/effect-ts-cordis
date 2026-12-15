@@ -1,26 +1,24 @@
+import { Plugin } from "@etsc/bun-plugin/auto"
+import { App, Cordis, Instance, Registry } from "@etsc/core"
 import { Effect } from "effect"
 import assert from "node:assert/strict"
-import * as Context from "../packages/core/src/bridge/Context.ts"
-import * as Instance from "../packages/core/src/engine/Instance.ts"
-import * as Plugin from "../packages/core/src/engine/Plugin.ts"
-import * as Registry from "../packages/core/src/engine/Registry.ts"
-import * as App from "../packages/core/src/runtime/App.ts"
 import { awaitStatus } from "./AwaitStatus.ts"
 import { Bot, BotLive, Database } from "./NativePlugins.ts"
 
 const BotStatus = Plugin.service("bot-status")<{ readonly reply: string }>()
-const BotStatusLive = Plugin.effect(BotStatus, [Bot], function*() {
+const BotStatusLive = Plugin.effect(BotStatus, function*() {
   const bot = yield* Bot
   return { reply: yield* bot.ping() }
 })
 
-const legacyDatabase = (reply: string) => (ctx: Context.Context) => {
-  ctx.provide(Database.pluginKey, Database.of({ query: () => Effect.succeed(reply) }))
+const legacyDatabase = (reply: string) => (ctx: Cordis.Context) => {
+  const database: typeof Database.Service = { query: () => Effect.succeed(reply) }
+  ctx.provide(Database.pluginKey, database)
 }
 
 const demo = Effect.scoped(Effect.gen(function*() {
   const host = yield* App.launch(Plugin.mergeAll(), { name: "mixed-demo" })
-  const ctx = yield* Context.from(host)
+  const ctx = yield* Cordis.Context.from(host)
   const native = yield* Instance.use(BotStatusLive.pipe(Plugin.provide(BotLive)), {
     parent: host.root,
     settings: host.mountSettings,
