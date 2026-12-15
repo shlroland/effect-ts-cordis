@@ -8,9 +8,10 @@ import { SessionManager } from "@etsc/agent-runtime/session"
 import { SystemPrompt } from "@etsc/agent-runtime/system-prompt"
 import { ToolEvents, Tools } from "@etsc/agent-runtime/tools"
 import { boot } from "@etsc/app-boot"
-import { plugin as compaction } from "@etsc/context-compaction"
+import { ContextCompaction } from "@etsc/context-compaction"
 import type { Events } from "@etsc/core"
 import { plugin as jsonl } from "@etsc/session-persistence-jsonl"
+import { TokenMeter } from "@etsc/token-meter"
 import { Effect, Schema, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 import assert from "node:assert/strict"
@@ -37,7 +38,6 @@ assert.equal(Runtime.Llm, Llm)
 assert.equal(Runtime.SessionManager, SessionManager)
 assert.equal(Runtime.SystemPrompt, SystemPrompt)
 assert.equal(Runtime.Tools, Tools)
-assert.equal(typeof compaction, "function")
 assert.equal(typeof jsonl, "function")
 
 const plugins = ["tools", "llm", "system-prompt", "session", "agent-loop", "agents"]
@@ -51,16 +51,25 @@ for (const layout of ["bundle", "toml", "dsh"] as const) {
     : plugins.map((id) => ({ id, name: `@etsc/agent-runtime/${id}`, ...(id === "system-prompt" ? { config } : {}) }))
   const profile = [...entries, { id: "persistence", name: "@etsc/session-persistence" }]
   if (layout === "toml") profile.push({ id: "permissions", name: "@etsc/agent-permissions" })
+  if (layout === "bundle") profile.push({ id: "meter", name: "@etsc/token-meter" })
   if (layout === "dsh") {
     await writeFile(join(dir, "cordis.yml"), JSON.stringify(profile))
   } else {
-    await writeFile(
-      join(dir, "profile.toml"),
-      profile.map((entry) =>
-        `[[plugins]]\nid = "${entry.id}"\nname = "${entry.name}"\n` +
-        ("config" in entry ? `config = { systemPrompt = "${config.systemPrompt}" }\n` : "")
-      ).join("\n")
+    const sections = profile.map((entry) =>
+      `[[plugins]]\nid = "${entry.id}"\nname = "${entry.name}"\n` +
+      ("config" in entry ? `config = { systemPrompt = "${config.systemPrompt}" }\n` : "")
     )
+    if (layout === "toml") {
+      sections.push(`[[plugins]]
+id = "compaction"
+name = "@etsc/context-compaction"
+[plugins.config]
+provider = "probe"
+model = "probe"
+summaryWindow = 16384
+summaryOutputReserve = 2048`)
+    }
+    await writeFile(join(dir, "profile.toml"), sections.join("\n"))
   }
   const installAnchor = join(import.meta.dir, "package.json")
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
@@ -70,6 +79,11 @@ for (const layout of ["bundle", "toml", "dsh"] as const) {
     const llm = yield* launched.registry.get(Llm)
     const agents = yield* launched.registry.get(Agents)
     const tools = yield* launched.registry.get(Tools)
+    if (layout !== "dsh") {
+      const meter = yield* launched.registry.get(TokenMeter)
+      assert.equal(yield* meter.estimate("中文"), 6)
+      if (layout === "toml") yield* launched.registry.get(ContextCompaction)
+    }
     yield* tools.register({
       name: "uppercase",
       description: "Convert text to uppercase",

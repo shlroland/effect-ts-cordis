@@ -31,6 +31,7 @@ const allowed = new Map([
   ["@etsc/event", new Set<string>()],
   ["@etsc/core", new Set(["@etsc/event", "@etsc/shared"])],
   ["@etsc/agent-runtime", new Set(runtimeDependencies)],
+  ["@etsc/token-meter", new Set(["@etsc/agent-runtime", ...runtimeDependencies])],
   ["@etsc/agent-headless", new Set(["@etsc/agent-runtime", ...runtimeDependencies])]
 ])
 

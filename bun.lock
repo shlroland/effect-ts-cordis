@@ -19,6 +19,7 @@
         "@etsc/session-persistence": "workspace:*",
         "@etsc/session-persistence-jsonl": "workspace:*",
         "@etsc/shared": "workspace:*",
+        "@etsc/token-meter": "workspace:*",
         "@etsc/workspace-tools": "workspace:*",
         "@oxlint/plugins": "^1.93.0",
         "@types/bun": "latest",
@@ -144,6 +145,7 @@
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/core": "workspace:*",
         "@etsc/shared": "workspace:*",
+        "@etsc/token-meter": "workspace:*",
       },
       "peerDependencies": {
         "effect": "^4.1.4",
@@ -250,6 +252,17 @@
     "packages/shared": {
       "name": "@etsc/shared",
       "version": "0.1.0-alpha.1",
+      "peerDependencies": {
+        "effect": "^4.1.4",
+      },
+    },
+    "packages/token-meter": {
+      "name": "@etsc/token-meter",
+      "version": "0.1.0-alpha.1",
+      "dependencies": {
+        "@etsc/agent-runtime": "workspace:*",
+        "@etsc/core": "workspace:*",
+      },
       "peerDependencies": {
         "effect": "^4.1.4",
       },
@@ -530,6 +543,8 @@
     "@etsc/session-persistence-jsonl": ["@etsc/session-persistence-jsonl@workspace:packages/session-persistence-jsonl"],
 
     "@etsc/shared": ["@etsc/shared@workspace:packages/shared"],
+
+    "@etsc/token-meter": ["@etsc/token-meter@workspace:packages/token-meter"],
 
     "@etsc/workspace-tools": ["@etsc/workspace-tools@workspace:packages/workspace-tools"],
 

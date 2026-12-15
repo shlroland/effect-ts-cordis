@@ -18,13 +18,13 @@
 ### 请求如何超限
 
 1. [AgentLoop 组装请求](../packages/agent-runtime/src/AgentLoop.ts#L81-L117)时读取 `session.contextHistory`，加入当前输入、系统指令和工具定义，再等待 `PreStep`。刷新请求时复用本步的系统指令和工具快照，不重复领取输入。
-2. [压缩插件计量](../packages/context-compaction/src/ContextCompaction.ts#L61-L87)时序列化 prompt 与工具定义。默认按 UTF-8 字节数估算。启用自动压缩后，输入预算等于上下文窗口减去输出预留和安全余量。默认安全余量为窗口的 5%，超过可用输入的 90% 开始尝试压缩，摘要目标按 75% 计算。
-3. [范围选择](../packages/context-compaction/src/ContextCompaction.ts#L110-L134)只考虑 `turn-ended`。找不到候选时返回 `no-eligible-prefix`。[Session 回放](../packages/agent-runtime/src/Session.ts#L262-L314)还会检查摘要覆盖位置对应已结算的 Turn，且没有未配对的工具调用。只放宽插件的选择条件会导致核心拒绝该记录。
-4. [自动压缩钩子](../packages/context-compaction/src/ContextCompaction.ts#L275-L317)重新计量。请求仍超过输入预算时，当前 Step 在调用模型之前就会收到 `context-overflow`。已收到模型输出或已接纳工具调用的步骤另有重试保护。
+2. 实验时压缩插件序列化 prompt 与工具定义，按 UTF-8 字节数估算。C1.1 将这套默认规则移至 [TokenMeter](../packages/token-meter/src/TokenMeter.ts)，[压缩插件](../packages/context-compaction/src/ContextCompaction.ts#L59-L88)继续计算可用预算。启用自动压缩后，输入预算等于上下文窗口减去输出预留和安全余量。默认安全余量为窗口的 5%，超过可用输入的 90% 开始尝试压缩，摘要目标按 75% 计算。
+3. [范围选择](../packages/context-compaction/src/ContextCompaction.ts#L104-L128)只考虑 `turn-ended`。找不到候选时返回 `no-eligible-prefix`。[Session 回放](../packages/agent-runtime/src/Session.ts#L262-L314)还会检查摘要覆盖位置对应已结算的 Turn，且没有未配对的工具调用。只放宽插件的选择条件会导致核心拒绝该记录。
+4. [自动压缩钩子](../packages/context-compaction/src/ContextCompaction.ts#L266-L311)重新计量。请求仍超过输入预算时，当前 Step 在调用模型之前就会收到 `context-overflow`。已收到模型输出或已接纳工具调用的步骤另有重试保护。
 
 ### 首个 Turn 连续调用八次工具
 
-复用了[压缩测试中的模拟模型和插件装配](../test/agent/compaction.test.ts#L24-L105)。下列结果来自独立的临时实验，基线测试文件提供了复用所需的辅助函数。每组使用新的内存 Session，不预先写入历史。
+复用了[压缩测试中的模拟模型和插件装配](../test/agent/compaction.test.ts#L32-L111)。下列结果来自独立的临时实验，基线测试文件提供了复用所需的辅助函数。每组使用新的内存 Session，不预先写入历史。
 
 - 开启自动压缩，设置 `contextWindow = 16384`、`outputReserve = 2048`。扣除默认安全余量 820 后，可用输入预算为 13,516。实验未设置 `maxSteps`。[AgentLoop](AGENT-LOOP.md) 自 `4e69056` 起默认不限步数，显式上限包含最终文字回复。
 - 调用 `loop.runTurn`，输入为 `Sample 8 times`。主模型前八次请求各产生一次 `sample({})` 调用，调用 ID 从 `call-1` 到 `call-8`。第九次返回 `Done`。工具每次返回指定字节数的 ASCII 字符 `a`。

@@ -30,6 +30,30 @@ contextWindow = 16384
 outputReserve = 2048
 ```
 
+## Share a token meter
+
+`contextCompactionPlugin(options)` and the TOML entry register [TokenMeter](../token-meter/README.md) automatically. Other consumers can read that service from the Registry. Keep a single registration in the same realm.
+
+If the application already supplies a meter, use `contextCompactionWithMeter` in the plugin graph alongside the existing `Llm` service.
+
+```ts
+import { contextCompactionWithMeter } from "@etsc/context-compaction"
+import { Plugin } from "@etsc/core"
+import { tokenMeterPlugin } from "@etsc/token-meter"
+
+const plugins = Plugin.mergeAll(
+  tokenMeterPlugin(),
+  contextCompactionWithMeter({
+    provider: "deepseek",
+    model: "deepseek-flash",
+    summaryWindow: 16384,
+    summaryOutputReserve: 2048
+  })
+)
+```
+
+With this entry point, configure the estimator on `tokenMeterPlugin`. The same meter sizes conversation requests, summary requests, fragments and generated summaries. Compaction maps metering errors to `SessionError`.
+
 ## Options
 
 | Option               | Meaning                                                              | Default          |

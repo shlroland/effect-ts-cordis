@@ -20,6 +20,7 @@
     "packages/loader/src",
     "packages/session-persistence/src",
     "packages/session-persistence-jsonl/src",
+    "packages/token-meter/src",
     "test",
     "examples",
     "packages/workspace-tools/src"

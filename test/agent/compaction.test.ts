@@ -14,10 +14,16 @@ import {
   TurnId,
   withOutput
 } from "@etsc/agent-runtime"
-import { type CompactionOptions, ContextCompaction, contextCompactionPlugin } from "@etsc/context-compaction"
+import {
+  type CompactionOptions,
+  ContextCompaction,
+  contextCompactionPlugin,
+  contextCompactionWithMeter
+} from "@etsc/context-compaction"
 import { App, Plugin } from "@etsc/core"
 import { memorySessionPersistencePlugin } from "@etsc/session-persistence"
 import * as Uuid from "@etsc/shared/Uuid"
+import { TokenMeter, tokenMeterPlugin } from "@etsc/token-meter"
 import { expect, test } from "bun:test"
 import { Deferred, Effect, Fiber, Schema, Stream } from "effect"
 import { AiError, LanguageModel, type Prompt, type Response } from "effect/ai"
@@ -103,6 +109,60 @@ const summaryModel = (summary: string, onInput: (prompt: Prompt.Prompt) => void 
         }]
       })
   })
+
+test("a shared meter controls the automatic request budget without a second registration", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const launched = yield* App.launch(Plugin.mergeAll(
+      memorySessionPersistencePlugin(),
+      sessionManagerPlugin(),
+      llmPlugin(),
+      toolsPlugin(),
+      systemPromptPlugin(),
+      agentLoopPlugin(),
+      tokenMeterPlugin({ estimate: (text) => text.includes("expensive") ? 3000 : text.length }),
+      contextCompactionWithMeter({ ...options, automatic: { contextWindow: 2000, outputReserve: 200 } })
+    ))
+    const meter = yield* launched.registry.get(TokenMeter)
+    const session = yield* (yield* launched.registry.get(SessionManager)).create
+    const llm = yield* launched.registry.get(Llm)
+    const loop = yield* launched.registry.get(AgentLoop)
+    const replies: Array<Prompt.Prompt> = []
+    const main = yield* summaryModel("Done", (prompt) => replies.push(prompt))
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    expect((yield* meter.measure({ ...selection, prompt: "expensive" })).total).toBe(3000)
+    expect(yield* loop.runTurn({ ...selection, session, text: "normal" })).toBe("Done")
+    expect(yield* Effect.flip(loop.runTurn({ ...selection, session, text: "expensive" }))).toMatchObject({
+      reason: "context-overflow"
+    })
+    expect(replies).toHaveLength(1)
+  })))
+})
+
+test("a custom estimator failure during summary validation preserves history and releases the turn", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm } = yield* setup({
+      estimate: (text) => {
+        if (text === "Bad summary") throw new Error("Cannot count this text")
+        return text.length
+      }
+    })
+    yield* addTurn(session, "A".repeat(500))
+    yield* addTurn(session, "Keep")
+    const before = yield* session.records
+    yield* Effect.scoped(Effect.gen(function*() {
+      const bad = yield* summaryModel("Bad summary")
+      yield* llm.registerProvider("summary", () => Effect.succeed(bad))
+      expect(yield* Effect.flip(compact.compact(session, request, budget))).toMatchObject({ _tag: "SessionError" })
+    }))
+    expect(yield* session.records).toEqual(before)
+    const good = yield* summaryModel("Good summary")
+    yield* llm.registerProvider("summary", () => Effect.succeed(good))
+    expect(yield* compact.compact(session, request, budget)).toMatchObject({
+      kind: "committed",
+      commit: { summary: "Good summary" }
+    })
+  })))
+})
 
 test("manual compaction merges old summaries, retains raw history, drives model requests and respects rollback", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {

@@ -14,7 +14,7 @@ fi
 
 release_dir="$repo_dir/dist/release"
 mkdir -p "$release_dir"
-packages=(event core effect-ts-cordis shared session-persistence loader app-boot agent-runtime agent-permissions agent-headless session-persistence-jsonl context-compaction)
+packages=(event core effect-ts-cordis shared session-persistence loader app-boot agent-runtime agent-permissions agent-headless session-persistence-jsonl token-meter context-compaction)
 packed_path() {
   if [[ "$1" == "effect-ts-cordis" ]]; then
     printf '%s/%s.tgz' "$release_dir" "$1"
@@ -68,6 +68,7 @@ mkdir "$consumer_dir/basic" "$consumer_dir/full"
   bun --no-install -e '
     import assert from "node:assert/strict"
     assert.throws(() => Bun.resolveSync("@etsc/agent-permissions", process.cwd()), { code: "ERR_MODULE_NOT_FOUND" })
+    assert.throws(() => Bun.resolveSync("@etsc/token-meter", process.cwd()), { code: "ERR_MODULE_NOT_FOUND" })
   '
   bun --no-install OneShot.ts
   check_consumer_types OneShot.ts

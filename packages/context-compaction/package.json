@@ -6,7 +6,8 @@
   "dependencies": {
     "@etsc/core": "workspace:*",
     "@etsc/agent-runtime": "workspace:*",
-    "@etsc/shared": "workspace:*"
+    "@etsc/shared": "workspace:*",
+    "@etsc/token-meter": "workspace:*"
   },
   "peerDependencies": {
     "effect": "^4.1.4"
