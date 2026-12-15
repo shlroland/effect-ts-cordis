@@ -33,13 +33,19 @@ interface StackInfo {
 export const composeError = <A>(run: (info: StackInfo) => A, outerStack?: () => ReadonlyArray<string>): A => {
   const info = { offset: 1, error: new Error() }
   const rethrow = (error: unknown): never => {
-    const frames = outerStack?.()
-    if (error instanceof Error && error.stack && frames?.length) {
-      const lines = error.stack.split("\n")
-      const boundary = info.error.stack?.split("\n")[2]
-      const index = boundary === undefined ? -1 : lines.indexOf(boundary)
-      lines.splice(index < 0 ? lines.length : Math.max(1, index - info.offset), Infinity, ...frames)
-      error.stack = lines.join("\n")
+    try {
+      if (error instanceof Error && typeof error.stack === "string") {
+        const frames = outerStack?.()
+        if (frames?.length) {
+          const lines = error.stack.split("\n")
+          const boundary = info.error.stack?.split("\n")[2]
+          const index = boundary === undefined ? -1 : lines.indexOf(boundary)
+          lines.splice(index < 0 ? lines.length : Math.max(1, index - info.offset), Infinity, ...frames)
+          Reflect.set(error, "stack", lines.join("\n"))
+        }
+      }
+    } catch {
+      // A loader's stack supplier or a custom stack accessor may itself throw.
     }
     throw error
   }
@@ -147,7 +153,8 @@ export const collectEffectResult = (
   raw: unknown,
   collect: (dispose: CordisDisposable) => void,
   /** When this becomes true, an async generator stops after the yield already taken. */
-  stale?: () => boolean
+  stale: () => boolean,
+  outstanding: Set<Promise<void>>
 ): void | Promise<void> => {
   if (raw == null) {
     return
@@ -158,42 +165,48 @@ export const collectEffectResult = (
   }
   if (isThenable(raw)) {
     return Promise.resolve(raw).then((value) => {
-      const nested = collectEffectResult(value, collect, stale)
+      const nested = collectEffectResult(value, collect, stale, outstanding)
       return isThenable(nested) ? nested : undefined
     }) as Promise<void>
   }
   if (Predicate.isObjectOrArray(raw) && Symbol.asyncIterator in raw) {
     return (async () => {
       const iterator = (raw as unknown as AsyncIterable<unknown>)[Symbol.asyncIterator]()
-      const stop = () => iterator.return?.(undefined)
-      try {
+      const consume = (value: unknown) => collectEffectResult(value, collect, stale, outstanding)
+      const stop = async () => {
+        // return() enters finally, which may itself yield before returning.
+        if (!iterator.return) return
+        let step = await iterator.return(undefined)
         while (true) {
-          if (stale?.()) {
-            await stop()
-            return
-          }
+          await consume(step.value)
+          if (step.done) return
+          step = await iterator.next()
+        }
+      }
+      try {
+        while (!stale()) {
           const step = await iterator.next()
-          const nested = collectEffectResult(step.value, collect, stale)
+          const nested = consume(step.value)
           if (isThenable(nested)) await nested
           if (step.done) return
-          // A newer update owns the fiber. Keep this yield and do not resume the generator.
-          if (stale?.()) {
-            await stop()
-            return
-          }
         }
       } catch (error) {
         // An invalid yield throws here, not inside the generator, so close it before the caller runs disposers.
-        await Promise.resolve(stop()).catch(() => undefined)
+        await stop().catch(() => undefined)
         throw error
       }
+      await stop()
     })()
   }
   if (Predicate.isObjectOrArray(raw) && Symbol.iterator in raw) {
     const pending: Array<Promise<void>> = []
     for (const item of effectValues(raw as unknown as Iterable<unknown>)) {
-      const nested = collectEffectResult(item, collect, stale)
+      const nested = collectEffectResult(item, collect, stale, outstanding)
       if (isThenable(nested)) {
+        // Observe each promise before requesting the next item, which may throw.
+        outstanding.add(nested)
+        const settled = () => outstanding.delete(nested)
+        nested.then(settled, settled)
         pending.push(nested)
       }
     }

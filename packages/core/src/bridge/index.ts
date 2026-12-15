@@ -13,10 +13,10 @@ export class Context {
   static readonly from = from
   static readonly assemble = assemble
   static readonly is = is
-  static readonly root = contextRoot
-  static readonly isolate = contextIsolate
-  static readonly intercept = contextIntercept
-  static readonly filter = eventFilter
+  static readonly root: typeof contextRoot = contextRoot
+  static readonly isolate: typeof contextIsolate = contextIsolate
+  static readonly intercept: typeof contextIntercept = contextIntercept
+  static readonly filter: typeof eventFilter = eventFilter
 
   constructor() {
     const scope = Effect.runSync(Scope.make())

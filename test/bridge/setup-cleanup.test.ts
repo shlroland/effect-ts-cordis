@@ -88,3 +88,39 @@ for (const mode of ["sync", "async"] as const) {
     })
   })
 }
+
+for (const mode of ["throw", "reject", "late rejection"] as const) {
+  test(`a setup failure observes pending items until cleanup finishes (${mode})`, () =>
+    withRoot(async (root) => {
+      const mount = await root.plugin(() => {})
+      const late = Promise.withResolvers<() => Promise<void>>()
+      const order: Array<string> = []
+      const first = () => {
+        order.push("first")
+      }
+      if (mode === "reject") {
+        const ready = mount.ctx.effect(() => [first, late.promise, Promise.reject(new Error("setup"))])
+        await expect(Promise.resolve(ready)).rejects.toThrow("setup")
+      } else {
+        expect(() =>
+          mount.ctx.effect(function*() {
+            yield first
+            yield late.promise
+            throw new Error("setup")
+          })
+        ).toThrow("setup")
+      }
+      const disposed = mount.dispose().then(() => order.push("disposed"))
+      await Bun.sleep(0)
+      if (mode === "late rejection") {
+        late.reject(new Error("secondary"))
+      } else {
+        late.resolve(async () => {
+          await Bun.sleep(1)
+          order.push("late")
+        })
+      }
+      await disposed
+      expect(order).toEqual(mode === "late rejection" ? ["first", "disposed"] : ["late", "first", "disposed"])
+    }))
+}

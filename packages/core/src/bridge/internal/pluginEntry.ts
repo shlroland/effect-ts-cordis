@@ -125,7 +125,7 @@ const componentBody = (component: CordisComponent) => {
     : (ctx: Context, config: unknown): unknown => component.apply(ctx, config)
 }
 
-export type ComponentConfig = { value: unknown; effective?: unknown }
+export type ComponentConfig = { value: unknown; effective?: unknown; generation: number }
 
 /** Effect and service names for one component, reading `config` in place so a replacement keeps the fiber's config. */
 export const componentRuntimeParts = (
@@ -172,7 +172,7 @@ export const componentToGraph = (
   initialConfig?: unknown,
   extraInject: ReadonlyArray<string> = []
 ) => {
-  const config: ComponentConfig = { value: initialConfig }
+  const config: ComponentConfig = { value: initialConfig, generation: 0 }
   const { requirements, effect } = componentRuntimeParts(component, parentCtx, config, [
     ...componentInject(component),
     ...extraInject

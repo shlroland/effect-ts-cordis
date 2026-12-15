@@ -197,7 +197,15 @@ export const make = Effect.fnUntraced(function*(
     const pending = notifications
     if (pending === undefined) return
     // A tap can catch an error from a nested flush. Keep the iterator open for its caller.
-    for (let step = pending.next(); !step.done; step = pending.next()) step.value()
+    let failure: { error: unknown } | undefined
+    for (let step = pending.next(); !step.done; step = pending.next()) {
+      try {
+        step.value()
+      } catch (error) {
+        failure ??= { error }
+      }
+    }
+    if (failure !== undefined) throw failure.error
   }
 
   function* statusNotifications(from: InstanceStatus, to: InstanceStatus, taps: ReadonlyArray<StatusTap>) {
@@ -235,11 +243,14 @@ export const make = Effect.fnUntraced(function*(
         to
       })
     }
-    publishStatus({
+    const next = {
       ...state,
       status: to,
       failure: to === "Failed" ? Option.fromUndefinedOr(failure) : Option.none()
-    })
+    }
+    // A supervisor has already committed Active. Tap failures cannot undo that load.
+    if (activationGuard === undefined) publishStatus(next)
+    else yield* Effect.sync(() => publishStatus(next)).pipe(Effect.catchDefect((error) => Effect.logError(error)))
     return true
   })
 

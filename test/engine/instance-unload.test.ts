@@ -202,3 +202,130 @@ test("Disposed clears the missing service from state and ignores late readiness 
     }).pipe(Effect.timeout("2 seconds"), Effect.provide(Registry.layer))
   )
 })
+
+for (const missing of [false, true]) {
+  test(`a throwing reload preparation fails its batch and allows the next request (missing: ${missing})`, async () => {
+    await Effect.runPromise(
+      Effect.scoped(Effect.gen(function*() {
+        const registry = yield* Registry.Registry
+        const failure = new Error("bad config")
+        let loads = 0
+        const body = Plugin.gen(function*() {
+          loads++
+        })
+        const root = yield* Effect.acquireRelease(
+          Instance.use(missing ? body.pipe(Plugin.requires(db)) : body),
+          Instance.dispose
+        )
+        const child = (yield* root.children)[0]!
+        if (missing) {
+          yield* child.states.pipe(Stream.filter((s) => Option.isSome(s.waitReason)), Stream.runHead)
+        } else {
+          yield* waitActive(child)
+        }
+        const first = child.reload.enqueue(() => {})
+        const last = child.reload.enqueue(() => {
+          throw failure
+        })
+        for (const request of [first, last]) {
+          const exit = yield* Effect.exit(Deferred.await(request))
+          expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(failure)
+        }
+        yield* child.reload.request(() => {})
+        if (missing) yield* registry.provide(db, "ready")
+        yield* waitActive(child)
+        expect(loads).toBe(missing ? 1 : 2)
+      })).pipe(Effect.timeout("2 seconds"), Effect.provide(Registry.layer))
+    )
+  })
+}
+
+for (const dependency of [false, true]) {
+  test(`throwing Active taps do not fail the committed load (dependency: ${dependency})`, async () => {
+    const logged: Array<unknown> = []
+    const logger = Logger.make(({ message }) => logged.push(message))
+    const failure = new Error("observer failed")
+    await Effect.runPromise(
+      Effect.scoped(Effect.gen(function*() {
+        const registry = yield* Registry.Registry
+        yield* registry.provide(db, "ready")
+        const body = Plugin.gen(function*() {})
+        const root = yield* Effect.acquireRelease(
+          Instance.use(dependency ? body.pipe(Plugin.requires(db)) : body),
+          Instance.dispose
+        )
+        const child = (yield* root.children)[0]!
+        yield* waitActive(child)
+        const seen: Array<string> = []
+        Instance.tapStatus(child, (_, to) => {
+          if (to === "Active") throw failure
+        })
+        Instance.tapStatus(child, (_, to) => {
+          seen.push(to)
+        })
+        yield* child.reload.request(() => {})
+        expect(yield* child.status).toBe("Active")
+        expect(seen).toContain("Active")
+      })).pipe(Effect.timeout("2 seconds"), Effect.provide([Registry.layer, Logger.layer([logger])]))
+    )
+    expect(logged.flat()).toContain(failure)
+  })
+}
+
+test("unregister inside a dependent finalizer cannot wait for that same finalizer", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const registry = yield* Registry.Registry
+      yield* registry.provide(db, "ready")
+      const order: Array<string> = []
+      const root = yield* Effect.acquireRelease(
+        Instance.use(
+          Plugin.gen(function*() {
+            yield* Effect.addFinalizer(() =>
+              Effect.gen(function*() {
+                yield* registry.unregister(db)
+                order.push("finalized")
+              })
+            )
+          }).pipe(Plugin.requires(db))
+        ),
+        Instance.dispose
+      )
+      const child = (yield* root.children)[0]!
+      yield* waitActive(child)
+      yield* registry.unregister(db)
+      expect(order).toEqual(["finalized"])
+    })).pipe(Effect.provide(Registry.layer))
+  )
+})
+
+test("a failed preparation while pending cannot fail a new request queued during that preparation", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const registry = yield* Registry.Registry
+      const root = yield* Effect.acquireRelease(
+        Instance.use(Plugin.gen([db], function*() {
+          yield* db
+        })),
+        Instance.dispose
+      )
+      const child = (yield* root.children)[0]!
+      yield* child.states.pipe(Stream.filter((s) => Option.isSome(s.waitReason)), Stream.runHead)
+      const failed = new Error("invalid config")
+      const order: Array<string> = []
+      let nested: ReturnType<typeof child.reload.enqueue> | undefined
+      const first = child.reload.enqueue(() => {
+        nested = child.reload.enqueue(() => {
+          order.push("retry")
+        })
+        throw failed
+      })
+      const result = yield* Effect.exit(Deferred.await(first))
+      expect(Exit.isFailure(result) && Cause.squash(result.cause)).toBe(failed)
+      yield* Deferred.await(nested!)
+      expect(order).toEqual(["retry"])
+      yield* registry.provide(db, "ok")
+      yield* waitActive(child)
+    })).pipe(Effect.timeout("2 seconds"), Effect.provide(Registry.layer))
+  )
+})

@@ -2,9 +2,10 @@ import { Effect, Exit, Option, type Scope } from "effect"
 import type * as Instance from "../../../engine/Instance.ts"
 import * as MountSettings from "../../../engine/MountSettings.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
+import { DefaultRealm } from "../../../engine/Registry.ts"
 import { createShadowContext, locateFiberCtx, shadowOf, unwrapShadow } from "../contextShadow.ts"
 import { asCordisFiber, type CordisFiber, resolveCordisConfig } from "../fiberControl.ts"
-import { symbols } from "../service.ts"
+import { interceptLayer, symbols } from "../service.ts"
 import { getTraceable, withCheckContext } from "../traceable.ts"
 import { createAccessorApi } from "./accessor.ts"
 import { createEffectApi, registrationScope } from "./effect.ts"
@@ -50,7 +51,8 @@ export const assemble = (options: AssembleOptions): Context => {
     }
   ): Context => {
     const nextFiber = next.fiber ?? fiber
-    return assemble({
+    const definition = shadowOf(next.parentContext)
+    const derived = assemble({
       fiber: nextFiber,
       registry,
       events,
@@ -58,13 +60,14 @@ export const assemble = (options: AssembleOptions): Context => {
       logger,
       runtimeScope: next.fiber === undefined ? runtimeScope : nextFiber.scope,
       activeScope: next.activeScope ?? (nextFiber.id === fiber.id ? activeScope : undefined),
-      parentContext: next.parentContext,
+      parentContext: unwrapShadow(next.parentContext),
       mixinProps,
       accessorProps,
       declaredServices,
       ...(next.isolateRecord !== undefined ? { isolateRecord: next.isolateRecord } : {}),
       runtimes
     })
+    return definition === undefined ? derived : createShadowContext(derived, definition)
   }
 
   const resolvedSettings = loaderMountSettings(mountSettings, () => ctx)
@@ -142,7 +145,13 @@ export const assemble = (options: AssembleOptions): Context => {
   const reflectProps: Context["reflect"]["props"] = new Proxy(Object.create(null), {
     get: (_target, name) => property(name),
     has: (_target, name) => property(name) !== undefined,
-    ownKeys: () => [...declaredServices, ...accessorProps.keys(), ...mixinProps.keys()],
+    ownKeys() {
+      const names = new Set([...declaredServices, ...accessorProps.keys(), ...mixinProps.keys()])
+      for (const { key, realm } of registry.bindingKeys?.() ?? []) {
+        if (realmForContext(ctx, key) === realm) names.add(key)
+      }
+      return [...names]
+    },
     getOwnPropertyDescriptor(_target, name) {
       const value = property(name)
       if (value !== undefined) return { value, enumerable: true, configurable: true }
@@ -176,7 +185,7 @@ export const assemble = (options: AssembleOptions): Context => {
     reflect: {
       provide,
       props: reflectProps,
-      store: createRealmStore(registry, () => ctx[contextRoot], components),
+      store: parentContext?.reflect.store ?? createRealmStore(registry, () => ctx[contextRoot], components),
       notify: provideApi.notify
     },
     serviceRegistry: registry,
@@ -190,23 +199,29 @@ export const assemble = (options: AssembleOptions): Context => {
       const nextFiber = meta.fiber as Instance.Instance | undefined
       const nextSettings = meta.mountSettings as MountSettings.MountSettings | undefined
       const metaShadow = meta[symbols.shadow] as Context | undefined
-      const bagKeys = Reflect.ownKeys(meta).filter(
-        (key) => key !== "fiber" && key !== "mountSettings" && key !== "activeScope" && key !== symbols.shadow
+      const keys = Reflect.ownKeys(meta)
+      const bagKeys = keys.filter(
+        (key) =>
+          key !== contextIsolate && key !== "fiber" && key !== "mountSettings" && key !== "activeScope" &&
+          key !== symbols.shadow
       )
 
-      // Structural reassemble when fiber / mountSettings change; else keep use-site.
-      let useBase: Context = nextFiber !== undefined || nextSettings !== undefined || meta.activeScope !== undefined
-        ? reassemble({
-          parentContext: unwrapShadow(this),
-          ...(nextFiber !== undefined ? { fiber: nextFiber } : {}),
-          activeScope: meta.activeScope,
-          ...(nextSettings !== undefined
-            ? { mountSettings: nextSettings, isolateRecord: overrideRealms(unwrapShadow(this), nextSettings) }
-            : {})
-        })
-        : unwrapShadow(this)
+      // A loader table changes both reads and the write closures on this context.
+      const table = Reflect.getOwnPropertyDescriptor(meta, contextIsolate)
+      let useBase: Context =
+        nextFiber !== undefined || nextSettings !== undefined || meta.activeScope !== undefined || table !== undefined
+          ? reassemble({
+            parentContext: unwrapShadow(this),
+            ...(nextFiber !== undefined ? { fiber: nextFiber } : {}),
+            activeScope: meta.activeScope,
+            ...(nextSettings !== undefined
+              ? { mountSettings: nextSettings, isolateRecord: overrideRealms(unwrapShadow(this), nextSettings) }
+              : {})
+          })
+          : unwrapShadow(this)
 
-      if (bagKeys.length > 0) {
+      if (table !== undefined) Object.defineProperty(useBase, contextIsolate, table)
+      if (keys.length === 0 || bagKeys.length > 0) {
         const withBag = Object.create(useBase) as Context
         for (const key of bagKeys) {
           const desc = Reflect.getOwnPropertyDescriptor(meta, key)
@@ -237,16 +252,20 @@ export const assemble = (options: AssembleOptions): Context => {
         }
       }) as IsolateRecord
       return reassemble({
-        parentContext: unwrapShadow(this),
-        mountSettings: MountSettings.isolate(this.mountSettings, name, realm),
+        parentContext: this,
+        mountSettings: MountSettings.isolate(
+          this.mountSettings,
+          name,
+          realm === this[contextRoot][contextIsolate][name] ? DefaultRealm : realm
+        ),
         isolateRecord: realms
       })
     },
     intercept(this: Context, name: string, config: MountSettings.InterceptFragment): Context {
-      return reassemble({
-        parentContext: unwrapShadow(this),
-        mountSettings: MountSettings.intercept(mountSettings, name, config)
-      })
+      const settings = MountSettings.intercept(this.mountSettings, name, config)
+      const derived = reassemble({ parentContext: this, mountSettings: settings })
+      Reflect.set(unwrapShadow(derived), contextIntercept, interceptLayer(this, name, settings))
+      return derived
     },
     mixin,
     accessor,

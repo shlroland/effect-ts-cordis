@@ -51,13 +51,16 @@ const isAccessError = (e: unknown): e is Error =>
     || e.message.includes("inactive context")
   )
 
-// Reassembly inserts a proxy between extension objects. Skip the proxy itself so
-// only extension properties are inherited, never a service lookup in the parent realm.
-const inheritedExtensions = new WeakMap<object, object>()
+// Reassembly inserts a proxy between extension objects. Follow its parent without
+// performing a service lookup in that parent's realm.
+const parents = new WeakMap<object, object>()
 
-const nearestExtension = (context: object | null | undefined): object | undefined => {
-  if (context == null || context === Object.prototype) return
-  return types.isProxy(context) ? inheritedExtensions.get(context) : context
+const extensionOwner = (parent: object | undefined, prop: string | symbol): object | undefined => {
+  let current: object | null | undefined = parent
+  while (current != null && current !== Object.prototype) {
+    if (Object.hasOwn(current, prop)) return current
+    current = types.isProxy(current) ? parents.get(current) : Object.getPrototypeOf(current)
+  }
 }
 
 /** Cordis Proxy bag — reserved methods, mixin projection, internal/get|set waterfall. */
@@ -142,7 +145,7 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
     return typeof value === "function" ? value.bind(mixin) : value
   }
 
-  const extension = nearestExtension(parentContext)
+  const builtins = new Set(Reflect.ownKeys(self))
   const proxy = new Proxy(self, {
     get(target, prop, receiver) {
       if (isSpecialProperty(prop)) {
@@ -170,11 +173,8 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
         return value.bind(target)
       }
 
-      let current = extension
-      while (current !== undefined) {
-        if (Object.hasOwn(current, prop)) return Reflect.get(current, prop, receiver)
-        current = nearestExtension(Object.getPrototypeOf(current))
-      }
+      const owner = extensionOwner(parentContext, prop)
+      if (owner !== undefined) return Reflect.get(owner, prop, receiver)
 
       const accessCtx = (receiver ?? getCtx()) as Context
       const error = new Error(`cannot get property "${prop}" without inject`)
@@ -198,16 +198,17 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
       }
     },
     has(target, prop) {
-      if (Reflect.has(target, prop)) return true
+      if (Reflect.has(target, prop) || extensionOwner(parentContext, prop) !== undefined) return true
       return !isSpecialProperty(prop) && self.reflect.props[prop] !== undefined
     },
     set(target, prop, value, receiver) {
-      if (isSpecialProperty(prop) || prop === "baseUrl" || prop === "logger") {
-        return Reflect.set(target, prop, value, receiver)
+      if (prop === "baseUrl" || prop === "logger") return Reflect.set(target, prop, value, receiver)
+      if (!isSpecialProperty(prop) && builtins.has(prop)) return false
+      if (!Reflect.has(target, prop)) {
+        const owner = extensionOwner(parentContext, prop)
+        if (owner !== undefined) return Reflect.set(owner, prop, value, receiver)
       }
-      if (RESERVED.has(prop)) {
-        return false
-      }
+      if (isSpecialProperty(prop) || Object.hasOwn(target, prop)) return Reflect.set(target, prop, value, receiver)
 
       const accessCtx = (receiver ?? getCtx()) as Context
       const error = new Error(`cannot set property "${prop}" without provide`)
@@ -261,6 +262,6 @@ export const createContextProxy = (options: ContextProxyOptions): Context => {
       }
     }
   })
-  if (extension !== undefined) inheritedExtensions.set(proxy, extension)
+  if (parentContext !== undefined) parents.set(proxy, parentContext)
   return proxy
 }

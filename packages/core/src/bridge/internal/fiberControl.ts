@@ -12,10 +12,11 @@ import type { ComponentRuntime } from "./core/plugin.ts"
 import type { Context } from "./core/types.ts"
 import { getFiberInjectMeta } from "./fiberInject.ts"
 import { getCordisUid } from "./lifecycleEvents.ts"
+import type { ComponentConfig } from "./pluginEntry.ts"
 import { currentCleanup, isThenable } from "./utils.ts"
 
 interface Mount {
-  readonly config: { value: unknown; effective?: unknown }
+  readonly config: ComponentConfig
   readonly context: Context
   readonly transformConfig?: ((ctx: Context, value: unknown) => unknown) | undefined
 }
@@ -49,11 +50,18 @@ export class ValidationError extends TypeError {
   }
 }
 
+const synchronousConfig = (value: unknown, phase: "validation" | "resolution") => {
+  if (!isThenable(value)) return value
+  // The synchronous contract rejects this result now. Also observe a later rejection.
+  void Promise.resolve(value).catch(() => undefined)
+  throw new TypeError(`expected synchronous config ${phase}`)
+}
+
 export const resolveCordisConfig = (schema: unknown, value: unknown): unknown => {
   if (schema && (typeof schema === "object" || typeof schema === "function") && "~standard" in schema) {
     const standard = schema["~standard"]
     if (standard && typeof standard === "object" && "validate" in standard && typeof standard.validate === "function") {
-      const result: unknown = standard.validate(value)
+      const result = synchronousConfig(standard.validate(value), "validation")
       if (result && typeof result === "object" && "issues" in result && Array.isArray(result.issues)) {
         throw new ValidationError(result.issues)
       }
@@ -61,7 +69,7 @@ export const resolveCordisConfig = (schema: unknown, value: unknown): unknown =>
       throw new TypeError("expected synchronous config validation")
     }
   }
-  return typeof schema === "function" ? schema(value) : value
+  return typeof schema === "function" ? synchronousConfig(schema(value), "resolution") : value
 }
 
 export interface CordisEntry {
@@ -153,10 +161,9 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
           const config: unknown = instance.ctx.waterfall(
             "internal/config",
             instance,
-            () => transform === undefined ? value : transform(instance.ctx, value)
+            () => transform === undefined ? value : synchronousConfig(transform(instance.ctx, value), "resolution")
           )
-          if (isThenable(config)) throw new TypeError("expected synchronous config resolution")
-          return config
+          return synchronousConfig(config, "resolution")
         }
       },
       assertActive: {
@@ -245,6 +252,7 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
     const status = Effect.runSync(fiber.status)
     if (status === "Disposed") throw new Error("cannot update a disposed plugin")
     if (mount === undefined) return Promise.resolve(fiber)
+    const { generation } = mount.config
     const [config, noSave] = args
     const candidate = args.length === 0 ? mount.config.value : config
     // Loading still has a running apply, so a listener can accept the update without a second start.
@@ -254,11 +262,13 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
     const revision = ++latestUpdate
     const rawAtStart = rawRevision
     const canCommit = () =>
-      rawAtStart === rawRevision && !Instance.isDisposeRequested(fiber) && fiber.scope.state._tag !== "Closed"
+      generation === mount.config.generation && rawAtStart === rawRevision && !Instance.isDisposeRequested(fiber) &&
+      fiber.scope.state._tag !== "Closed"
     latestReload = undefined
     let reloading = false
     const reload = () => {
       reloading = true
+      if (generation !== mount.config.generation) return awaitReload(fiber, fiber.reload.pending)
       // A delayed next() shares the latest update's outcome even after the engine settles it.
       if (revision !== latestUpdate) return awaitReload(fiber, latestReload)
       // A coalesced restart can replace this request. Keep the target on the mount,
@@ -296,7 +306,7 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
   if (!("restart" in fiber && typeof fiber.restart === "function")) {
     Object.defineProperty(fiber, "restart", {
       configurable: true,
-      value: () => awaitReload(fiber, fiber.reload.enqueue(() => {}))
+      value: mount === undefined ? awaitFiber : () => awaitReload(fiber, fiber.reload.enqueue(() => {}))
     })
   }
 

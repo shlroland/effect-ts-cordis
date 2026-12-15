@@ -195,11 +195,7 @@ export const createLogger = (ctx: Context, kernel: KernelLogger.Logger): Logger 
     configurable: true,
     value(this: LoggerHost, exporter: Exporter) {
       return this.ctx.effect(() => {
-        const remove = Effect.runSync(kernel.addExporter({
-          ...(exporter.levels !== undefined ? { levels: exporter.levels } : {}),
-          export: exporter.export
-        }))
-        return remove
+        return Effect.runSync(kernel.addExporter(exporter))
       })
     }
   })

@@ -3,8 +3,8 @@ import * as Instance from "../../../engine/Instance.ts"
 import * as MountSettings from "../../../engine/MountSettings.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import type * as Registry from "../../../engine/Registry.ts"
-import { eventFilter } from "../utils.ts"
-import { realmForContext } from "./realm.ts"
+import { currentCleanup, eventFilter } from "../utils.ts"
+import { providerContexts, realmForContext } from "./realm.ts"
 import { type Context, contextIsolate, contextRoot } from "./types.ts"
 
 export type ProvideApiOptions = {
@@ -46,7 +46,13 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
   return {
     notify(names, filter) {
       if (names.length === 0) return
-      Effect.runSync(registry.notify())
+      const selected = new Map(names.map((name) => [name, realmForContext(getContext(), name)]))
+      Effect.runSync(registry.notify((consumer, name, realm) => {
+        if (!selected.has(name)) return false
+        const target = (consumer as Instance.Instance & { readonly ctx?: Context }).ctx
+        if (filter !== undefined) return target !== undefined && filter(target, name)
+        return selected.get(name) === realm
+      }))
       for (const name of names) {
         const realm = realmForContext(getContext(), name)
         const binding = Effect.runSync(registry.lookupBinding(Plugin.service(name)(), realm))
@@ -78,14 +84,17 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
       const realm = MountSettings.realmFor(mountSettings, name)
       const defaults = options.getContext()[contextRoot][contextIsolate]
       defaults[name] ??= Symbol(name)
+      const owner: Registry.ServiceOwner = {
+        id: fiber.id,
+        name: fiber.name,
+        status: fiber.status,
+        scope: fiber.scope,
+        isolated: HashMap.has(mountSettings.isolateMap, name),
+        ...(check === undefined ? {} : { check })
+      }
+      providerContexts.set(owner, getContext())
       const generation = Effect.runSync(
-        registry.provide(tag, value, realm, {
-          id: fiber.id,
-          name: fiber.name,
-          status: fiber.status,
-          isolated: HashMap.has(mountSettings.isolateMap, name),
-          ...(check === undefined ? {} : { check })
-        }).pipe(Effect.catchTags({
+        registry.provide(tag, value, realm, owner).pipe(Effect.catchTags({
           ServiceOwnerDraining: (error) =>
             Effect.die(new Error("cannot create effect on inactive context", { cause: error })),
           ServiceAlreadyRegistered: (error) =>
@@ -121,7 +130,14 @@ export const createProvideApi = (options: ProvideApiOptions): ProvideApi => {
       })))
       Effect.runSync(Scope.addFinalizer(scope, disposeEffect))
       if (Effect.runSync(fiber.status) === "Active") announce()
-      return () => Effect.runPromise(disposeEffect)
+      return () => {
+        const cleanup = currentCleanup()
+        const closing = Effect.runPromise(disposeEffect)
+        if (!cleanup?.dependsOn(registry.changes, generation)) return closing
+        // The scope (and outside callers) still join the cached withdrawal.
+        void closing.catch(() => undefined)
+        return Promise.resolve()
+      }
     }
   }
 }

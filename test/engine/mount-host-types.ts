@@ -50,3 +50,24 @@ const withProvider = graph.pipe(Plugin.provide(Plugin.effect(db, function*() {
 })))
 const rebuiltProvider = Plugin.makeGraph(withProvider.nodes)
 true satisfies Equal<typeof rebuiltProvider, typeof withProvider>
+
+const removedWait = Plugin.makeGraph(graph.nodes.map((node) => ({ ...node, requirements: [] })))
+const removedLaunch = App.launch(removedWait)
+true satisfies Equal<Effect.Services<typeof removedLaunch>, Host | Scope.Scope | Plugin.PluginId<"db">>
+const keptWait = Plugin.makeGraph(graph.nodes.map((node) => ({ ...node, requirements: [db] })))
+const keptLaunch = App.launch(keptWait)
+true satisfies Equal<Effect.Services<typeof keptLaunch>, Host | Scope.Scope>
+
+const another = Plugin.service("another")<string>()
+const newBody = Plugin.makeGraph(graph.nodes.map((node) => ({ ...node, effect: Effect.service(another) })))
+const changedLaunch = App.launch(newBody)
+true satisfies Equal<Effect.Services<typeof changedLaunch>, Scope.Scope | Plugin.PluginId<"another">>
+
+Plugin.makeGraph([{ requirements: [], provides: [db, another], effect: Effect.succeed("ok") }])
+// @ts-expect-error A number is not a string service.
+Plugin.makeGraph([{ requirements: [], provides: [db], effect: Effect.succeed(12) }])
+const numberTag = Plugin.service("number")<number>()
+// @ts-expect-error The effect value has to satisfy every advertised service.
+Plugin.makeGraph([{ requirements: [], provides: [db, numberTag], effect: Effect.succeed(12) }])
+// @ts-expect-error A valid node next to an incompatible node cannot cover the mismatch.
+Plugin.makeGraph([listed, { requirements: [], provides: [db], effect: Effect.succeed(12) }])

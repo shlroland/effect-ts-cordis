@@ -5,7 +5,7 @@ import type { PluginNode } from "../../Plugin/internal/graph.ts"
 import * as Registry from "../../Registry/internal/core.ts"
 import type { Registry as RegistryService } from "../../Registry/internal/core.ts"
 import { activationGuard, type CommittedView, isStale, missingKeys, readRevision, snapshot } from "./committed.ts"
-import { Cleanup, CurrentLoad } from "./current.ts"
+import { Cleanup, CurrentLoad, trackProviders } from "./current.ts"
 import { activateIf, closeLoad, dispose, type Instance, isDisposeRequested, isHoldRetry, newLoad } from "./lifecycle.ts"
 import { load } from "./load.ts"
 
@@ -15,27 +15,25 @@ type Requirements = PluginNode<any, any, any>["requirements"]
 const attemptExit = <A, E, R>(operation: Effect.Effect<A, E, R>) =>
   Effect.uninterruptibleMask((restore) => Effect.exit(restore(operation)))
 
-/**
- * Wait until requirements are all present (`ready: true`) or any is missing (`ready: false`).
- * Does not touch Instance / waitReason.
- */
-const reportLoadFailure = (child: Instance, cause: Cause.Cause<unknown>) => {
-  const parent = (child as {
-    readonly parent?: { readonly logger?: { readonly error: (reason: unknown) => void } }
-  }).parent
-  parent?.logger?.error(Cause.squash(cause))
-}
+const reportLoadFailure = (child: Instance, cause: Cause.Cause<unknown>) =>
+  Effect.sync(() => {
+    const parent = (child as {
+      readonly parent?: { readonly logger?: { readonly error: (reason: unknown) => void } }
+    }).parent
+    parent?.logger?.error(Cause.squash(cause))
+  }).pipe(Effect.catchDefect((defect) => Effect.logError(defect)))
 
 const waitUntilStale = (
   registry: RegistryService,
   committed: CommittedView,
-  settings: MountSettings.MountSettings
+  settings: MountSettings.MountSettings,
+  changes: Stream.Stream<number>
 ) =>
   Effect.gen(function*() {
     if (yield* isStale(registry, committed, settings)) {
       return
     }
-    yield* registry.changes.pipe(
+    yield* changes.pipe(
       Stream.mapEffect(() => isStale(registry, committed, settings)),
       Stream.filter((stale) => stale),
       Stream.take(1),
@@ -58,7 +56,7 @@ const activateWhenReady = Effect.fnUntraced(function*(
   committed: CommittedView,
   settings: MountSettings.MountSettings
 ) {
-  if (committed.length === 0) return yield* Effect.as(child.transition("Active"), true)
+  if (committed.length === 0) return yield* activateIf(child, Effect.succeed(() => true))
   const read = readRevision(registry)
   let revision = yield* read
   while (true) {
@@ -77,7 +75,8 @@ const waitReady = (
   registry: RegistryService,
   child: Instance,
   requirements: Requirements,
-  settings: MountSettings.MountSettings
+  settings: MountSettings.MountSettings,
+  changes: Stream.Stream<number>
 ) =>
   Effect.gen(function*() {
     const initial = yield* missingKeys(registry, requirements, settings)
@@ -87,7 +86,7 @@ const waitReady = (
     }
     yield* child.updateWaitReason(Option.some(`waiting for service ${initial.join(", ")}`))
     yield* child.reload.complete(Exit.void)
-    yield* registry.changes.pipe(
+    yield* changes.pipe(
       Stream.mapEffect(() => missingKeys(registry, requirements, settings)),
       Stream.tap((missing) =>
         child.updateWaitReason(
@@ -107,11 +106,12 @@ const awaitRequirements = Effect.fnUntraced(
     registry: RegistryService,
     child: Instance,
     node: PluginNode<any, any, any>,
-    settings: MountSettings.MountSettings
+    settings: MountSettings.MountSettings,
+    changes: Stream.Stream<number>
   ) {
     while (true) {
       const depsReady = yield* Effect.raceFirst(
-        Effect.as(waitReady(registry, child, node.requirements, settings), true),
+        Effect.as(waitReady(registry, child, node.requirements, settings, changes), true),
         Effect.as(child.reload.wait, false)
       )
       if (depsReady) break
@@ -127,12 +127,12 @@ const awaitRequirements = Effect.fnUntraced(
 )
 
 const failAndWait = Effect.fnUntraced(
-  function*(registry: RegistryService, child: Instance, cause: Cause.Cause<unknown>) {
-    const revision = yield* Stream.runHead(registry.changes)
-    reportLoadFailure(child, cause)
+  function*(changes: Stream.Stream<number>, child: Instance, cause: Cause.Cause<unknown>) {
+    const revision = yield* Stream.runHead(changes)
+    yield* reportLoadFailure(child, cause)
     yield* transition(child, "Failed", cause)
     yield* child.reload.complete(Exit.failCause(cause))
-    const retry = registry.changes.pipe(
+    const retry = changes.pipe(
       Stream.filter((next) => !Option.contains(revision, next)),
       Stream.take(1),
       Stream.runDrain
@@ -178,20 +178,22 @@ export const supervise = (
   child: Instance,
   node: PluginNode<any, any, any>,
   settings: MountSettings.MountSettings,
-  events: Events.Events
+  events: Events.Events,
+  changes: Stream.Stream<number>
 ) =>
   Effect.forever(
     Effect.gen(function*() {
       // Cordis `_reload` yields once before execute, so update() calls in the same turn land first.
       yield* Effect.promise(() => Promise.resolve())
-      const ready = yield* attemptExit(awaitRequirements(registry, child, node, settings))
-      if (Exit.isFailure(ready)) {
+      const ready = yield* attemptExit(awaitRequirements(registry, child, node, settings, changes))
+      // A failed preparation while Pending already owns its batch. Leave new
+      // requests in the queue until that batch has been settled.
+      const result = Exit.isFailure(ready) ? ready : yield* attemptExit(child.reload.begin)
+      if (Exit.isFailure(result)) {
         yield* clearWaitReason(child)
         if ((yield* child.status) === "Failed") yield* transition(child, "Pending")
-        yield* child.reload.begin
-        return yield* failAndWait(registry, child, ready.cause)
+        return yield* failAndWait(changes, child, result.cause)
       }
-      yield* child.reload.begin
 
       if (isDisposeRequested(child)) {
         yield* child.reload.complete(Exit.void)
@@ -211,7 +213,7 @@ export const supervise = (
       const view = yield* attemptExit(Effect.option(snapshot(registry, node.requirements, settings, child.id)))
       if (Exit.isFailure(view)) {
         yield* Scope.close(lifetime, view)
-        return yield* failAndWait(registry, child, view.cause)
+        return yield* failAndWait(changes, child, view.cause)
       }
       if (Option.isNone(view.value)) {
         yield* Scope.close(lifetime, Exit.void)
@@ -220,6 +222,7 @@ export const supervise = (
         return
       }
       const committed = view.value.value
+      yield* trackProviders(child.scope, activeScope, registry, committed)
 
       // A cancelled load can call dispose from its interruption handler while disposal is awaiting this fiber.
       const loading = new Cleanup(child.scope, undefined)
@@ -235,9 +238,9 @@ export const supervise = (
           // never becomes Active; disposers run, then the loop loads again if ready.
           if (yield* activateWhenReady(registry, child, committed, settings)) {
             // Strict inject waiters re-check after owner leaves Loading (Service.init done).
-            yield* registry.notify()
+            yield* registry.notify(child.id)
             yield* child.reload.complete(Exit.void)
-            yield* Effect.raceFirst(waitUntilStale(registry, committed, settings), child.reload.wait)
+            yield* Effect.raceFirst(waitUntilStale(registry, committed, settings, changes), child.reload.wait)
           }
         }))
         yield* transition(child, "Unloading")
@@ -265,11 +268,11 @@ export const supervise = (
       }
       // A newer update is already queued. This load's error is logged and does not fail that update.
       if (child.reload.hasQueued) {
-        reportLoadFailure(child, exit.cause)
+        yield* reportLoadFailure(child, exit.cause)
         child.reload.carry()
         yield* transition(child, "Pending")
         return
       }
-      return yield* failAndWait(registry, child, exit.cause)
+      return yield* failAndWait(changes, child, exit.cause)
     })
   )

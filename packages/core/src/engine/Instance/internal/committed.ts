@@ -1,4 +1,4 @@
-import { Effect, Option, Stream } from "effect"
+import { Effect, Option, type Scope, Stream } from "effect"
 import * as MountSettings from "../../MountSettings.ts"
 import type { PluginService } from "../../Plugin/internal/service.ts"
 import { type RealmLabel, type Registry, ServiceNotFound } from "../../Registry/internal/core.ts"
@@ -7,6 +7,7 @@ import type { InstanceId } from "./id.ts"
 export interface CommittedEntry {
   readonly tag: PluginService<any, any>
   readonly value: unknown
+  readonly provider: Scope.Scope | undefined
   readonly generation: number
   readonly realm: RealmLabel
 }
@@ -50,7 +51,7 @@ export const snapshot = (
       const { generation } = found.value
       const value = yield* registry.get(tag, realm, { strict: true, generation })
       if (yield* registry.isTearingDown(tag, realm)) return yield* new ServiceNotFound({ key: tag.key })
-      entries.push({ tag, realm, value, generation })
+      entries.push({ tag, realm, value, generation, provider: found.value.owner?.scope })
     }
     return entries
   })

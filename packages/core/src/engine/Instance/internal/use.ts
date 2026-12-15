@@ -1,4 +1,4 @@
-import { Effect, type Scope } from "effect"
+import { Effect, Scope } from "effect"
 import * as Events from "../../Events.ts"
 import * as MountSettings from "../../MountSettings.ts"
 import type { PluginGraph, PluginNode } from "../../Plugin/internal/graph.ts"
@@ -36,7 +36,14 @@ export const mountNode = Effect.fnUntraced(function*<A>(
   const registry = yield* Registry.Registry
   const child = yield* make(options)
   const result = yield* Effect.suspend(() => attach(child)).pipe(Effect.onError(() => dispose(child)))
-  yield* Effect.forkIn(supervise(registry, child, node, options.settings, options.events), child.scope)
+  const changes = registry.watch === undefined ?
+    registry.changes :
+    yield* registry.watch((select) =>
+      node.requirements.some(({ pluginKey }) =>
+        select(child, pluginKey, MountSettings.realmFor(options.settings, pluginKey))
+      )
+    ).pipe(Effect.provideService(Scope.Scope, child.scope))
+  yield* Effect.forkIn(supervise(registry, child, node, options.settings, options.events, changes), child.scope)
   return result
 })
 

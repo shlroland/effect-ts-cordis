@@ -161,6 +161,19 @@ Object.defineProperty(Service.prototype, symbols.mergeIntercept, {
   }
 })
 
+// Context.intercept is visible in both the native mount snapshot and the Loader's
+// prototype chain. Keep its exact position there without applying a fragment twice.
+const mirrored = new WeakMap<object, MountSettings.InterceptFragment>()
+
+export const interceptLayer = (ctx: Context, name: string, settings: MountSettings.MountSettings) => {
+  const fragment = MountSettings.interceptFragments(settings, name).at(-1)!
+  const layer = Object.create(ctx[contextIntercept], {
+    [name]: { value: fragment, configurable: true, enumerable: true, writable: true }
+  })
+  mirrored.set(layer, fragment)
+  return layer
+}
+
 /**
  * Cordis `Service.resolveIntercept`: inject config (nearest admitting fiber) then
  * context intercept fragments (outer → inner). Own provisions / isolate boundaries
@@ -186,18 +199,20 @@ Object.defineProperty(Service.prototype, symbols.resolveIntercept, {
       }
     }
 
-    for (const frag of MountSettings.interceptFragments(useCtx.mountSettings, name)) {
-      fragments.push({ ...frag })
-    }
+    const native = new Set(MountSettings.interceptFragments(useCtx.mountSettings, name))
     const entryFragments: Array<Record<string, unknown>> = []
     let layers: Record<string, unknown> | null = useCtx[contextIntercept]
     while (layers !== null) {
       if (Object.hasOwn(layers, name)) {
         const fragment = layers[name]
-        if (Predicate.isObject(fragment)) entryFragments.unshift(fragment)
+        const original = mirrored.get(layers)
+        if ((original === undefined || native.delete(original)) && Predicate.isObject(fragment)) {
+          entryFragments.unshift(fragment)
+        }
       }
       layers = Object.getPrototypeOf(layers)
     }
+    for (const fragment of native) fragments.push({ ...fragment })
     fragments.push(...entryFragments)
 
     const merge = (this as any)[symbols.mergeIntercept]

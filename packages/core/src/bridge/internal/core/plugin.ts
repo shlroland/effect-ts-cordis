@@ -19,6 +19,7 @@ import {
   resolvePluginMountName
 } from "../pluginEntry.ts"
 import { withCheckContext } from "../traceable.ts"
+import { isThenable, runImmediate } from "../utils.ts"
 import { loaderMountSettings } from "./realm.ts"
 import type { Context } from "./types.ts"
 
@@ -193,7 +194,12 @@ export const createComponentRegistry = (
         ReadonlyArray<(payload: unknown) => Effect.Effect<unknown>>
       >)("internal/replace", moved)
     )
-    for (const run of runs) Effect.runSync(run(moved))
+    for (const run of runs) {
+      const result = runImmediate(run(moved))
+      if (isThenable(result)) {
+        void Promise.resolve(result).catch((error) => getCtx().logger.error(error)).catch(() => undefined)
+      }
+    }
   }
 
   const replace = (oldComponent: CordisComponent, newComponent: CordisComponent): Array<CordisFiber> => {
@@ -242,6 +248,7 @@ export const createComponentRegistry = (
       }
       Reflect.set(moved, "runtime", target)
       if (live !== undefined) {
+        live.config.generation++
         live.pendingReplacement = apply
         applyReplacement(live, Effect.runSync(moved.status))
       }

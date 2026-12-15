@@ -19,7 +19,7 @@ const setCordisUid = (fiber: Instance.Instance, uid: number | null): void => {
   })
 }
 
-type StatusListener = (fiber: Instance.Instance, oldState: number) => void
+type StatusListener = (fiber: Instance.Instance, oldState: number, active: boolean) => void
 
 const syncStatusListeners = new WeakMap<Events.Events, Array<StatusListener>>()
 
@@ -55,7 +55,7 @@ export const bindCordisStatus = (fiber: Instance.Instance, events: Events.Events
       if (to === "Disposed") setCordisUid(fiber, null)
       const oldState = fromInstanceStatus(from)
       const listeners = syncStatusListeners.get(events) ?? []
-      return listeners.map((listener) => () => listener(fiber, oldState))
+      return listeners.map((listener) => () => listener(fiber, oldState, to === "Active"))
     }
   })
 }

@@ -114,3 +114,35 @@ test("a detached fiber from a finished child cleanup joins a still-closing paren
     }
   }))
 })
+
+test("a cleanup can dispose a transitive provider without releasing it before its consumers", async () => {
+  const db = Plugin.service("test/db")<string>()
+  const store = Plugin.service("test/store")<string>()
+  const order: Array<string> = []
+  let owner!: Instance.Instance
+  const database = Plugin.effect(db, function*() {
+    owner = yield* Instance.Current
+    yield* Effect.addFinalizer(() => Effect.sync(() => order.push("db")))
+    return "db"
+  })
+  const storage = Plugin.effect(store, Plugin.dependencies({ db }), function*() {
+    yield* db
+    yield* Effect.addFinalizer(() => Effect.sync(() => order.push("store")))
+    return "store"
+  })
+  const consumer = Plugin.gen(Plugin.dependencies({ store }), function*() {
+    yield* store
+    yield* Effect.addFinalizer(() =>
+      Instance.dispose(owner).pipe(Effect.tap(() => Effect.sync(() => order.push("consumer"))))
+    )
+  })
+  await Effect.runPromise(
+    Effect.gen(function*() {
+      const root = yield* Instance.use(Plugin.mergeAll(consumer, storage, database))
+      const [first] = yield* root.children
+      yield* first!.states.pipe(Stream.filter((state) => state.status === "Active"), Stream.runHead)
+      yield* Instance.dispose(root)
+      expect(order).toEqual(["consumer", "store", "db"])
+    }).pipe(Effect.provide(Registry.layer))
+  )
+})

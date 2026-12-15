@@ -76,3 +76,25 @@ test("only own exporter levels override the default for special names", () => {
     expect(names).toEqual(["__proto__"])
   }))
 })
+
+test("rejected exporter promises cannot escape a synchronous write", async () => {
+  const logger = Effect.runSync(Logger.make())
+  const release = Promise.withResolvers<void>()
+  const seen: Array<number> = []
+  Effect.runSync(logger.addExporter({
+    async export() {
+      await release.promise
+      throw new Error("async exporter failed")
+    }
+  }))
+  Effect.runSync(logger.addExporter({
+    export: (entry) => {
+      seen.push(entry.sn)
+    }
+  }))
+  Effect.runSync(logger.write({ name: "root", type: "info", level: Logger.rank.info, args: [] }))
+  expect(seen).toEqual([1])
+  release.resolve()
+  await Bun.sleep(10)
+  expect(logger.buffer).toHaveLength(1)
+})
