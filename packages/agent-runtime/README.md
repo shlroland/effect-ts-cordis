@@ -78,3 +78,9 @@ For rules and interactive approval, install [@etsc/agent-permissions](../agent-p
 Native Sessions store optional `usage` on the completed assistant event in the same write. It contains the reported input and output token fields, the history segment ID, the normalized input message count and a SHA-256 digest of the request prefix. Missing counts stay absent. The digest includes the provider, model, reasoning effort and tool definitions. It is computed before each streaming attempt, including retries.
 
 A model-step listener can pass `step.request` and `step.previousUsage` to [TokenMeter](../token-meter/README.md). Refreshing the request updates both from the same projected history. The runtime records usage independently of the meter. Adapters without a native segment ID omit usage.
+
+## Prompt sources
+
+The native runtime exposes `step.sources` to model-step hooks. The system renderer records section offsets in the assembled string. Context providers and the Session projection identify injected text and the current summary during prompt construction. These associations use the actual message and part objects for that request. They stay out of the serialized model input, prefix digest and Session log.
+
+Use the current `step.sources` after `step.refreshRequest`. Refresh reuses the rendered system prompt and rebuilds the text associations for the new projection. See [input analysis](../token-meter/README.md#inspect-the-input).

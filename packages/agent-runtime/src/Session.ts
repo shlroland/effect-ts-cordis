@@ -155,6 +155,11 @@ export interface Session {
   ) => Effect.Effect<ReadonlyArray<ContextMessage>, SessionError>
   readonly history: Effect.Effect<ReadonlyArray<SessionEvent>, SessionError>
   readonly contextHistory: Session["history"]
+  /** Identifies a projected summary without parsing user text or reading the log twice. */
+  readonly contextProjection?: Effect.Effect<{
+    readonly history: ReadonlyArray<SessionEvent>
+    readonly summary?: SessionEvent
+  }, SessionError>
   readonly commitCompaction?: (
     snapshot: CompactionSnapshot,
     entry: CompactionCommit
@@ -193,6 +198,7 @@ export function sessionView(
 ): Session {
   const pending = Ref.makeUnsafe<ReadonlyArray<ContextMessage>>([])
   const commits = Semaphore.makeUnsafe(1)
+  const contextProjection = session.currentRecords.pipe(Effect.flatMap(projectContextHistory))
   return {
     ...session,
     enqueueContext: (message) =>
@@ -213,7 +219,8 @@ export function sessionView(
         return batch
       }))),
     history: session.currentRecords.pipe(Effect.flatMap(projectSessionHistory)),
-    contextHistory: session.currentRecords.pipe(Effect.flatMap(projectContextHistory))
+    contextProjection,
+    contextHistory: contextProjection.pipe(Effect.map(({ history }) => history))
   }
 }
 
@@ -265,7 +272,7 @@ export function projectSessionHistory(log: ReadonlyArray<SessionRecord>) {
 }
 
 export const projectContextHistory = Effect.fnUntraced(function*(log: ReadonlyArray<SessionRecord>) {
-  if (!log.some((record) => record.type === compactionRecord)) return yield* projectSessionHistory(log)
+  if (!log.some((record) => record.type === compactionRecord)) return { history: yield* projectSessionHistory(log) }
   let latest: CompactionCommit | undefined
   const settled = new Set<number>()
   let activeTurn: TurnId | undefined
@@ -307,12 +314,9 @@ export const projectContextHistory = Effect.fnUntraced(function*(log: ReadonlyAr
   const history = yield* projectSessionHistory(
     log.filter((record) => latest === undefined || record.seq > latest.coversThrough)
   )
-  return latest === undefined
-    ? history
-    : [
-      { kind: "user", text: `<history-summary>\n${latest.summary}\n</history-summary>` } satisfies SessionEvent,
-      ...history
-    ]
+  if (latest === undefined) return { history }
+  const summary: SessionEvent = { kind: "user", text: `<history-summary>\n${latest.summary}\n</history-summary>` }
+  return { history: [summary, ...history], summary }
 })
 
 function resolveRecords(state: SessionState): ReadonlyArray<SessionRecord> {

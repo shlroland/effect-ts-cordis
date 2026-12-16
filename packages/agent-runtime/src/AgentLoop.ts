@@ -4,7 +4,7 @@ import * as Uuid from "@etsc/shared/Uuid"
 import { Cause, Context, Effect, Exit, Option, Result, Schema, Semaphore, Stream } from "effect"
 import { Prompt } from "effect/ai"
 import { AgentEvents, type ModelRequestError, type ModelStep, type StepDecision } from "./AgentLoopEvents.ts"
-import { toPrompt } from "./AgentPrompt.ts"
+import { type PromptSources, renderPrompt } from "./AgentPrompt.ts"
 import { ContextMessages, contextMessagesPlugin } from "./ContextMessages.ts"
 import { Llm, LlmError, type LlmRequest, ModelLimitReason } from "./Llm.ts"
 import { type ProviderUsage, providerUsage, requestPrefix } from "./ProviderUsage.ts"
@@ -80,30 +80,42 @@ export const agentLoopPlugin = () =>
     ) {
       const onOutput = yield* TurnOutput
       const write = makeStepWriter(session, publisher, turnId, step)
-      const instructions = yield* systemPrompt.assemble({ sessionId: session.id, provider, model })
+      const context = { sessionId: session.id, provider, model }
+      const instructions = systemPrompt.render ?
+        yield* systemPrompt.render(context) :
+        { text: yield* systemPrompt.assemble(context), sections: [] }
       const stepTools = yield* tools.snapshot
       const segmentId = session.timeline?.segmentId ? yield* session.timeline.segmentId : undefined
       const buildRequest = Effect.fnUntraced(function*(drain: boolean) {
-        const history = yield* session.contextHistory
+        const projection = session.contextProjection ? yield* session.contextProjection : undefined
+        const history = projection?.history ?? (yield* session.contextHistory)
         const messages = yield* contextMessages.prepare({
           sessionId: session.id,
           history,
           ...(drain ? { inputs } : {})
         })
         const committed = yield* session.commitContext(messages, { drain })
-        const prompt = toPrompt([...history, ...committed])
+        const rendered = renderPrompt([...history, ...committed], projection?.summary)
+        const prompt = instructions.text === ""
+          ? rendered.prompt
+          : Prompt.prependSystem(rendered.prompt, instructions.text)
+        const first = prompt.content[0]
+        const sources: PromptSources = {
+          parts: rendered.parts,
+          ...(first?.role === "system" ? { system: { message: first, sections: instructions.sections } } : {})
+        }
         const request: LlmRequest = {
           provider,
           model,
           ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-          prompt: instructions === "" ? prompt : Prompt.prependSystem(prompt, instructions),
+          prompt,
           tools: stepTools.definitions
         }
         const last = history.findLast((event) => event.kind === "assistant")
         const previousUsage = segmentId !== undefined && last?.usage && !last.interrupted
           ? { segmentId, usage: last.usage }
           : undefined
-        return { request, previousUsage }
+        return { request, previousUsage, sources }
       })
       let current = yield* buildRequest(true)
       const refresh = yield* Semaphore.make(1)
@@ -112,6 +124,9 @@ export const agentLoopPlugin = () =>
         llm,
         get request() {
           return current.request
+        },
+        get sources() {
+          return current.sources
         },
         get previousUsage() {
           return current.previousUsage

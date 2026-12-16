@@ -1,6 +1,7 @@
 import { Events } from "@etsc/event"
 import type { Effect } from "effect"
 import type { AgentLoopError } from "./AgentLoop.ts"
+import type { PromptSources } from "./AgentPrompt.ts"
 import type { Llm, LlmError, LlmRequest } from "./Llm.ts"
 import type { ProviderUsage } from "./ProviderUsage.ts"
 import type { HistorySegmentId, Session, SessionError, TurnId } from "./Session.ts"
@@ -16,6 +17,7 @@ export interface ModelStep {
   readonly session: Session
   readonly llm: typeof Llm.Service
   readonly request: LlmRequest
+  readonly sources?: PromptSources
   /** Last assistant's report and the active segment for this projection. The prefix still needs validation. */
   readonly previousUsage?: UsageBaseline | undefined
   /** Re-read the Session projection with the step's original system prompt and tool snapshot. */

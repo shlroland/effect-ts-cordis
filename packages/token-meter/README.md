@@ -47,3 +47,5 @@ Call `meter.breakdown(request, baseline)` on demand. Use `measurement.total` for
 - `difference` is the full estimate minus the sum of the items. The default byte counter yields zero. A custom estimator can round or tokenize fragments differently.
 
 The report omits message bodies, arguments and results. Ordinary budget checks skip this analysis.
+
+Inside an AgentLoop hook, use `meter.breakdown(step.request, step.previousUsage, step.sources)` for finer attribution. System items can include a section name. A user message can contain separate `user`, `summary` and `context` items. Context items carry the registered provider name, such as `workspace-instructions`, `skill-catalog` or `skills`. After a request refresh, read all three fields again. Without matching source information, analysis falls back to the message and part types.

@@ -15,6 +15,7 @@ export {
   type StepDecision,
   type UsageBaseline
 } from "../AgentLoopEvents.ts"
+export type { PromptSources } from "../AgentPrompt.ts"
 export {
   type ContextChange,
   ContextMessages,
