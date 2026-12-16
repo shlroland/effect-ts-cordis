@@ -51,6 +51,8 @@ export const replayCapacity = Effect.fnUntraced(function*(
     return {
       request: row.request,
       phase,
+      available: limits.available,
+      measured: row.prefix ?? 0,
       estimate: row.estimate,
       input: row.input,
       ...compareCapacity(limits, phase, row.estimate, row.input)
@@ -58,16 +60,47 @@ export const replayCapacity = Effect.fnUntraced(function*(
   })
 })
 
+interface Observation {
+  readonly estimate: number
+  readonly input: number
+  readonly available: number
+  readonly measured?: number
+}
+
+// Only the locally estimated portion is uncertain. Keep provider-reported prefixes intact.
+export function compareAllowances(rows: ReadonlyArray<Observation>) {
+  return [1, 1.25, 1.5, 1.6, 2].map((factor) => {
+    let missed = 0
+    let premature = 0
+    let maxUnderestimate = 0
+    for (const { available, estimate, input, measured = 0 } of rows) {
+      const projected = measured + Math.ceil((estimate - measured) * factor)
+      if (projected <= available && input > available) missed++
+      if (projected > available && input <= available) premature++
+      maxUnderestimate = Math.max(maxUnderestimate, input - projected)
+    }
+    return { factor, missed, premature, maxUnderestimate }
+  })
+}
+
 if (import.meta.main) {
   const csv = await Bun.file(new URL("../../docs/long-task-deepseek-flash-c5-recheck.csv", import.meta.url)).text()
+  const { default: probe } = await import("../../docs/context-capacity-deepseek-flash.json")
   await Effect.runPromise(Effect.gen(function*() {
     for (const contextWindow of [16384, 8192]) {
       const rows = yield* replayCapacity(csv, { contextWindow, outputReserve: contextWindow / 8 }, {
         contextWindow: 32768,
         outputReserve: 1024
       })
-      yield* Console.log({ contextWindow, requests: rows.length, misses: rows.filter((row) => row.missed).length })
-      yield* Console.table(rows.filter((row) => row.missed || row.premature))
+      yield* Console.log({ dataset: "C5", contextWindow, requests: rows.length })
+      const mismatches = rows.filter((row) => row.missed || row.premature)
+      if (mismatches.length) yield* Console.table(mismatches)
+      yield* Console.table(compareAllowances(rows))
+    }
+    for (const contextWindow of [3584, probe.windowBudget.contextWindow, 5120, 6144]) {
+      const { available } = yield* inputLimits({ contextWindow, outputReserve: contextWindow / 8 })
+      yield* Console.log({ dataset: "C6", contextWindow, available, requests: probe.samples.length })
+      yield* Console.table(compareAllowances(probe.samples.map((sample) => ({ ...sample, available }))))
     }
   }))
 }

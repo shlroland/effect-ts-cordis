@@ -1,0 +1,178 @@
+{
+  "model": "deepseek-flash",
+  "windowBudget": {
+    "contextWindow": 4096,
+    "outputReserve": 512
+  },
+  "limits": {
+    "main": 8,
+    "summary": 4,
+    "timeoutMs": 300000
+  },
+  "counts": {
+    "main": 8,
+    "summary": 4
+  },
+  "statuses": [
+    200,
+    200,
+    200,
+    200,
+    200,
+    200,
+    200,
+    200,
+    200,
+    200,
+    200,
+    200
+  ],
+  "samples": [
+    {
+      "kind": "chinese",
+      "phase": "first",
+      "estimate": 2976,
+      "input": 3228,
+      "output": 20,
+      "error": -252,
+      "missed": false,
+      "withoutWarning": false,
+      "reserveAtRisk": false,
+      "premature": false
+    },
+    {
+      "kind": "chinese",
+      "phase": "summary",
+      "estimate": 3241,
+      "input": 3541,
+      "output": 81,
+      "error": -300,
+      "missed": true,
+      "withoutWarning": true,
+      "reserveAtRisk": false,
+      "premature": false
+    },
+    {
+      "kind": "chinese",
+      "phase": "after-summary",
+      "estimate": 2095,
+      "input": 2349,
+      "output": 1,
+      "error": -254,
+      "missed": false,
+      "withoutWarning": false,
+      "reserveAtRisk": false,
+      "premature": false
+    },
+    {
+      "kind": "typescript",
+      "phase": "first",
+      "estimate": 2982,
+      "input": 4132,
+      "output": 20,
+      "error": -1150,
+      "missed": true,
+      "withoutWarning": true,
+      "reserveAtRisk": true,
+      "premature": false
+    },
+    {
+      "kind": "typescript",
+      "phase": "summary",
+      "estimate": 3245,
+      "input": 4329,
+      "output": 59,
+      "error": -1084,
+      "missed": true,
+      "withoutWarning": true,
+      "reserveAtRisk": true,
+      "premature": false
+    },
+    {
+      "kind": "typescript",
+      "phase": "after-summary",
+      "estimate": 2075,
+      "input": 2917,
+      "output": 1,
+      "error": -842,
+      "missed": false,
+      "withoutWarning": false,
+      "reserveAtRisk": false,
+      "premature": false
+    },
+    {
+      "kind": "json",
+      "phase": "first",
+      "estimate": 2981,
+      "input": 4148,
+      "output": 20,
+      "error": -1167,
+      "missed": true,
+      "withoutWarning": true,
+      "reserveAtRisk": true,
+      "premature": false
+    },
+    {
+      "kind": "json",
+      "phase": "summary",
+      "estimate": 3252,
+      "input": 4768,
+      "output": 53,
+      "error": -1516,
+      "missed": true,
+      "withoutWarning": true,
+      "reserveAtRisk": true,
+      "premature": false
+    },
+    {
+      "kind": "json",
+      "phase": "after-summary",
+      "estimate": 2076,
+      "input": 2985,
+      "output": 1,
+      "error": -909,
+      "missed": false,
+      "withoutWarning": false,
+      "reserveAtRisk": false,
+      "premature": false
+    },
+    {
+      "kind": "log",
+      "phase": "first",
+      "estimate": 2986,
+      "input": 4680,
+      "output": 20,
+      "error": -1694,
+      "missed": true,
+      "withoutWarning": true,
+      "reserveAtRisk": true,
+      "premature": false
+    },
+    {
+      "kind": "log",
+      "phase": "summary",
+      "estimate": 3242,
+      "input": 4749,
+      "output": 59,
+      "error": -1507,
+      "missed": true,
+      "withoutWarning": true,
+      "reserveAtRisk": true,
+      "premature": false
+    },
+    {
+      "kind": "log",
+      "phase": "after-summary",
+      "estimate": 2081,
+      "input": 3299,
+      "output": 1,
+      "error": -1218,
+      "missed": false,
+      "withoutWarning": false,
+      "reserveAtRisk": false,
+      "premature": false
+    }
+  ],
+  "failed": [],
+  "complete": true
+}
