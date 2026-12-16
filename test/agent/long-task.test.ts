@@ -15,6 +15,17 @@ test("long task preserves early evidence across previews and repeated summaries"
   })
   const run = await Effect.runPromise(runOffline({ mode: "compact" }))
   expect(run.report).toMatchObject({ outcome: "completed", success: true, edits: 1 })
+  expect(run.report.tools).toEqual({
+    queued: 21,
+    invalid: 0,
+    unknown: 0,
+    started: 21,
+    succeeded: 20,
+    failed: 1,
+    edits: 1,
+    duplicateEdits: 0,
+    longestFailureRun: 1
+  })
   expect(run.report.commits).toBeGreaterThan(1)
   expect(run.report.summaries).toBe(run.report.commits)
   expect(run.actions).toEqual(raw.actions)

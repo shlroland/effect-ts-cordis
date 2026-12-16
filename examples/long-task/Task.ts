@@ -3,10 +3,13 @@ import {
   agentLoopPlugin,
   Agents,
   agentsPlugin,
+  decodeSessionEvent,
   Llm,
   llmPlugin,
   type LlmProvider,
+  nativeEventRecord,
   sessionManagerPlugin,
+  type SessionRecord,
   systemPromptPlugin,
   ToolError,
   Tools,
@@ -16,7 +19,7 @@ import { contextCompactionPlugin } from "@etsc/context-compaction"
 import { App, Plugin } from "@etsc/core"
 import { jsonlSessionPersistencePlugin } from "@etsc/session-persistence-jsonl"
 import { workspaceToolsPlugin } from "@etsc/workspace-tools"
-import { Deferred, Effect, FileSystem, Schema } from "effect"
+import { Deferred, Effect, FileSystem, Result, Schema } from "effect"
 
 export const lastPage = 16
 export const task =
@@ -26,6 +29,60 @@ const rules = "只许修改 config.ts。保留注释。已通过检查后禁止�
 const initial = "// 仅调整并发数\nexport const workers = 2\n"
 const expected = initial.replace("= 2", "= 6")
 const log = (page: number) => `build-${page}.log`
+
+const inputs = {
+  read: Schema.Struct({ path: Schema.String }),
+  edit: Schema.Struct({ oldText: Schema.String, newText: Schema.String }),
+  check: Schema.Struct({})
+}
+
+// Count committed starts and results, including calls that never reached an action in the fixture.
+export function toolActivity(records: ReadonlyArray<SessionRecord>) {
+  let queued = 0
+  let invalid = 0
+  let unknown = 0
+  let started = 0
+  let succeeded = 0
+  let failed = 0
+  let edits = 0
+  let consecutiveFailures = 0
+  let longestFailureRun = 0
+  for (const record of records) {
+    if (record.type !== nativeEventRecord) continue
+    const event = Result.getOrThrow(decodeSessionEvent(record.data))
+    switch (event.kind) {
+      case "tool-queued":
+        queued++
+        if (event.name === "read" || event.name === "edit" || event.name === "check") {
+          if (!Schema.is(inputs[event.name])(event.input)) invalid++
+        } else unknown++
+        break
+      case "tool-started":
+        started++
+        break
+      case "tool-result":
+        if (event.result.kind === "success") {
+          consecutiveFailures = 0
+          succeeded++
+          if (event.name === "edit") edits++
+        } else {
+          failed++
+          longestFailureRun = Math.max(longestFailureRun, ++consecutiveFailures)
+        }
+    }
+  }
+  return {
+    queued,
+    invalid,
+    unknown,
+    started,
+    succeeded,
+    failed,
+    edits,
+    duplicateEdits: Math.max(0, edits - 1),
+    longestFailureRun
+  }
+}
 
 export const fixture = Effect.fnUntraced(function*() {
   const fs = yield* FileSystem.FileSystem
@@ -51,7 +108,7 @@ export const fixture = Effect.fnUntraced(function*() {
     yield* tools.register({
       name: "read",
       description: "Read config.ts or one build-N.log in the generated project.",
-      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ path: Schema.String })),
+      inputSchema: Schema.toStandardSchemaV1(inputs.read),
       parallelSafe: true,
       run: ({ path }) =>
         Effect.gen(function*() {
@@ -71,7 +128,7 @@ export const fixture = Effect.fnUntraced(function*() {
     yield* tools.register({
       name: "edit",
       description: "Replace one exact match in config.ts.",
-      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ oldText: Schema.String, newText: Schema.String })),
+      inputSchema: Schema.toStandardSchemaV1(inputs.edit),
       run: ({ oldText, newText }) =>
         Effect.gen(function*() {
           actions.push("edit")
@@ -85,7 +142,7 @@ export const fixture = Effect.fnUntraced(function*() {
       name: "check",
       description: "Verify the configuration and project constraints.",
       jsonSchema: { type: "object", properties: {}, additionalProperties: false },
-      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+      inputSchema: Schema.toStandardSchemaV1(inputs.check),
       run: () =>
         Effect.gen(function*() {
           const actual = yield* fs.readFileString(`${cwd}/config.ts`).pipe(

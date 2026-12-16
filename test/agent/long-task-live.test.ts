@@ -41,3 +41,59 @@ test("the registered DeepSeek provider goes through the limiter and a failed cal
   expect(result.samples).toHaveLength(1)
   expect(result.samples[0]).not.toHaveProperty("input")
 })
+
+test("Responses counts rejected arguments, corrected calls and repeated writes separately", async () => {
+  const calls = [
+    { name: "read", params: {} },
+    { name: "read", params: { path: 42 } },
+    { name: "read", params: { path: "config.ts" } },
+    { name: "check", params: {} },
+    { name: "edit", params: { oldText: "= 2", newText: "= 4" } },
+    { name: "edit", params: { oldText: "= 4", newText: "= 6" } }
+  ]
+  let step = 0
+  const guard = budget(Object.assign(async () => {
+    const call = calls[step++]
+    const response = { id: `resp_${step}`, model: "deepseek-flash", created_at: 1 }
+    const event = (type: string, payload: object) => `event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`
+    const frames = [event("response.created", { response })]
+    if (call) {
+      const item = { id: `fc_${step}`, type: "function_call", call_id: "reused", name: call.name, arguments: "" }
+      const args = { item_id: item.id, output_index: 0 }
+      const json = JSON.stringify(call.params)
+      frames.push(
+        event("response.output_item.added", { output_index: 0, item }),
+        event("response.function_call_arguments.delta", { ...args, delta: json }),
+        event("response.function_call_arguments.done", { ...args, arguments: json }),
+        event("response.output_item.done", { output_index: 0, item: { ...item, arguments: json } })
+      )
+    } else {
+      frames.push(
+        event("response.output_text.delta", { item_id: "msg", output_index: 0, content_index: 0, delta: "Done" })
+      )
+    }
+    frames.push(event("response.completed", { response }))
+    return new Response(frames.join(""), { headers: { "content-type": "text/event-stream" } })
+  }, { preconnect: fetch.preconnect }))
+  const result = await Effect.runPromise(
+    runLive(guard).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({
+      DEEPSEEK_API_KEY: "test",
+      DEEPSEEK_BASE_URL: "https://example.invalid"
+    }))))
+  )
+  expect(result.tools).toEqual({
+    requested: 6,
+    queued: 6,
+    invalid: 2,
+    unknown: 0,
+    started: 4,
+    succeeded: 3,
+    failed: 3,
+    edits: 2,
+    duplicateEdits: 1,
+    longestFailureRun: 2
+  })
+  expect(result.actions).toEqual(["config.ts", "failed", "edit", "edit"])
+  expect(result.samples.map((sample) => sample.requested)).toEqual([1, 1, 1, 1, 1, 1, 0])
+  expect(result.checks.once).toBe(false)
+})

@@ -1,4 +1,5 @@
 import { AgentEvents, compactionRecord, Llm, llmPlugin, type LlmRequest, type ModelStep } from "@etsc/agent-runtime"
+import { SummaryBudget } from "@etsc/context-compaction"
 import { App, Plugin } from "@etsc/core"
 import { layer } from "@etsc/loader"
 import { TokenMeter, tokenMeterPlugin } from "@etsc/token-meter"
@@ -6,7 +7,7 @@ import { Console, Effect, Result, Stream } from "effect"
 import type { Response as AiResponse } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
 import { deepSeek } from "../chatbot/DeepSeek.ts"
-import { fixture, openTask, task } from "./Task.ts"
+import { fixture, openTask, task, toolActivity } from "./Task.ts"
 
 const limits = { main: 30, summary: 8, timeoutMs: 300000 }
 type Kind = "main" | "summary"
@@ -43,7 +44,9 @@ interface Sample {
   input?: number
   output?: number
   ms: number
+  budget?: SummaryBudget
   summaryBytes?: number
+  requested?: number
   finishReason?: string
 }
 
@@ -56,6 +59,7 @@ export const runLive = Effect.fn("longTask.live")(
     const meter = yield* registry.get(TokenMeter)
     const samples: Array<Sample> = []
     let current: ModelStep | undefined
+    let requested = 0
     const start = Effect.fnUntraced(function*(kind: Kind, request: LlmRequest) {
       const report = yield* meter.breakdown(request, kind === "main" ? current?.previousUsage : undefined).pipe(
         Effect.orDie
@@ -67,9 +71,13 @@ export const runLive = Effect.fn("longTask.live")(
         estimate: report.measurement.total,
         ms: 0
       }
+      const summaryBudget = yield* SummaryBudget
+      if (summaryBudget) sample.budget = summaryBudget
+      const before = requested
       samples.push(sample)
       const begin = performance.now()
       return (usage: AiResponse.Usage, reason: string, summary?: string) => {
+        if (kind === "main") sample.requested = requested - before
         sample.finishReason = reason
         if (summary !== undefined) sample.summaryBytes = new TextEncoder().encode(summary.trim()).length
         sample.ms = Math.round(performance.now() - begin)
@@ -93,6 +101,7 @@ export const runLive = Effect.fn("longTask.live")(
             Stream.provideService(FetchHttpClient.Fetch, guard.transport("main")),
             Stream.tap((part) =>
               Effect.sync(() => {
+                if (part.type === "tool-call" && !part.providerExecuted) requested++
                 if (part.type === "finish") finish(part.usage, part.reason)
               })
             )
@@ -106,10 +115,12 @@ export const runLive = Effect.fn("longTask.live")(
     const result = yield* agent.send(task).pipe(Effect.result)
     const reply = Result.isSuccess(result) ? result.success : ""
     const grade = yield* project.grade(reply)
-    const commits = (yield* agent.session.records).filter((r) => r.type === compactionRecord).length
+    const records = yield* agent.session.records
+    const commits = records.filter((r) => r.type === compactionRecord).length
     return {
       model,
-      version: 1,
+      version: 2,
+      tools: { requested, ...toolActivity(records) },
       estimate: "UTF-8 bytes",
       limits,
       reply,
@@ -117,6 +128,8 @@ export const runLive = Effect.fn("longTask.live")(
       counts: guard.counts,
       commits,
       ...grade,
+      taskSuccess: grade.success,
+      success: grade.success && commits > 0,
       actions: project.actions,
       samples,
       outcome: Result.isSuccess(result)

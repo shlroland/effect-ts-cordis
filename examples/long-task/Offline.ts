@@ -2,7 +2,7 @@ import { compactionRecord } from "@etsc/agent-runtime"
 import { layer } from "@etsc/loader"
 import { Console, Effect, Result, Stream } from "effect"
 import { LanguageModel, type Prompt } from "effect/ai"
-import { fixture, lastPage, openTask, type Options, task } from "./Task.ts"
+import { fixture, lastPage, openTask, type Options, task, toolActivity } from "./Task.ts"
 
 const usage = { inputTokens: {}, outputTokens: {} }
 const ticket = (text: string) => text.match(/JOB-[a-f0-9]{8}/)?.[0]
@@ -81,9 +81,17 @@ export const runOffline = Effect.fn("longTask")(
     const result = yield* agent.send(task).pipe(Effect.result)
     const reply = Result.isSuccess(result) ? result.success : ""
     const grade = yield* project.grade(reply)
-    const commits = (yield* agent.session.records).filter((r) => r.type === compactionRecord).length
+    const records = yield* agent.session.records
+    const commits = records.filter((r) => r.type === compactionRecord).length
     const outcome = Result.isFailure(result) ? result.failure.message : grade.success ? "completed" : "incomplete"
-    const report = { outcome, ...grade, requests: model.prompts.length, summaries: model.summaries.length, commits }
+    const report = {
+      outcome,
+      ...grade,
+      tools: toolActivity(records),
+      requests: model.prompts.length,
+      summaries: model.summaries.length,
+      commits
+    }
     return { report, prompts: model.prompts, actions: project.actions, ticket: project.ticket, reply }
   },
   Effect.scoped,
