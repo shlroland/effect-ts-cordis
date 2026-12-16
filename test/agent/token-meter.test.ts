@@ -16,6 +16,7 @@ const request = { provider: "test", model: "local", prompt: "hi" }
 test("standalone meter counts UTF-8 and normalizes equivalent prompts without reporting provider usage", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const meter = yield* launch()
+    expect(meter.unit).toBe("bytes")
     expect(yield* meter.estimate("")).toBe(0)
     expect(yield* meter.estimate("a中文🌱")).toBe(11)
     const base = yield* meter.measure(request)
@@ -36,6 +37,9 @@ test("each plugin uses its own estimator for both text and whole requests and ro
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const first = yield* launch({ estimate: (text) => text.includes("hi") ? 3.1 : 0 })
     const second = yield* launch()
+    expect(first.unit).toBe("tokens")
+    expect(second.unit).toBe("bytes")
+    expect((yield* launch({ unit: "bytes", estimate: (text) => Buffer.byteLength(text) })).unit).toBe("bytes")
     expect(yield* first.estimate("hi")).toBe(4)
     expect(yield* second.estimate("hi")).toBe(2)
     expect(yield* first.measure(request)).toEqual({ source: "estimated", measured: 0, estimated: 4, total: 4 })

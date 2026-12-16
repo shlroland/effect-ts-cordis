@@ -16,7 +16,11 @@ export type TokenMeasurement =
     readonly total: number
   }
 
+export type EstimateUnit = "bytes" | "tokens"
+
 export interface TokenMeterOptions {
+  /** Unit returned by a custom estimator. The built-in estimator always counts UTF-8 bytes. */
+  readonly unit?: EstimateUnit
   /** Applies to raw text and serialized requests. Defaults to the UTF-8 byte count. */
   readonly estimate?: (text: string) => number
 }
@@ -26,6 +30,7 @@ export class TokenMeterError extends Schema.TaggedError<TokenMeterError>()("Toke
 }) {}
 
 export const TokenMeter = Plugin.service("@etsc/token-meter/TokenMeter")<{
+  readonly unit: EstimateUnit
   readonly estimate: (text: string) => Effect.Effect<number, TokenMeterError>
   readonly breakdown: (
     request: LlmRequest,
@@ -51,7 +56,7 @@ const matchedInput = Effect.fnUntraced(function*(request: LlmRequest, { segmentI
   return { measured, messageCount: prefix.messageCount }
 })
 
-export const tokenMeterPlugin = ({ estimate: count = utf8Bytes }: TokenMeterOptions = {}) =>
+export const tokenMeterPlugin = ({ estimate: count = utf8Bytes, unit = "tokens" }: TokenMeterOptions = {}) =>
   Plugin.effect(TokenMeter, function*() {
     const estimate = Effect.fnUntraced(function*(text: string) {
       const value = yield* Effect.try({
@@ -110,5 +115,5 @@ export const tokenMeterPlugin = ({ estimate: count = utf8Bytes }: TokenMeterOpti
         return { measurement, fullEstimate, items, difference: fullEstimate - sum }
       }
     )
-    return { estimate, measure, breakdown }
+    return { unit: count === utf8Bytes ? "bytes" : unit, estimate, measure, breakdown }
   })

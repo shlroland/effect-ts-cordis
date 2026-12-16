@@ -1,5 +1,6 @@
 export type { TokenBreakdown, UsageItem } from "./Breakdown.ts"
 export {
+  type EstimateUnit,
   type TokenMeasurement,
   TokenMeter,
   TokenMeterError,

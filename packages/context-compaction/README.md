@@ -98,6 +98,10 @@ The default estimator deliberately overestimates common text. It is a heuristic,
 
 Output reserves describe provider configuration. They do not change provider output limits through the current `Llm` interface. Configure matching limits on the registered providers. The plugin also checks summary length after generation and rejects a truncated or oversized response.
 
+The summary prompt and output validation use the same local unit. With the default meter, a target of 1,024 means 1,024 UTF-8 bytes of trimmed text, even if the model reports fewer output tokens. With a custom token estimator the target is in tokens. This applies to each chunk and the final merge. The existing `maxSummaryTokens` option caps this local estimate.
+
+A host instrumenting `Llm.generate` can read `yield* SummaryBudget` from `@etsc/context-compaction` to inspect the current `unit`, `limit` and `stage` (`direct`, `chunk` or `merge`). The value is scoped to that call and defaults to `undefined` elsewhere.
+
 ## Compression and recovery
 
 The model receives one cumulative summary plus retained history. A subsequent compaction includes the preceding summary in its input and replaces it with a new summary. Raw records remain available through `session.records` and the current raw conversation through `session.history`.

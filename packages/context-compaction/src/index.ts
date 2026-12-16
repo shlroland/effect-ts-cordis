@@ -4,5 +4,6 @@ export {
   contextCompactionPlugin,
   contextCompactionWithMeter,
   plugin,
-  type RequestBudget
+  type RequestBudget,
+  SummaryBudget
 } from "./ContextCompaction.ts"

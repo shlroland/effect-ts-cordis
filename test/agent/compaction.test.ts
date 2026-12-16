@@ -20,7 +20,8 @@ import {
   type CompactionOptions,
   ContextCompaction,
   contextCompactionPlugin,
-  contextCompactionWithMeter
+  contextCompactionWithMeter,
+  SummaryBudget
 } from "@etsc/context-compaction"
 import { App, Plugin } from "@etsc/core"
 import { memorySessionPersistencePlugin } from "@etsc/session-persistence"
@@ -1112,7 +1113,9 @@ for (const failure of ["cancel", "timeout", "stale", "empty", "oversize"] as con
         const error = yield* Effect.flip(run)
         expect(error).toMatchObject({ reason: "context-overflow" })
         if (failure === "empty") expect(error.message).toBe("Summary is empty")
-        if (failure === "oversize") expect(error.message).toBe("Summary estimate 210 exceeds the target of 200")
+        if (failure === "oversize") {
+          expect(error.message).toBe("Summary estimate 210 exceeds the target of 200 UTF-8 bytes")
+        }
       }
       expect(yield* Deferred.isDone(entered)).toBe(true)
       expect(requests).toBe(2)
@@ -1164,6 +1167,42 @@ for (const version of [1, 2] as const) {
       expect(values(prompts[2]!)).toEqual(version === 1 ? [first, "B".repeat(900)] : ["B".repeat(900)])
       const entries = (yield* session.records).filter((record) => record.type === "plugin:etsc/context-compaction")
       expect(entries.map((record) => record.data)).toMatchObject([{ version }])
+    })))
+  })
+}
+
+for (const unit of ["bytes", "tokens"] as const) {
+  test(`the summary prompt and validation share the ${unit} limit independently of reported output tokens`, async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { session, compact, llm } = yield* setup({
+        ...(unit === "tokens" ? { estimate: (text: string) => Array.from(text).length } : {}),
+        keepRecentTurns: 0
+      })
+      yield* addTurn(session, "构建日志".repeat(100))
+      const before = yield* session.records
+      const exact = unit === "bytes" ? "界".repeat(65) + "🌱a" : "界".repeat(199) + "🌱"
+      let response = exact + "b"
+      const model = yield* makeModel({
+        generateText: ({ prompt }) =>
+          Effect.gen(function*() {
+            expect(yield* SummaryBudget).toEqual({ unit, limit: 200, stage: "direct" })
+            expect(JSON.stringify(prompt)).toContain(unit === "bytes" ? "200 UTF-8 bytes" : "200 tokens")
+            return [{ type: "text", text: response }, {
+              type: "finish",
+              reason: "stop",
+              usage: { inputTokens: {}, outputTokens: { total: 17 } }
+            }]
+          })
+      })
+      yield* llm.registerProvider("summary", () => Effect.succeed(model))
+      expect((yield* Effect.flip(compact.compact(session, request, budget))).message).toContain("201 exceeds")
+      expect(yield* session.records).toEqual(before)
+      response = exact
+      expect(yield* compact.compact(session, request, budget)).toMatchObject({
+        kind: "committed",
+        commit: { summary: exact }
+      })
+      expect(yield* SummaryBudget).toBeUndefined()
     })))
   })
 }

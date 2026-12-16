@@ -31,9 +31,11 @@ The previous output total may include reasoning omitted from the next prompt. Th
 
 The default counts UTF-8 bytes to preserve the existing [compaction budget](../context-compaction/README.md). This heuristic can overestimate text and cannot predict provider-specific media costs. Use provider usage for billing.
 
+`meter.unit` describes the local estimator. The default is `"bytes"`. A hybrid measurement still combines a provider-reported token count with a local estimate for new input. Use `measurement.source` and the separate `measured` and `estimated` fields to distinguish them.
+
 ## Supply an estimator
 
-Pass `tokenMeterPlugin({ estimate })` a synchronous function from string to number. The meter rounds fractions up. Negative, nonfinite and unsafe counts, thrown exceptions and request serialization failures produce a typed `TokenMeterError`. The meter retains no request history.
+Pass `tokenMeterPlugin({ estimate })` a synchronous function from string to number. A custom estimator defaults to `"tokens"`. Pass `unit: "bytes"` with a custom byte counter. Setting a unit alone does not change the built-in UTF-8 estimator. The meter rounds fractions up. Negative, nonfinite and unsafe counts, thrown exceptions and request serialization failures produce a typed `TokenMeterError`. The meter retains no request history.
 
 When the application already loads `contextCompactionPlugin(options)` or the compaction TOML entry, that plugin supplies TokenMeter. Retrieve it from the Registry. To share an independently mounted meter, use [contextCompactionWithMeter](../context-compaction/README.md#share-a-token-meter).
 
