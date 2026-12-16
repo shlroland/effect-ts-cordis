@@ -1,4 +1,5 @@
 import { compactionRecord } from "@etsc/agent-runtime"
+import { SummaryBudget } from "@etsc/context-compaction"
 import { layer } from "@etsc/loader"
 import { Console, Effect, Result, Stream } from "effect"
 import { LanguageModel, type Prompt } from "effect/ai"
@@ -51,12 +52,28 @@ function decide(prompt: Prompt.Prompt) {
   return [{ type: "text-delta", id: "answer", delta: reply } as const]
 }
 
-export function offline(omit = false) {
+// Independent of the local estimator. C5 observed about 1,206 tokens per log including its tool call.
+function simulatedInput(prompt: Prompt.Prompt, logCost: number) {
+  const logs = prompt.content.filter((message) =>
+    message.role === "tool" &&
+    message.content.some((part) =>
+      part.type === "tool-result" && typeof part.result === "string" && part.result.includes("inspected=")
+    )
+  ).length
+  return 532 + logs * logCost
+}
+
+export function offline(omit = false, logCost?: number) {
   const prompts: Array<Prompt.Prompt> = []
   const summaries: Array<string> = []
+  const inputs: Array<number> = []
+  const cuts: Array<number> = []
+  const stages: Array<SummaryBudget["stage"]> = []
   const responses: Parameters<typeof LanguageModel.make>[0] = {
     generateText: ({ prompt }) =>
-      Effect.sync(() => {
+      Effect.map(SummaryBudget, (budget) => {
+        if (budget) stages.push(budget.stage)
+        cuts.push(prompts.length)
         const text = summarize(JSON.stringify(prompt), omit)
         summaries.push(text)
         return [{ type: "text", text }, { type: "finish", reason: "stop", usage }]
@@ -64,19 +81,22 @@ export function offline(omit = false) {
     streamText: ({ prompt }) => {
       prompts.push(prompt)
       const parts = decide(prompt)
+      const total = logCost === undefined ? undefined : simulatedInput(prompt, logCost)
+      if (total !== undefined) inputs.push(total)
+      const reported = total === undefined ? usage : { inputTokens: { total }, outputTokens: {} }
       return Stream.fromIterable([
         ...parts,
-        { type: "finish", reason: parts[0]?.type === "tool-call" ? "tool-calls" : "stop", usage } as const
+        { type: "finish", reason: parts[0]?.type === "tool-call" ? "tool-calls" : "stop", usage: reported } as const
       ])
     }
   }
-  return { prompts, summaries, responses, provider: () => LanguageModel.make(responses) }
+  return { prompts, summaries, inputs, cuts, stages, responses, provider: () => LanguageModel.make(responses) }
 }
 
 export const runOffline = Effect.fn("longTask")(
-  function*(options: Options & { omit?: boolean }) {
+  function*(options: Options & { omit?: boolean; logCost?: number }) {
     const project = yield* fixture()
-    const model = offline(options.omit)
+    const model = offline(options.omit, options.logCost)
     const { agent } = yield* openTask(project, model.provider, { ...options, reverseReads: true })
     const result = yield* agent.send(task).pipe(Effect.result)
     const reply = Result.isSuccess(result) ? result.success : ""
@@ -92,7 +112,15 @@ export const runOffline = Effect.fn("longTask")(
       summaries: model.summaries.length,
       commits
     }
-    return { report, prompts: model.prompts, actions: project.actions, ticket: project.ticket, reply }
+    return {
+      report,
+      prompts: model.prompts,
+      inputs: model.inputs,
+      stages: model.stages,
+      actions: project.actions,
+      ticket: project.ticket,
+      reply
+    }
   },
   Effect.scoped,
   Effect.provide(layer)

@@ -147,32 +147,7 @@ test("reported log costs leave room for more than one step after each intra-turn
   await Effect.runPromise(
     Effect.scoped(Effect.gen(function*() {
       const project = yield* fixture()
-      const model = offline()
-      const cuts: Array<number> = []
-      const inputs: Array<number> = []
-      const provider = () =>
-        LanguageModel.make({
-          generateText: (request) => {
-            cuts.push(inputs.length)
-            return model.responses.generateText(request)
-          },
-          streamText: (request) => {
-            // C5 observed about 1,206 input tokens per log, including its tool call.
-            const logs = request.prompt.content.filter((message) =>
-              message.role === "tool" &&
-              message.content.some((part) =>
-                part.type === "tool-result" && typeof part.result === "string" && part.result.includes("inspected=")
-              )
-            ).length
-            const total = 532 + logs * 1206
-            inputs.push(total)
-            return model.responses.streamText(request).pipe(
-              Stream.map((part) =>
-                part.type === "finish" ? { ...part, usage: { inputTokens: { total }, outputTokens: {} } } : part
-              )
-            )
-          }
-        })
+      const { provider, cuts, inputs } = offline(false, 1206)
       const { agent } = yield* openTask(project, provider, { mode: "compact" })
       const reply = yield* agent.send(task)
       expect((yield* project.grade(reply)).success).toBe(true)

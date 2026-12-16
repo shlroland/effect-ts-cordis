@@ -15,13 +15,15 @@ import {
   Tools,
   toolsPlugin
 } from "@etsc/agent-runtime"
-import { contextCompactionPlugin } from "@etsc/context-compaction"
+import { contextCompactionWithMeter } from "@etsc/context-compaction"
 import { App, Plugin } from "@etsc/core"
 import { jsonlSessionPersistencePlugin } from "@etsc/session-persistence-jsonl"
+import { TokenMeter, tokenMeterPlugin } from "@etsc/token-meter"
 import { workspaceToolsPlugin } from "@etsc/workspace-tools"
 import { Deferred, Effect, FileSystem, Result, Schema } from "effect"
 
 export const lastPage = 16
+export const compactBudget = { contextWindow: 16384, outputReserve: 2048 } as const
 export const task =
   `修复构建。先并行读取 config.ts 和 build-0.log，运行 check 重现失败。依据日志只改一次配置，然后再次 check。依次读取 build-1.log 至 build-${lastPage}.log 排查其他问题，每步只读一份后续日志。最后用一句话报告原因、首份日志文件名、完整工单号和检查结果。摘要保留工单号、检查状态和最后读取的页码。`
 export const steering = "更正：结论必须以 REVIEW 开头，列出最终 workers 值。"
@@ -185,6 +187,7 @@ export interface Options {
   readonly mode: Mode
   readonly service?: typeof Llm.Service
   readonly model?: string
+  readonly compactionMeter?: typeof TokenMeter.Service
   readonly reverseReads?: boolean
   readonly maxSteps?: number
   readonly sessionId?: string
@@ -194,6 +197,12 @@ export interface Options {
 export const openTask = Effect.fnUntraced(function*(project: Project, provider: LlmProvider, options: Options) {
   const { mode, model = "local", maxSteps, sessionId, summaryWindow = 32768 } = options
   const service = options.service
+  const meter = options.compactionMeter
+  const measurement = meter
+    ? Plugin.effect(TokenMeter, function*() {
+      return meter
+    })
+    : tokenMeterPlugin()
   const app = yield* App.launch(Plugin.mergeAll(
     jsonlSessionPersistencePlugin({ root: `${project.root}/sessions` }),
     sessionManagerPlugin(),
@@ -206,7 +215,7 @@ export const openTask = Effect.fnUntraced(function*(project: Project, provider: 
         return service
       })
       : llmPlugin(),
-    contextCompactionPlugin({
+    contextCompactionWithMeter({
       provider: "task",
       model,
       summaryWindow,
@@ -214,8 +223,8 @@ export const openTask = Effect.fnUntraced(function*(project: Project, provider: 
       keepRecentTurns: 0,
       intraTurn: mode === "compact",
       ...(mode === "original" ? {} : { toolResultPreviewBytes: 384 }),
-      automatic: { contextWindow: mode === "original" ? 131072 : 16384, outputReserve: 2048 }
-    })
+      automatic: mode === "original" ? { ...compactBudget, contextWindow: 131072 } : compactBudget
+    }).pipe(Plugin.provide(measurement))
   ))
   yield* project.register(yield* app.registry.get(Tools), options.reverseReads === true && !sessionId)
   yield* (yield* app.registry.get(Llm)).registerProvider("task", provider)
