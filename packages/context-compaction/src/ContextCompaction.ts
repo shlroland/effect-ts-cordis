@@ -313,7 +313,7 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
       if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < minPreviewBytes)) {
         return yield* invalid(`toolResultPreviewBytes must be at least ${minPreviewBytes}`)
       }
-      const pruner = limit === undefined ? undefined : makePruner(meter, limit, threshold)
+      const pruner = limit === undefined ? undefined : makePruner(meter, limit, threshold, options.intraTurn === true)
       const compactStep = (step: ModelStep) =>
         execute(step.session, step.request, automatic, pruner?.current(step.session), options.intraTurn === true)
       const attempted = new WeakSet<ModelStep>()

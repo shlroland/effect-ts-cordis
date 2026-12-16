@@ -3,7 +3,7 @@ import { Effect } from "effect"
 import { runOffline } from "../../examples/long-task/Offline.ts"
 import { steering, task } from "../../examples/long-task/Task.ts"
 
-test("long task preserves early evidence across previews and repeated summaries", async () => {
+test("intra-turn summaries retain evidence from the middle of the first result", async () => {
   const raw = await Effect.runPromise(runOffline({ mode: "original" }))
   expect(raw.report).toMatchObject({ outcome: "completed", success: true, edits: 1, commits: 0 })
   const previews = await Effect.runPromise(runOffline({ mode: "previews" }))
@@ -32,7 +32,9 @@ test("long task preserves early evidence across previews and repeated summaries"
   expect(run.actions.slice(0, 5)).toEqual(["build-0.log", "config.ts", "failed", "edit", "passed"])
   expect(run.reply).toContain(run.ticket)
   const inputs = run.prompts.map((prompt) => JSON.stringify(prompt))
-  expect(inputs.some((input) => input.includes("omitted") && !input.includes(run.ticket))).toBe(true)
+  const firstRead = inputs.findIndex((input) => input.includes(run.ticket))
+  expect(firstRead).toBeGreaterThan(0)
+  for (const input of inputs.slice(firstRead)) expect(input).toContain(run.ticket)
   for (const [step, input] of inputs.entries()) {
     expect(input.split(task)).toHaveLength(2)
     expect(input.split(steering)).toHaveLength(step ? 2 : 1)

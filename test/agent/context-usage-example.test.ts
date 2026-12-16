@@ -107,7 +107,9 @@ test("a 24-call turn needs intra-turn compaction and preserves a contiguous suff
       expect(text.split("<history-summary>")).toHaveLength(calls.length < step ? 2 : 1)
     }
   }))
-  expect(run).toMatchObject({ requests: 25, executions: 24, commits: 6, outcome: "Done" })
+  expect(run).toMatchObject({ requests: 25, executions: 24, outcome: "Done" })
+  expect(run.commits).toBeGreaterThan(1)
+  expect(run.steps.every((step) => step.previews.length === 0)).toBe(true)
   expect(run.steps).toHaveLength(25)
   expect(run.steps.every((step) => step.total <= 13516)).toBe(true)
   expect(run.summaries).toBeGreaterThan(run.commits)

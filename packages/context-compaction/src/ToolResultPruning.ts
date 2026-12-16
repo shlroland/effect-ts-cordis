@@ -1,4 +1,4 @@
-import type { HistorySegmentId, ModelStep, Session } from "@etsc/agent-runtime"
+import { type HistorySegmentId, type ModelStep, scanCompactionHistory, type Session } from "@etsc/agent-runtime"
 import type { TokenMeter, UsageItem } from "@etsc/token-meter"
 import { Effect, Schema } from "effect"
 import { Prompt } from "effect/ai"
@@ -71,7 +71,7 @@ export function candidates(prompt: Prompt.Prompt, items: ReadonlyArray<UsageItem
 
 export const minPreviewBytes = markerBytes + 8
 
-export function makePruner(meter: typeof TokenMeter.Service, limit: number, threshold: number) {
+export function makePruner(meter: typeof TokenMeter.Service, limit: number, threshold: number, intraTurn: boolean) {
   const cache = new WeakMap<Session, { segmentId: HistorySegmentId; previews: ReadonlyMap<number, Schema.Json> }>()
   const restore = Effect.fnUntraced(function*(step: ModelStep) {
     const saved = cache.get(step.session)
@@ -98,6 +98,17 @@ export function makePruner(meter: typeof TokenMeter.Service, limit: number, thre
     const apply = step.setToolResultPreviews
     if (!segment || !records?.size || !apply) return false
     const segmentId = yield* segment
+    // Keep unfinished work available to the model until a summary covers the original records.
+    let through = Infinity
+    if (intraTurn) {
+      const { turns, visible } = yield* scanCompactionHistory(yield* step.session.currentRecords)
+      const completed = turns.findLast((seq) => {
+        const event = visible.get(seq)
+        return event?.kind === "turn-ended" && event.status === "completed"
+      })
+      if (completed === undefined) return false
+      through = completed
+    }
     const report = yield* meter.breakdown(step.request, step.previousUsage, step.sources)
     const ordered = candidates(Prompt.make(step.request.prompt), report.items)
     const original = cache.get(step.session)?.previews
@@ -106,7 +117,7 @@ export function makePruner(meter: typeof TokenMeter.Service, limit: number, thre
     let total = report.measurement.total
     for (const { part } of ordered) {
       const seq = records.get(part)
-      if (seq === undefined || previews.has(seq)) continue
+      if (seq === undefined || seq > through || previews.has(seq)) continue
       const preview = previewResult(part.name, part.result, limit)
       if (preview === undefined) continue
       previews.set(seq, preview)

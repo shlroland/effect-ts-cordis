@@ -787,6 +787,7 @@ test("pruning survives a refresh and a later step but rollback invalidates the s
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { session, loop, llm, events } = yield* setup({
       automatic: { contextWindow: 8000, outputReserve: 0, safetyMargin: 0 },
+      intraTurn: true,
       toolResultPreviewBytes: 256
     })
     const old = "old".repeat(1000)
