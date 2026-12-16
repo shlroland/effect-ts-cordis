@@ -1206,3 +1206,64 @@ for (const unit of ["bytes", "tokens"] as const) {
     })))
   })
 }
+
+test("a failed mixed-language chunk or merge publishes nothing and the same history can be retried", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm, loop } = yield* setup({
+      keepRecentTurns: 0,
+      summaryWindow: 32768,
+      summaryOutputReserve: 1024,
+      maxSummaryTokens: 1024
+    })
+    yield* addTurn(session, "日志 build-0.log 🌱 ".repeat(950))
+    const before = yield* session.records
+    const attempts: Array<SummaryBudget> = []
+    let fault: "chunk" | "merge" | "length" | "none" = "chunk"
+    const summary = yield* makeModel({
+      generateText: ({ prompt }) =>
+        Effect.gen(function*() {
+          const current = yield* SummaryBudget
+          if (!current) return yield* Effect.die("Missing summary budget")
+          attempts.push(current)
+          expect(current.unit).toBe("bytes")
+          expect(JSON.stringify(prompt)).toContain(`${current.limit} UTF-8 bytes`)
+          expect(JSON.stringify(prompt)).not.toMatch(/\\u[dD][89a-fA-F][a-fA-F0-9]{2}/)
+          const oversized = current.stage === fault && attempts.length > 1
+          const text = oversized ? "中".repeat(342) : current.stage === "merge" ? "已修复 JOB-1234" : "工单 JOB-1234"
+          return [{ type: "text", text }, {
+            type: "finish",
+            reason: fault === "length" && current.stage === "merge" ? "length" : "stop",
+            usage: { inputTokens: { total: 9962 }, outputTokens: { total: 371 } }
+          }]
+        })
+    })
+    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    for (const failure of ["chunk", "merge", "length"] as const) {
+      fault = failure
+      attempts.length = 0
+      const error = yield* Effect.flip(compact.compact(session, request, budget))
+      expect(error.message).toBe(
+        failure === "length"
+          ? "Summary stopped with reason: length"
+          : "Summary estimate 1026 exceeds the target of 1024 UTF-8 bytes"
+      )
+      expect(attempts.map((item) => item.stage)).toEqual(
+        failure === "chunk" ? ["chunk", "chunk"] : ["chunk", "chunk", "merge"]
+      )
+      expect(yield* session.records).toEqual(before)
+      expect(yield* session.contextHistory).toEqual(yield* session.history)
+    }
+    fault = "none"
+    expect(yield* compact.compact(session, request, budget)).toMatchObject({
+      kind: "committed",
+      commit: { summary: "已修复 JOB-1234" }
+    })
+    expect(yield* session.records).toHaveLength(before.length + 1)
+    const main = yield* summaryModel("Done", (prompt) => {
+      expect(JSON.stringify(prompt)).toContain("已修复 JOB-1234")
+      expect(JSON.stringify(prompt)).not.toContain("日志 build-0.log")
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    expect(yield* loop.runTurn({ ...selection, session, text: "继续" })).toBe("Done")
+  })))
+})
