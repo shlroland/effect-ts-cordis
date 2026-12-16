@@ -11,6 +11,7 @@ import * as Uuid from "@etsc/shared/Uuid"
 import { Clock, Effect, Exit, Ref, Result, Schema, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
 import { CompactionCommit, compactionRecord, type CompactionSnapshot } from "./ContextCompaction.ts"
 import { ModelLimitReason } from "./Llm.ts"
+import { ProviderUsage } from "./ProviderUsage.ts"
 import { readMessageRecord } from "./SessionHistory.ts"
 
 export { HistorySegmentId } from "@etsc/session-persistence"
@@ -61,6 +62,7 @@ const Event = Schema.Union([
     kind: Schema.Literal("assistant"),
     text: Schema.String,
     content: Schema.optionalKey(AssistantContent),
+    usage: Schema.optionalKey(ProviderUsage),
     interrupted: Schema.optionalKey(Schema.Literal(true)),
     calls: Schema.optionalKey(Schema.Array(AssistantToolCall))
   }),
@@ -138,6 +140,7 @@ export interface Session {
   readonly append: (event: SessionEvent, notify?: NotifyCommit) => Effect.Effect<void, SessionError>
   /** Absent on backends without native history segments. */
   readonly timeline?: {
+    readonly segmentId?: Effect.Effect<HistorySegmentId>
     readonly snapshot: Effect.Effect<SessionSnapshot, SessionError>
     readonly onSegmentChange: (
       notify: SegmentListener
@@ -517,6 +520,7 @@ const makeSession = Effect.fnUntraced(function*(log: SessionLog) {
     appendEvent,
     append: (event, notify) => appendEvent(nativeEventRecord, event, undefined, notify),
     timeline: {
+      segmentId: snapshot.pipe(Effect.map((state) => state.currentSegmentId)),
       snapshot: snapshot.pipe(Effect.flatMap(Effect.fnUntraced(function*(state) {
         const log = currentRecords(state)
         const history = yield* projectSessionHistory(log)

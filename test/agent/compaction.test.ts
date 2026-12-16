@@ -5,6 +5,7 @@ import {
   Llm,
   llmPlugin,
   type LlmRequest,
+  requestPrefix,
   type Session,
   SessionManager,
   sessionManagerPlugin,
@@ -208,6 +209,32 @@ test("manual compaction merges old summaries, retains raw history, drives model 
   })))
 })
 
+test("summary requests omit provider metadata even when only partial usage was reported", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm, loop } = yield* setup({ keepRecentTurns: 0 })
+    const main = yield* makeModel({
+      generateText: () =>
+        Effect.succeed([
+          { type: "text", text: "Original answer" },
+          { type: "finish", reason: "stop", usage: { inputTokens: { total: -1 }, outputTokens: { reasoning: 0 } } }
+        ])
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* loop.runTurn({ ...selection, session, text: "A".repeat(500) })
+    expect((yield* session.history).at(-1)).toMatchObject({
+      usage: { inputTokens: {}, outputTokens: { reasoning: 0 } }
+    })
+    const summary = yield* summaryModel("Goal", (prompt) => {
+      const input = JSON.stringify(prompt)
+      expect(input).toContain("Original answer")
+      expect(input).not.toContain("outputTokens")
+      expect(input).not.toContain("digest")
+    })
+    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    expect((yield* compact.compact(session, request, budget)).kind).toBe("committed")
+  })))
+})
+
 test("oversized history uses bounded fragments and commits only one summary", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { session, compact, llm } = yield* setup()
@@ -269,6 +296,7 @@ test("overflow recovery retries the same step once without duplicating the input
     yield* addTurn(session, "A".repeat(500))
     yield* addTurn(session, "B")
     let calls = 0
+    let retryPrompt: Prompt.Prompt | undefined
     const main = yield* makeModel({
       generateText: ({ prompt }) =>
         Effect.gen(function*() {
@@ -281,7 +309,12 @@ test("overflow recovery retries the same step once without duplicating the input
             })
           }
           expect(JSON.stringify(prompt)).toContain("Previous work")
-          return [{ type: "text", text: "Recovered" }]
+          retryPrompt = prompt
+          return [{ type: "text", text: "Recovered" }, {
+            type: "finish",
+            reason: "stop",
+            usage: { inputTokens: { total: 42 }, outputTokens: {} }
+          }]
         })
     })
     yield* llm.registerProvider("main", () => Effect.succeed(main))
@@ -289,6 +322,12 @@ test("overflow recovery retries the same step once without duplicating the input
       "Recovered"
     )
     expect(calls).toBe(2)
+    const prefix = yield* requestPrefix({ ...selection, prompt: retryPrompt! })
+    expect(prefix).toBeDefined()
+    expect((yield* session.history).at(-1)).toMatchObject({
+      kind: "assistant",
+      usage: { ...prefix, inputTokens: { total: 42 }, outputTokens: {} }
+    })
     expect((yield* session.history).filter((e) => e.kind === "user" && e.text === "Continue")).toHaveLength(1)
   })))
 })

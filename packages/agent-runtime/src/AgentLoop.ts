@@ -7,6 +7,7 @@ import { AgentEvents, type ModelRequestError, type ModelStep, type StepDecision 
 import { toPrompt } from "./AgentPrompt.ts"
 import { ContextMessages, contextMessagesPlugin } from "./ContextMessages.ts"
 import { Llm, LlmError, type LlmRequest, ModelLimitReason } from "./Llm.ts"
+import { type ProviderUsage, providerUsage, requestPrefix } from "./ProviderUsage.ts"
 import type { RuntimeEvent } from "./RuntimeEvent.ts"
 import {
   type Session,
@@ -172,8 +173,12 @@ export const agentLoopPlugin = () =>
         )
       })
 
-      const consume = Effect.suspend(() =>
-        llm.stream(request).pipe(
+      const segmentId = session.timeline?.segmentId ? yield* session.timeline.segmentId : undefined
+      const consume = Effect.gen(function*() {
+        const attempt = request
+        const prefix = segmentId === undefined ? undefined : yield* requestPrefix(attempt)
+        let usage: ProviderUsage | undefined
+        yield* llm.stream(attempt).pipe(
           Stream.runForEach(Effect.fnUntraced(function*(part) {
             switch (part.type) {
               case "text-delta":
@@ -206,11 +211,15 @@ export const agentLoopPlugin = () =>
                 break
               case "finish":
                 finished = true
+                if (segmentId !== undefined && prefix !== undefined) {
+                  usage = providerUsage(segmentId, prefix, part.usage)
+                }
                 break
             }
           }))
         )
-      )
+        return usage
+      })
       const recoverableConsume = consume.pipe(Effect.catchTag(
         "LlmError",
         Effect.fnUntraced(function*(error) {
@@ -233,9 +242,9 @@ export const agentLoopPlugin = () =>
         yield* batch.join
       })
       return yield* Effect.gen(function*() {
-        yield* Effect.raceFirst(
+        const usage = yield* Effect.raceFirst(
           recoverableConsume.pipe(
-            Effect.andThen(finish),
+            Effect.tap(() => finish),
             Effect.onError(() => batch.stop)
           ),
           batch.awaitFailure
@@ -245,7 +254,12 @@ export const agentLoopPlugin = () =>
         if (calls.size === 0 && text === "") {
           return yield* new AgentLoopError({ message: "Model returned no reply" })
         }
-        yield* write.assistant({ kind: "assistant", text, ...(content.length > 0 ? { content } : {}) }).pipe(
+        yield* write.assistant({
+          kind: "assistant",
+          text,
+          ...(content.length > 0 ? { content } : {}),
+          ...(usage === undefined ? {} : { usage })
+        }).pipe(
           Effect.tap(() =>
             Effect.sync(() => {
               committed = true

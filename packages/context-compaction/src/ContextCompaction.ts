@@ -17,7 +17,7 @@ import {
 import { Events, Plugin } from "@etsc/core"
 import * as Uuid from "@etsc/shared/Uuid"
 import { TokenMeter, type TokenMeterOptions, tokenMeterPlugin } from "@etsc/token-meter"
-import { Effect, Fiber, Result, Schema } from "effect"
+import { Effect, Fiber, Result, Schema, Struct } from "effect"
 import { Prompt } from "effect/ai"
 
 const RequestBudget = Schema.Struct({
@@ -143,6 +143,8 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
             ? { kind: event.kind, messages: event.messages.map(({ text }) => ({ text })) }
             : event.kind === "context"
             ? { kind: event.kind, text: event.text }
+            : event.kind === "assistant"
+            ? Struct.omit(event, ["usage"])
             : event
           turnRecords.push(`Record ${record.seq}: ${JSON.stringify(visible)}`)
           if (event.kind === "assistant") {

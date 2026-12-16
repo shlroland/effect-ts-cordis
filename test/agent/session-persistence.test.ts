@@ -51,6 +51,64 @@ outputReserve = 200`
   return { profile: { profileDir, installAnchor }, root }
 })
 
+test("a completed assistant round-trips usage in the same JSONL record and keeps it out of prompts", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { profile } = yield* makeProfile("none")
+      const usage = {
+        inputTokens: { total: 12000, uncached: 8900, cacheRead: 3000, cacheWrite: 100 },
+        outputTokens: { total: 55, text: 5, reasoning: 50 }
+      }
+      const saved = yield* Effect.scoped(Effect.gen(function*() {
+        const { launched } = yield* boot(profile)
+        const llm = yield* launched.registry.get(Llm)
+        const model = yield* LanguageModel.make({
+          generateText: () => Effect.die("Expected a streaming request"),
+          streamText: () =>
+            Stream.make(
+              { type: "text-delta", id: "reply", delta: "Done" },
+              { type: "finish", reason: "stop", usage }
+            )
+        })
+        yield* llm.registerProvider("test", () => Effect.succeed(model))
+        const agent = yield* (yield* launched.registry.get(Agents)).create({ provider: "test", model: "test" })
+        expect(yield* agent.send("Begin")).toBe("Done")
+        const records = yield* agent.session.records
+        expect(records).toHaveLength(4)
+        expect(records[2]?.data).toMatchObject({
+          kind: "assistant",
+          usage: {
+            ...usage,
+            segmentId: (yield* agent.session.historyState).currentSegmentId,
+            messageCount: 1,
+            digest: expect.stringMatching(/^[a-f0-9]{64}$/)
+          }
+        })
+        return { id: agent.session.id, records }
+      }))
+      const { launched } = yield* boot(profile)
+      const llm = yield* launched.registry.get(Llm)
+      const model = yield* LanguageModel.make({
+        generateText: () => Effect.die("Expected a streaming request"),
+        streamText: ({ prompt }) => {
+          expect(JSON.stringify(prompt)).not.toContain("inputTokens")
+          expect(prompt.content).toHaveLength(3)
+          return modelStream(Effect.succeed([{ type: "text-delta", id: "reply", delta: "Continued" }]))
+        }
+      })
+      yield* llm.registerProvider("test", () => Effect.succeed(model))
+      const agent = yield* (yield* launched.registry.get(Agents)).create({
+        provider: "test",
+        model: "test",
+        sessionId: saved.id
+      })
+      expect(yield* agent.session.records).toEqual(saved.records)
+      expect(yield* agent.send("Continue")).toBe("Continued")
+      expect((yield* agent.session.history).at(-1)).not.toHaveProperty("usage")
+    })).pipe(Effect.provide(layer))
+  )
+})
+
 test("failed model responses survive reopening without replaying partial output or pending tool calls", async () => {
   await Effect.runPromise(
     Effect.scoped(Effect.gen(function*() {
@@ -67,7 +125,7 @@ test("failed model responses survive reopening without replaying partial output 
           inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
           run: () => Effect.sync(() => ++executions)
         })
-        const usage = { inputTokens: {}, outputTokens: {} }
+        const usage = { inputTokens: { total: 100 }, outputTokens: { total: 9 } }
         const overflow = new AiError.AiError({
           module: "test",
           method: "streamText",

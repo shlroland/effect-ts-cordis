@@ -55,6 +55,7 @@ export {
 } from "./ContextMessages.ts"
 export { type Inbox, type InboxTarget, makeInbox, type PendingMessage, PendingMessageId } from "./Inbox.ts"
 export { Llm, LlmError, llmPlugin, type LlmProvider, type LlmRequest, type LlmResponse } from "./Llm.ts"
+export { ProviderUsage, requestPrefix } from "./ProviderUsage.ts"
 export { RuntimeEvent } from "./RuntimeEvent.ts"
 export {
   ContextMessage,

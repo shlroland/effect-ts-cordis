@@ -440,7 +440,10 @@ for (const kind of ["turn-started", "tool-started", "tool-result", "assistant", 
       const { agents, loop, tools } = yield* setup(() =>
         kind === "tool-started" || kind === "tool-result"
           ? modelStream(Effect.succeed([call("test")]))
-          : reply("output")
+          : Stream.make(
+            { type: "text-delta", id: "reply", delta: "output" },
+            { type: "finish", reason: "stop", usage: { inputTokens: { total: 123 }, outputTokens: {} } }
+          )
       )
       let executions = 0
       yield* tools.register({
@@ -477,6 +480,7 @@ for (const kind of ["turn-started", "tool-started", "tool-result", "assistant", 
         ])
         expect(events.at(-1)).toMatchObject({ kind: "turn-ended", status: "failed" })
       } else if (kind === "assistant") {
+        expect(JSON.stringify(yield* agent.session.records)).not.toContain("inputTokens")
         expect(events.filter((event) => event.kind === "assistant-committed")).toMatchObject([
           { status: "incomplete", reason: "failed", text: "output" }
         ])
