@@ -12,15 +12,15 @@ import { fixture, openTask, task, toolActivity } from "./Task.ts"
 const limits = { main: 30, summary: 8, timeoutMs: 300000 }
 type Kind = "main" | "summary"
 
-export function budget(send = globalThis.fetch) {
+export function budget(send = globalThis.fetch, caps = limits) {
   const statuses: Array<number> = []
   const counts = { main: 0, summary: 0 }
-  const deadline = performance.now() + limits.timeoutMs
+  const deadline = performance.now() + caps.timeoutMs
   const transport = (kind: Kind): typeof fetch =>
     Object.assign(
       async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
         const left = Math.ceil(deadline - performance.now())
-        if (left <= 0 || counts[kind] >= limits[kind]) throw new Error("Long task request budget exhausted")
+        if (left <= 0 || counts[kind] >= caps[kind]) throw new Error("Long task request budget exhausted")
         counts[kind]++
         const timeout = AbortSignal.timeout(left)
         const response = await send(url, {

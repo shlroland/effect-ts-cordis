@@ -1,6 +1,10 @@
 import { inputLimits, type RequestBudget } from "@etsc/context-compaction"
-import { Console, Effect } from "effect"
+import { Console, Effect, Schema } from "effect"
 import { readTrace } from "./Analyze.ts"
+
+export class CapacityError extends Schema.TaggedError<CapacityError>()("CapacityError", {
+  message: Schema.String
+}) {}
 
 export type Phase = "first" | "after-summary" | "summary" | "increment" | "full"
 
@@ -29,7 +33,7 @@ export const replayCapacity = Effect.fnUntraced(function*(
 ) {
   const trace = readTrace(csv)
   if (trace.unit !== "tokens" || trace.missing || trace.local) {
-    return yield* Effect.fail(new Error("Expected a complete token trace with reported inputs"))
+    return yield* new CapacityError({ message: "Expected a complete token trace with reported inputs" })
   }
   const chat = yield* inputLimits(main)
   const summaries = yield* inputLimits(summary)
