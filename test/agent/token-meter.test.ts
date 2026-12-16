@@ -1,8 +1,10 @@
+import { HistorySegmentId, type LlmRequest, requestPrefix, type SessionEvent, toPrompt } from "@etsc/agent-runtime"
 import { App } from "@etsc/core"
 import { TokenMeter, TokenMeterError, type TokenMeterOptions, tokenMeterPlugin } from "@etsc/token-meter"
 import { expect, test } from "bun:test"
 import { Effect, type Schema } from "effect"
 import { Prompt } from "effect/ai"
+import { randomUUID } from "node:crypto"
 
 const launch = Effect.fnUntraced(function*(options?: TokenMeterOptions) {
   const app = yield* App.launch(tokenMeterPlugin(options))
@@ -58,5 +60,116 @@ test("invalid estimates, estimator exceptions and unserializable requests fail i
     cyclic.self = cyclic
     const tools = [{ name: "lookup", description: "Lookup", inputSchema: cyclic }]
     expect(yield* Effect.flip(standard.measure({ ...request, tools }))).toBeInstanceOf(TokenMeterError)
+  })))
+})
+
+const segmentId = HistorySegmentId.make(randomUUID())
+const baselineFor = Effect.fnUntraced(function*(input: LlmRequest) {
+  const prefix = yield* requestPrefix(input)
+  if (!prefix) throw new Error("Missing request prefix")
+  return {
+    segmentId,
+    usage: {
+      ...prefix,
+      segmentId,
+      inputTokens: { total: 12000, cacheRead: 3000 },
+      outputTokens: { total: 900, reasoning: 500 }
+    }
+  }
+})
+
+const user = { kind: "user", text: "Original question" } as const
+const tool = { name: "lookup", description: "Lookup data", inputSchema: { type: "object" } }
+const withHistory = (history: ReadonlyArray<SessionEvent>) => ({
+  ...request,
+  tools: [tool],
+  prompt: Prompt.prependSystem(toPrompt(history), "Rules")
+})
+
+test("hybrid measurement counts visible calls, results and steering once in model order", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const original = withHistory([user])
+    const baseline = yield* baselineFor(original)
+    const inputs: Array<string> = []
+    const meter = yield* launch({
+      estimate: (text) => {
+        inputs.push(text)
+        return 2400
+      }
+    })
+    expect(yield* meter.measure(withHistory([user]), baseline)).toEqual({
+      source: "hybrid",
+      measured: 12000,
+      estimated: 0,
+      total: 12000
+    })
+    expect(inputs).toEqual([])
+    const calls = ["a", "b"].map((id) => ({ name: "lookup", id, input: { id } }))
+    const assistant: SessionEvent = {
+      kind: "assistant",
+      text: "Looking",
+      calls,
+      content: [{ type: "reasoning", text: "private reasoning" }]
+    }
+    const results = calls.map(({ name, id }): SessionEvent => ({
+      kind: "tool-result",
+      name,
+      id,
+      result: { kind: "success", value: "result-" + id }
+    }))
+    const next = (events: ReadonlyArray<SessionEvent>) =>
+      withHistory([user, assistant, ...events, { kind: "user", text: "steering" }])
+    for (const events of [results, results.toReversed()]) {
+      expect(yield* meter.measure(next(events), baseline)).toEqual({
+        source: "hybrid",
+        measured: 12000,
+        estimated: 2400,
+        total: 14400
+      })
+    }
+    expect(inputs[1]).toEqual(inputs[0])
+    for (const text of ["Looking", "result-a", "result-b", "steering"]) expect(inputs[0]).toContain(text)
+    for (const text of [user.text, tool.description, "Rules", "private reasoning"]) {
+      expect(inputs[0]).not.toContain(text)
+    }
+    const bytes = yield* launch()
+    const increment = (yield* bytes.measure(next(results))).total - (yield* bytes.measure(original)).total
+    expect((yield* bytes.measure(next(results), baseline)).estimated).toBe(increment)
+  })))
+})
+
+test("changes to request configuration, covered messages or segment invalidate measured input", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const meter = yield* launch()
+    const original = withHistory([user])
+    const baseline = yield* baselineFor(original)
+    for (
+      const changed of [
+        { ...original, provider: "other" },
+        { ...original, model: "other" },
+        { ...original, reasoningEffort: "high" },
+        { ...original, tools: [{ ...tool, inputSchema: { type: "string" } }] },
+        { ...original, prompt: Prompt.prependSystem(toPrompt([user]), "New rules") },
+        {
+          ...original,
+          prompt: Prompt.fromMessages([...original.prompt.content, Prompt.systemMessage({ content: "Late" })])
+        },
+        withHistory([]),
+        withHistory([user, { kind: "user", text: "merged" }]),
+        withHistory([{ kind: "user", text: "<history-summary>replacement</history-summary>" }])
+      ]
+    ) {
+      expect(yield* meter.measure(changed, baseline)).toEqual(yield* meter.measure(changed))
+    }
+    const full = yield* meter.measure(original)
+    expect(yield* meter.measure(original, { ...baseline, segmentId: HistorySegmentId.make(randomUUID()) })).toEqual(
+      full
+    )
+    for (const inputTokens of [{}, { total: 0 }, { total: -1 }, { total: 1.5 }, { total: 2 ** 53 }]) {
+      expect(yield* meter.measure(original, { segmentId, usage: { ...baseline.usage, inputTokens } })).toEqual(full)
+    }
+    const huge = yield* launch({ estimate: () => Number.MAX_SAFE_INTEGER })
+    const next = withHistory([user, { kind: "assistant", text: "Answer" }])
+    expect(yield* Effect.flip(huge.measure(next, baseline))).toBeInstanceOf(TokenMeterError)
   })))
 })

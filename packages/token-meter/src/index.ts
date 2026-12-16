@@ -4,5 +4,6 @@ export {
   TokenMeterError,
   type TokenMeterOptions,
   tokenMeterPlugin,
-  tokenMeterPlugin as plugin
+  tokenMeterPlugin as plugin,
+  type UsageBaseline
 } from "./TokenMeter.ts"

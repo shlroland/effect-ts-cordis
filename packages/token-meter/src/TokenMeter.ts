@@ -1,14 +1,22 @@
-import type { LlmRequest } from "@etsc/agent-runtime"
+import { type HistorySegmentId, type LlmRequest, type ProviderUsage, requestPrefix } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Effect, Schema } from "effect"
 import { Prompt } from "effect/ai"
 
-export interface TokenMeasurement {
-  readonly source: "estimated"
-  readonly measured: 0
-  readonly estimated: number
-  readonly total: number
+export interface UsageBaseline {
+  readonly segmentId: HistorySegmentId
+  readonly usage: ProviderUsage
 }
+
+export type TokenMeasurement =
+  & (
+    | { readonly source: "estimated"; readonly measured: 0 }
+    | { readonly source: "hybrid"; readonly measured: number }
+  )
+  & {
+    readonly estimated: number
+    readonly total: number
+  }
 
 export interface TokenMeterOptions {
   /** Applies to raw text and serialized requests. Defaults to the UTF-8 byte count. */
@@ -21,7 +29,7 @@ export class TokenMeterError extends Schema.TaggedError<TokenMeterError>()("Toke
 
 export const TokenMeter = Plugin.service("@etsc/token-meter/TokenMeter")<{
   readonly estimate: (text: string) => Effect.Effect<number, TokenMeterError>
-  readonly measure: (request: LlmRequest) => Effect.Effect<TokenMeasurement, TokenMeterError>
+  readonly measure: (request: LlmRequest, baseline?: UsageBaseline) => Effect.Effect<TokenMeasurement, TokenMeterError>
 }>()
 
 const encoder = new TextEncoder()
@@ -29,6 +37,16 @@ const utf8Bytes = (text: string) => encoder.encode(text).length
 const isEstimate = Schema.is(
   Schema.Number.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
 )
+
+const matchedInput = Effect.fnUntraced(function*(request: LlmRequest, { segmentId, usage }: UsageBaseline) {
+  const measured = usage.inputTokens.total
+  if (segmentId !== usage.segmentId || measured === undefined || !Number.isSafeInteger(measured) || measured <= 0) {
+    return
+  }
+  const prefix = yield* requestPrefix(request, usage.messageCount)
+  if (prefix === undefined || prefix.digest !== usage.digest) return
+  return { measured, messageCount: prefix.messageCount }
+})
 
 export const tokenMeterPlugin = ({ estimate: count = utf8Bytes }: TokenMeterOptions = {}) =>
   Plugin.effect(TokenMeter, function*() {
@@ -41,13 +59,30 @@ export const tokenMeterPlugin = ({ estimate: count = utf8Bytes }: TokenMeterOpti
       return Math.ceil(value)
     })
     const measure = Effect.fnUntraced(
-      function*(request: LlmRequest): Effect.fn.Return<TokenMeasurement, TokenMeterError> {
-        const text = yield* Effect.try({
-          try: () => JSON.stringify({ prompt: Prompt.make(request.prompt), tools: request.tools ?? [] }),
+      function*(request: LlmRequest, baseline?: UsageBaseline): Effect.fn.Return<TokenMeasurement, TokenMeterError> {
+        const match = baseline && (yield* matchedInput(request, baseline))
+        const { measured, text } = yield* Effect.try({
+          try: () => {
+            const prompt = Prompt.make(request.prompt)
+            if (match) {
+              const added = prompt.content.slice(match.messageCount)
+              if (!added.some((message) => message.role === "system")) {
+                // Only the new array elements and their separators extend the original JSON.
+                const separator = match.messageCount > 0 && added.length > 0 ? "," : ""
+                return { measured: match.measured, text: separator + JSON.stringify(added).slice(1, -1) }
+              }
+            }
+            return { measured: 0, text: JSON.stringify({ prompt, tools: request.tools ?? [] }) }
+          },
           catch: () => new TokenMeterError({ message: "Cannot serialize model request" })
         })
-        const estimated = yield* estimate(text)
-        return { source: "estimated", measured: 0, estimated, total: estimated }
+        const estimated = text === "" ? 0 : yield* estimate(text)
+        if (measured === 0) return { source: "estimated", measured: 0, estimated, total: estimated }
+        const total = measured + estimated
+        if (!Number.isSafeInteger(total)) {
+          return yield* new TokenMeterError({ message: "Token total exceeds safe range" })
+        }
+        return { source: "hybrid", measured, estimated, total }
       }
     )
     return { estimate, measure }

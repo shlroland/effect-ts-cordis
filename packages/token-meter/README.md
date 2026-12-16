@@ -18,12 +18,16 @@ const example = Effect.scoped(Effect.gen(function*() {
 
 `meter.estimate(text)` returns a count for one string. `meter.measure(request)` applies the same estimator to the JSON representation of the normalized prompt and tool definitions. The prompt includes system instructions. A missing tool list counts as an empty array.
 
-| Field       | Meaning                                                  |
-| ----------- | -------------------------------------------------------- |
-| `source`    | Always `"estimated"` in this version                     |
-| `measured`  | Always `0` until the meter supports provider usage       |
-| `estimated` | Estimated input size including message and tool overhead |
-| `total`     | Equal to `estimated`                                     |
+Pass `meter.measure(request, { segmentId, usage })` to reuse the previous assistant's `usage`. Supply the **current** history segment ID from the native Session. The meter checks it against the recorded segment and verifies the provider, model, reasoning effort, tool definitions and normalized input prefix. Missing or invalid input totals, changed instructions, rewritten messages and failed checks fall back to full estimation.
+
+| Field       | Full estimate | Matching prefix                                        |
+| ----------- | ------------- | ------------------------------------------------------ |
+| `source`    | `"estimated"` | `"hybrid"`                                             |
+| `measured`  | 0             | Previous reported input total, including cached tokens |
+| `estimated` | Whole request | Additional visible messages and separators             |
+| `total`     | `estimated`   | `measured + estimated`                                 |
+
+The previous output total may include reasoning omitted from the next prompt. The meter counts the replayed assistant message and tool results as part of the new input. It never adds the previous output total.
 
 The default counts UTF-8 bytes to preserve the existing [compaction budget](../context-compaction/README.md). This heuristic can overestimate text and cannot predict provider-specific media costs. Use provider usage for billing.
 
