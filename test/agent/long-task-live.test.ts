@@ -72,7 +72,14 @@ test("Responses counts rejected arguments, corrected calls and repeated writes s
         event("response.output_text.delta", { item_id: "msg", output_index: 0, content_index: 0, delta: "Done" })
       )
     }
-    frames.push(event("response.completed", { response }))
+    const usage = {
+      input_tokens: 120,
+      input_tokens_details: { cached_tokens: step === 1 ? 64 : 0 },
+      output_tokens: 10,
+      output_tokens_details: { reasoning_tokens: 0 },
+      total_tokens: 130
+    }
+    frames.push(event("response.completed", { response: { ...response, usage } }))
     return new Response(frames.join(""), { headers: { "content-type": "text/event-stream" } })
   }, { preconnect: fetch.preconnect }))
   const result = await Effect.runPromise(
@@ -95,5 +102,8 @@ test("Responses counts rejected arguments, corrected calls and repeated writes s
   })
   expect(result.actions).toEqual(["config.ts", "failed", "edit", "edit"])
   expect(result.samples.map((sample) => sample.requested)).toEqual([1, 1, 1, 1, 1, 1, 0])
+  expect(result.samples[0]).toMatchObject({ measured: 0, input: 120, cacheRead: 64 })
+  expect(result.samples[1]).toMatchObject({ measured: 120, input: 120, source: "hybrid" })
+  expect(result.samples[1]).not.toHaveProperty("cacheRead")
   expect(result.checks.once).toBe(false)
 })

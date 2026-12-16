@@ -41,11 +41,15 @@ interface Sample {
   source: string
   full: number
   estimate: number
+  measured: number
+  cacheRead?: number
   input?: number
   output?: number
   ms: number
   budget?: SummaryBudget
   summaryBytes?: number
+  inputHasTicket: boolean
+  summaryHasTicket?: boolean
   requested?: number
   finishReason?: string
 }
@@ -68,7 +72,9 @@ export const runLive = Effect.fn("longTask.live")(
         kind,
         source: report.measurement.source,
         full: report.fullEstimate,
+        inputHasTicket: JSON.stringify(request.prompt).includes(project.ticket),
         estimate: report.measurement.total,
+        measured: report.measurement.measured,
         ms: 0
       }
       const summaryBudget = yield* SummaryBudget
@@ -79,9 +85,14 @@ export const runLive = Effect.fn("longTask.live")(
       return (usage: AiResponse.Usage, reason: string, summary?: string) => {
         if (kind === "main") sample.requested = requested - before
         sample.finishReason = reason
-        if (summary !== undefined) sample.summaryBytes = new TextEncoder().encode(summary.trim()).length
+        if (summary !== undefined) {
+          sample.summaryBytes = new TextEncoder().encode(summary.trim()).length
+          sample.summaryHasTicket = summary.includes(project.ticket)
+        }
         sample.ms = Math.round(performance.now() - begin)
         if (usage.inputTokens.total !== undefined) sample.input = usage.inputTokens.total
+        // The Responses adapter also returns zero when cache details are absent.
+        if (usage.inputTokens.cacheRead) sample.cacheRead = usage.inputTokens.cacheRead
         if (usage.outputTokens.total !== undefined) sample.output = usage.outputTokens.total
       }
     })

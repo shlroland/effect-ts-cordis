@@ -442,9 +442,9 @@ import { LanguageModel } from "effect/ai"
 import assert from "node:assert/strict"
 
 const resume = ${JSON.stringify(sessionId ?? null)}
-const older = "Archived fact ".repeat(88)
+const older = "Archived fact ".repeat(480)
 const recent = "Keep this recent turn."
-const trigger = "New detail ".repeat(61)
+const trigger = "New detail ".repeat(240)
 const followup = "Continue after restart."
 const summary = "The archived fact was recorded."
 const summaryMessage = "<history-summary>\\n" + summary + "\\n</history-summary>"
@@ -519,7 +519,7 @@ test("TOML pruning affects only the prompt while headless and reopened JSONL kee
   await Effect.runPromise(
     Effect.scoped(Effect.gen(function*() {
       const { profile } = yield* makeProfile("none", true, 128)
-      const original = "Q".repeat(1200)
+      const original = "Q".repeat(9250)
       const saved = yield* Effect.scoped(Effect.gen(function*() {
         const { launched } = yield* boot(profile)
         const tools = yield* launched.registry.get(Tools)
