@@ -1,3 +1,4 @@
+import type { Schema } from "effect"
 import { Prompt } from "effect/ai"
 import type { SessionEvent } from "./Session.ts"
 import type { RenderedPrompt } from "./SystemPrompt.ts"
@@ -5,6 +6,7 @@ import type { RenderedPrompt } from "./SystemPrompt.ts"
 type TextSource = { readonly kind: "context"; readonly source: string } | { readonly kind: "summary" }
 
 export interface PromptSources {
+  readonly resultSeqs?: ReadonlyMap<Prompt.ToolResultPart, number>
   readonly parts: ReadonlyMap<Prompt.TextPart, TextSource>
   readonly system?: { readonly message: Prompt.SystemMessage; readonly sections: RenderedPrompt["sections"] }
 }
@@ -22,7 +24,13 @@ export function toPrompt(history: ReadonlyArray<SessionEvent>): Prompt.Prompt {
   return renderPrompt(history).prompt
 }
 
-export function renderPrompt(history: ReadonlyArray<SessionEvent>, summary?: SessionEvent) {
+export function renderPrompt(
+  history: ReadonlyArray<SessionEvent>,
+  summary?: SessionEvent,
+  records?: ReadonlyMap<SessionEvent, number>,
+  previews?: ReadonlyMap<number, Schema.Json>
+) {
+  const resultSeqs = new Map<Prompt.ToolResultPart, number>()
   const parts = new Map<Prompt.TextPart, TextSource>()
   const messages: Array<Prompt.Message> = []
   let userParts: Array<Prompt.TextPart> = []
@@ -58,13 +66,19 @@ export function renderPrompt(history: ReadonlyArray<SessionEvent>, summary?: Ses
         content: calls.map(({ id, name }) => {
           const event = results.get(id)
           const result = event?.name === name ? event.result : undefined
-          return Prompt.toolResultPart({
+          const seq = event && result?.kind === "success" ? records?.get(event) : undefined
+          const preview = seq === undefined ? undefined : previews?.get(seq)
+          const part = Prompt.toolResultPart({
             id,
             name,
             providerExecuted: false,
             isFailure: result?.kind !== "success",
-            result: result?.kind === "success" ? result.value : result?.message ?? incompleteToolCall
+            result: result?.kind === "success"
+              ? preview === undefined ? result.value : preview
+              : result?.message ?? incompleteToolCall
           })
+          if (seq !== undefined) resultSeqs.set(part, seq)
+          return part
         })
       }))
     }
@@ -106,5 +120,5 @@ export function renderPrompt(history: ReadonlyArray<SessionEvent>, summary?: Ses
   }
   flushAssistant()
   flushUser()
-  return { prompt: Prompt.fromMessages(messages), parts }
+  return { prompt: Prompt.fromMessages(messages), parts, resultSeqs }
 }

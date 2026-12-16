@@ -20,6 +20,7 @@ import * as Uuid from "@etsc/shared/Uuid"
 import { TokenMeter, type TokenMeterOptions, tokenMeterPlugin } from "@etsc/token-meter"
 import { Effect, Fiber, Result, Schema, Struct } from "effect"
 import { Prompt } from "effect/ai"
+import { makePruner, minPreviewBytes } from "./ToolResultPruning.ts"
 
 const RequestBudget = Schema.Struct({
   contextWindow: Schema.Number,
@@ -37,6 +38,7 @@ const CompactionConfig = Schema.Struct({
   keepRecentTurns: Schema.optionalKey(Schema.Number),
   maxCalls: Schema.optionalKey(Schema.Number),
   timeoutMs: Schema.optionalKey(Schema.Number),
+  toolResultPreviewBytes: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(minPreviewBytes))),
   automatic: Schema.optionalKey(RequestBudget)
 })
 export type CompactionOptions = typeof CompactionConfig.Type & TokenMeterOptions
@@ -100,7 +102,8 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
       function*(
         session: Session,
         request: LlmRequest,
-        budget: RequestBudget
+        budget: RequestBudget,
+        previews?: ReadonlyMap<number, Schema.Json>
       ): Effect.fn.Return<CompactionOutcome, SessionError> {
         const commit = session.commitCompaction
         if (commit === undefined) return yield* invalid("Compaction is unsupported for this Session adapter")
@@ -162,10 +165,13 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
           }
         }
         if (turnRecords.length > 0) return yield* invalid("Unsettled compaction prefix")
-        const beforeHistory = yield* session.contextHistory
-        const tail = yield* projectSessionHistory(records.filter((r) => r.seq > boundary))
+        const tail = yield* projectSessionHistory(records.filter((r) => r.seq > boundary), previews)
         const original = Prompt.make(request.prompt)
         const systems = original.content.filter((message) => message.role === "system")
+        const before = previews ? request : {
+          ...request,
+          prompt: Prompt.fromMessages([...systems, ...toPrompt(yield* session.contextHistory).content])
+        }
         const projected = (summary: string): LlmRequest => ({
           ...request,
           prompt: Prompt.fromMessages([
@@ -249,10 +255,7 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         }
         const summary = yield* summarize(input, target)
         const nextSize = yield* requestSize(projected(summary))
-        const beforeSize = yield* requestSize({
-          ...request,
-          prompt: Prompt.fromMessages([...systems, ...toPrompt(beforeHistory).content])
-        })
+        const beforeSize = yield* requestSize(before)
         if (nextSize >= beforeSize) return { kind: "skipped", reason: "no-reduction" }
         if (nextSize > available) return yield* invalid("Compacted request remains over budget")
         const entry: CompactionCommit = { version: 1, operationId: (yield* Uuid.v4), coversThrough: boundary, summary }
@@ -260,28 +263,46 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         return { kind: "committed", commit: entry }
       }
     )
-    const execute = Effect.fnUntraced(function*(session: Session, request: LlmRequest, budget: RequestBudget) {
-      if (owner.state._tag === "Closed") return yield* invalid("Compaction plugin is closed")
-      const fiber = yield* perform(session, request, budget).pipe(
-        Effect.timeout(timeout),
-        Effect.mapError((e) => invalid(e.message)),
-        Effect.forkIn(owner)
-      )
-      return yield* Fiber.join(fiber).pipe(Effect.onExit(() => Fiber.interrupt(fiber)))
-    })
+    const execute = Effect.fnUntraced(
+      function*(
+        session: Session,
+        request: LlmRequest,
+        budget: RequestBudget,
+        previews?: ReadonlyMap<number, Schema.Json>
+      ) {
+        if (owner.state._tag === "Closed") return yield* invalid("Compaction plugin is closed")
+        const fiber = yield* perform(session, request, budget, previews).pipe(
+          Effect.timeout(timeout),
+          Effect.mapError((e) => invalid(e.message)),
+          Effect.forkIn(owner)
+        )
+        return yield* Fiber.join(fiber).pipe(Effect.onExit(() => Fiber.interrupt(fiber)))
+      }
+    )
     const automatic = options.automatic
     if (automatic !== undefined) {
       const events = yield* Events.Events
       const available = yield* Effect.try({ try: () => capacity(automatic), catch: asSessionError })
+      const threshold = available * 0.9
+      const limit = options.toolResultPreviewBytes
+      if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < minPreviewBytes)) {
+        return yield* invalid(`toolResultPreviewBytes must be at least ${minPreviewBytes}`)
+      }
+      const pruner = limit === undefined ? undefined : makePruner(meter, limit, threshold)
+      const compactStep = (step: ModelStep) =>
+        execute(step.session, step.request, automatic, pruner?.current(step.session))
       const attempted = new WeakSet<ModelStep>()
       const applies = (step: ModelStep) => step.llm === llm && step.session.commitCompaction !== undefined
 
       yield* events.on(
         AgentEvents.PreStep,
         Effect.fnUntraced(function*(step) {
-          if (!applies(step) || (yield* requestSize(step.request, step.previousUsage)) <= available * 0.9) return
+          if (!applies(step)) return
+          if (pruner) yield* pruner.restore(step)
+          if ((yield* requestSize(step.request, step.previousUsage)) <= threshold) return
+          if (pruner && (yield* pruner.prune(step).pipe(Effect.mapError(asSessionError)))) return
           attempted.add(step)
-          const result = yield* Effect.result(execute(step.session, step.request, automatic))
+          const result = yield* Effect.result(compactStep(step))
           if (Result.isFailure(result)) {
             yield* Effect.logWarning("Proactive compaction failed", {
               sessionId: step.session.id,
@@ -305,7 +326,8 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         Effect.fnUntraced(function*({ step, error }) {
           if (!applies(step) || attempted.has(step) || error.reason !== "context-overflow") return
           attempted.add(step)
-          const result = yield* execute(step.session, step.request, automatic).pipe(
+          if (pruner && (yield* pruner.prune(step).pipe(Effect.mapError(asSessionError)))) return "retry"
+          const result = yield* compactStep(step).pipe(
             Effect.mapError((failure) =>
               new AgentLoopError({
                 message: `${error.message}; compaction failed: ${failure.message}`,

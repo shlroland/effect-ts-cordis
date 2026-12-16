@@ -1,6 +1,7 @@
-import type { UsageItem } from "@etsc/token-meter"
-import { Schema } from "effect"
-import type { Prompt } from "effect/ai"
+import type { HistorySegmentId, ModelStep, Session } from "@etsc/agent-runtime"
+import type { TokenMeter, UsageItem } from "@etsc/token-meter"
+import { Effect, Schema } from "effect"
+import { Prompt } from "effect/ai"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: true })
@@ -66,4 +67,67 @@ export function candidates(prompt: Prompt.Prompt, items: ReadonlyArray<UsageItem
     ) return []
     return [{ part, messageIndex: item.messageIndex, estimated: item.estimated }]
   }).sort((a, b) => a.messageIndex - b.messageIndex || b.estimated - a.estimated)
+}
+
+export const minPreviewBytes = markerBytes + 8
+
+export function makePruner(meter: typeof TokenMeter.Service, limit: number, threshold: number) {
+  const cache = new WeakMap<Session, { segmentId: HistorySegmentId; previews: ReadonlyMap<number, Schema.Json> }>()
+  const restore = Effect.fnUntraced(function*(step: ModelStep) {
+    const saved = cache.get(step.session)
+    if (!saved) return
+    const segment = step.session.timeline?.segmentId
+    const records = step.sources?.resultSeqs
+    if (!segment || !records || !step.setToolResultPreviews || saved.segmentId !== (yield* segment)) {
+      cache.delete(step.session)
+      return
+    }
+    const visible = new Set(records.values())
+    const previews = new Map([...saved.previews].filter(([seq]) => visible.has(seq)))
+    if (previews.size === 0) {
+      cache.delete(step.session)
+      return
+    }
+    yield* step.setToolResultPreviews(previews)
+    cache.set(step.session, { segmentId: saved.segmentId, previews })
+  })
+
+  const prune = Effect.fnUntraced(function*(step: ModelStep) {
+    const segment = step.session.timeline?.segmentId
+    const records = step.sources?.resultSeqs
+    const apply = step.setToolResultPreviews
+    if (!segment || !records?.size || !apply) return false
+    const segmentId = yield* segment
+    const report = yield* meter.breakdown(step.request, step.previousUsage, step.sources)
+    const ordered = candidates(Prompt.make(step.request.prompt), report.items)
+    const original = cache.get(step.session)?.previews
+    const previews = new Map(original)
+    let full = report.fullEstimate
+    let total = report.measurement.total
+    for (const { part } of ordered) {
+      const seq = records.get(part)
+      if (seq === undefined || previews.has(seq)) continue
+      const preview = previewResult(part.name, part.result, limit)
+      if (preview === undefined) continue
+      previews.set(seq, preview)
+      const request = yield* apply(previews)
+      const size = (yield* meter.measure(request)).total
+      if (size >= full) {
+        previews.delete(seq)
+        yield* apply(previews)
+        continue
+      }
+      full = size
+      total = step.previousUsage ? (yield* meter.measure(request, step.previousUsage)).total : size
+      if (total <= threshold) break
+    }
+    if (previews.size === (original?.size ?? 0)) return false
+    if (total >= report.measurement.total) {
+      yield* apply(original ?? new Map())
+      return false
+    }
+    cache.set(step.session, { segmentId, previews })
+    return total <= threshold
+  })
+  return { restore, prune, current: (session: Session) => cache.get(session)?.previews }
 }

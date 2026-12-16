@@ -95,29 +95,35 @@ export const agentLoopPlugin = () =>
           ...(drain ? { inputs } : {})
         })
         const committed = yield* session.commitContext(messages, { drain })
-        const rendered = renderPrompt([...history, ...committed], projection?.summary)
-        const prompt = instructions.text === ""
-          ? rendered.prompt
-          : Prompt.prependSystem(rendered.prompt, instructions.text)
-        const first = prompt.content[0]
-        const sources: PromptSources = {
-          parts: rendered.parts,
-          ...(first?.role === "system" ? { system: { message: first, sections: instructions.sections } } : {})
-        }
-        const request: LlmRequest = {
-          provider,
-          model,
-          ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-          prompt,
-          tools: stepTools.definitions
-        }
         const last = history.findLast((event) => event.kind === "assistant")
         const previousUsage = segmentId !== undefined && last?.usage && !last.interrupted
           ? { segmentId, usage: last.usage }
           : undefined
-        return { request, previousUsage, sources }
+        const entries = [...history, ...committed]
+        return (previews?: ReadonlyMap<number, Schema.Json>) => {
+          const rendered = renderPrompt(entries, projection?.summary, projection?.resultSeqs, previews)
+          const prompt = instructions.text === ""
+            ? rendered.prompt
+            : Prompt.prependSystem(rendered.prompt, instructions.text)
+          const first = prompt.content[0]
+          const sources: PromptSources = {
+            parts: rendered.parts,
+            resultSeqs: rendered.resultSeqs,
+            ...(first?.role === "system" ? { system: { message: first, sections: instructions.sections } } : {})
+          }
+          const request: LlmRequest = {
+            provider,
+            model,
+            ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+            prompt,
+            tools: stepTools.definitions
+          }
+          return { request, previousUsage, sources }
+        }
       })
-      let current = yield* buildRequest(true)
+      let assemble = yield* buildRequest(true)
+      let previews: ReadonlyMap<number, Schema.Json> | undefined
+      let current = assemble()
       const refresh = yield* Semaphore.make(1)
       const modelStep: ModelStep = {
         session,
@@ -131,10 +137,17 @@ export const agentLoopPlugin = () =>
         get previousUsage() {
           return current.previousUsage
         },
+        setToolResultPreviews: (next) =>
+          refresh.withPermit(Effect.sync(() => {
+            previews = new Map(next)
+            current = assemble(previews)
+            return current.request
+          })),
         refreshRequest: refresh.withPermit(
           buildRequest(false).pipe(Effect.map((next) => {
-            current = next
-            return next.request
+            assemble = next
+            current = assemble(previews)
+            return current.request
           }))
         )
       }

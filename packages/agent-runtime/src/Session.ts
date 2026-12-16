@@ -159,6 +159,7 @@ export interface Session {
   readonly contextProjection?: Effect.Effect<{
     readonly history: ReadonlyArray<SessionEvent>
     readonly summary?: SessionEvent
+    readonly resultSeqs?: ReadonlyMap<SessionEvent, number>
   }, SessionError>
   readonly commitCompaction?: (
     snapshot: CompactionSnapshot,
@@ -224,7 +225,15 @@ export function sessionView(
   }
 }
 
-export function projectSessionHistory(log: ReadonlyArray<SessionRecord>) {
+export function projectSessionHistory(log: ReadonlyArray<SessionRecord>, previews?: ReadonlyMap<number, Schema.Json>) {
+  return projectHistory(log, previews)
+}
+
+function projectHistory(
+  log: ReadonlyArray<SessionRecord>,
+  previews?: ReadonlyMap<number, Schema.Json>,
+  resultSeqs?: Map<SessionEvent, number>
+) {
   return Effect.try({
     try: () => {
       const history: Array<SessionEvent> = []
@@ -241,10 +250,15 @@ export function projectSessionHistory(log: ReadonlyArray<SessionRecord>) {
         }
       }
       for (const record of log) {
-        const event = record.type === nativeEventRecord
+        let event = record.type === nativeEventRecord
           ? Schema.decodeUnknownSync(Event)(record.data)
           : readMessageRecord(record)
         if (event === undefined || event.kind === "tool-started") continue
+        if (record.type === nativeEventRecord && event.kind === "tool-result" && event.result.kind === "success") {
+          const value = previews?.get(record.seq)
+          if (value !== undefined) event = { ...event, result: { kind: "success", value } }
+          resultSeqs?.set(event, record.seq)
+        }
         if (event.kind === "context-batch") {
           flush()
           history.push(...event.messages)
@@ -272,7 +286,10 @@ export function projectSessionHistory(log: ReadonlyArray<SessionRecord>) {
 }
 
 export const projectContextHistory = Effect.fnUntraced(function*(log: ReadonlyArray<SessionRecord>) {
-  if (!log.some((record) => record.type === compactionRecord)) return { history: yield* projectSessionHistory(log) }
+  const resultSeqs = new Map<SessionEvent, number>()
+  if (!log.some((record) => record.type === compactionRecord)) {
+    return { history: yield* projectHistory(log, undefined, resultSeqs), resultSeqs }
+  }
   let latest: CompactionCommit | undefined
   const settled = new Set<number>()
   let activeTurn: TurnId | undefined
@@ -311,12 +328,14 @@ export const projectContextHistory = Effect.fnUntraced(function*(log: ReadonlyAr
     }
     latest = entry
   }
-  const history = yield* projectSessionHistory(
-    log.filter((record) => latest === undefined || record.seq > latest.coversThrough)
+  const history = yield* projectHistory(
+    log.filter((record) => latest === undefined || record.seq > latest.coversThrough),
+    undefined,
+    resultSeqs
   )
-  if (latest === undefined) return { history }
+  if (latest === undefined) return { history, resultSeqs }
   const summary: SessionEvent = { kind: "user", text: `<history-summary>\n${latest.summary}\n</history-summary>` }
-  return { history: [summary, ...history], summary }
+  return { history: [summary, ...history], summary, resultSeqs }
 })
 
 function resolveRecords(state: SessionState): ReadonlyArray<SessionRecord> {
@@ -519,7 +538,7 @@ const makeSession = Effect.fnUntraced(function*(log: SessionLog) {
     historyState: snapshot.pipe(Effect.map((state) => structuredClone(state))),
     observeHistory: SubscriptionRef.changes(state).pipe(
       Stream.map(currentRecords),
-      Stream.mapEffect(projectSessionHistory)
+      Stream.mapEffect((records) => projectSessionHistory(records))
     ),
     appendEvent,
     append: (event, notify) => appendEvent(nativeEventRecord, event, undefined, notify),

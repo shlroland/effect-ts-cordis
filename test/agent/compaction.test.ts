@@ -1,4 +1,5 @@
 import {
+  AgentEvents,
   AgentLoop,
   agentLoopPlugin,
   HistorySegmentId,
@@ -82,6 +83,7 @@ const setup = Effect.fnUntraced(function*(overrides: Partial<CompactionOptions> 
     contextCompactionPlugin({ ...options, ...overrides })
   ))
   return {
+    events: launched.events,
     session: yield* (yield* launched.registry.get(SessionManager)).create,
     compact: yield* launched.registry.get(ContextCompaction),
     llm: yield* launched.registry.get(Llm),
@@ -763,5 +765,138 @@ test("a failed stream's finish report cannot become the retry's usage", async ()
     expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Recovered")
     expect(requests).toBe(2)
     expect((yield* session.history).at(-1)).not.toHaveProperty("usage")
+  })))
+})
+
+const toolTurn = Effect.fnUntraced(function*(session: Session, value: string) {
+  const turnId = TurnId.make(randomUUID())
+  yield* session.append({ kind: "turn-started", turnId })
+  yield* session.append({ kind: "user", text: "run" })
+  yield* session.append({ kind: "assistant", text: "", calls: [{ id: "same", name: "sample", input: {} }] })
+  yield* session.append({ kind: "tool-result", id: "same", name: "sample", result: { kind: "success", value } })
+  yield* session.append({ kind: "turn-ended", turnId, status: "completed" })
+})
+
+const values = (prompt: Prompt.Prompt) =>
+  prompt.content.flatMap((message) =>
+    message.role === "tool" ? message.content.flatMap((part) => part.type === "tool-result" ? [part.result] : []) : []
+  )
+
+test("pruning survives a refresh and a later step but rollback invalidates the segment's previews", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, loop, llm, events } = yield* setup({
+      automatic: { contextWindow: 8000, outputReserve: 0, safetyMargin: 0 },
+      toolResultPreviewBytes: 256
+    })
+    const old = "old".repeat(1000)
+    yield* toolTurn(session, old)
+    yield* toolTurn(session, "latest")
+    const sent: Array<Array<unknown>> = []
+    const main = yield* makeModel({
+      generateText: ({ prompt }) =>
+        Effect.sync(() => {
+          sent.push(values(prompt))
+          return [{ type: "text", text: "Done" }]
+        })
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* events.on(
+      AgentEvents.PreStep,
+      Effect.fnUntraced(function*(step) {
+        const current = JSON.stringify(step.request)
+        expect(JSON.stringify(yield* step.refreshRequest)).toBe(current)
+        expect(step.sources?.resultSeqs?.size).toBe(2)
+      })
+    )
+    const turnId = TurnId.make(randomUUID())
+    yield* loop.runTurn({ ...selection, session, turnId, text: "X".repeat(3500) })
+    const more = TurnId.make(randomUUID())
+    yield* loop.runTurn({ ...selection, session, text: "More", turnId: more })
+    expect(sent[0]).toEqual([expect.stringContaining("omitted"), "latest"])
+    expect(sent[1]).toEqual(sent[0]!)
+    expect(JSON.stringify(yield* session.records)).not.toContain("omitted")
+    expect(JSON.stringify((yield* session.timeline!.snapshot).history)).toContain(old)
+    yield* session.revertBefore(more)
+    yield* session.revertBefore(turnId)
+    yield* loop.runTurn({ ...selection, session, text: "Short" })
+    expect(sent[2]).toEqual([old, "latest"])
+  })))
+})
+
+test("provider overflow retries only the model with a smaller projection and fresh usage", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, loop, llm, tools } = yield* setup({ automatic: budget, toolResultPreviewBytes: 256 })
+    let executions = 0
+    yield* tools.register({
+      name: "sample",
+      description: "Sample",
+      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+      run: () => Effect.sync(() => ++executions === 1 ? "A".repeat(2000) : "B")
+    })
+    const prompts: Array<Prompt.Prompt> = []
+    const main = yield* makeModel({
+      generateText: ({ prompt }) =>
+        Effect.gen(function*() {
+          prompts.push(prompt)
+          if (prompts.length <= 2) return [{ type: "tool-call", name: "sample", id: "same", params: {} }]
+          if (prompts.length === 3) {
+            return yield* new AiError.AiError({
+              module: "test",
+              method: "generateText",
+              reason: new AiError.InvalidRequestError({
+                metadata: { test: { errorCode: "context_length_exceeded" } }
+              })
+            })
+          }
+          return [{ type: "text", text: "Done" }, {
+            type: "finish",
+            reason: "stop",
+            usage: { inputTokens: { total: 123 }, outputTokens: {} }
+          }]
+        })
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    expect(yield* loop.runTurn({ ...selection, session, text: "Run once" })).toBe("Done")
+    expect(prompts).toHaveLength(4)
+    expect(values(prompts[2]!)).toEqual(["A".repeat(2000), "B"])
+    expect(values(prompts[3]!)).toEqual([expect.stringContaining("omitted"), "B"])
+    expect(executions).toBe(2)
+    const history = yield* session.history
+    expect(history.filter((event) => event.kind === "user")).toHaveLength(1)
+    const prefix = yield* requestPrefix({
+      ...selection,
+      prompt: prompts[3]!,
+      tools: (yield* tools.snapshot).definitions
+    })
+    expect(history.at(-1)).toMatchObject({ usage: { ...prefix, inputTokens: { total: 123 } } })
+  })))
+})
+
+test("summary sizing and refresh retain previews when pruning alone cannot reclaim enough space", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, loop, llm } = yield* setup({
+      automatic: { contextWindow: 6000, outputReserve: 0, safetyMargin: 0 },
+      keepRecentTurns: 2,
+      toolResultPreviewBytes: 256,
+      summaryWindow: 12000
+    })
+    yield* addTurn(session, "A".repeat(2500))
+    yield* toolTurn(session, "Z".repeat(5000))
+    yield* toolTurn(session, "latest")
+    let summaries = 0
+    const summary = yield* summaryModel("Prior work", () => summaries++)
+    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    const main = yield* makeModel({
+      generateText: ({ prompt }) =>
+        Effect.sync(() => {
+          expect(JSON.stringify(prompt)).toContain("Prior work")
+          expect(values(prompt)).toEqual([expect.stringContaining("omitted"), "latest"])
+          return [{ type: "text", text: "Done" }]
+        })
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Done")
+    expect(summaries).toBe(1)
+    expect(JSON.stringify(yield* session.contextHistory)).toContain("Z".repeat(5000))
   })))
 })
