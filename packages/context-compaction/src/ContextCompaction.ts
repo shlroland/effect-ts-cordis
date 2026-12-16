@@ -204,13 +204,14 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
             Effect.mapError((e) => invalid(`Summary failed: ${e.message}`))
           )
           const summary = response.text.trim()
-          const size = yield* count(summary)
-          if (
-            response.finishReason !== "stop" || response.toolCalls.length > 0 || summary === "" ||
-            size > limit || size >= (yield* count(input))
-          ) {
-            return yield* invalid("Summary is empty, incomplete, over budget or did not shrink")
+          if (response.finishReason !== "stop") {
+            return yield* invalid(`Summary stopped with reason: ${response.finishReason}`)
           }
+          if (response.toolCalls.length > 0) return yield* invalid("Summary requested tool calls")
+          if (summary === "") return yield* invalid("Summary is empty")
+          const size = yield* count(summary)
+          if (size > limit) return yield* invalid(`Summary estimate ${size} exceeds the target of ${limit}`)
+          if (size >= (yield* count(input))) return yield* invalid("Summary did not shrink")
           return summary
         })
         const render = (items: typeof units) => items.map((unit) => `${unit.label}:\n${unit.text}`).join("\n")

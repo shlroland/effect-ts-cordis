@@ -1062,7 +1062,7 @@ test("intra-turn recovery retries only the model, pins inputs and feeds the next
   })))
 })
 
-for (const failure of ["cancel", "timeout", "stale", "empty"] as const) {
+for (const failure of ["cancel", "timeout", "stale", "empty", "oversize"] as const) {
   test(`intra-turn summary failure (${failure}) leaves the original steps intact`, async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const { session, loop, tools, llm } = yield* setup({
@@ -1092,7 +1092,10 @@ for (const failure of ["cancel", "timeout", "stale", "empty"] as const) {
             if (failure === "stale") {
               yield* session.append({ kind: "context", source: "test", text: "Late" }).pipe(Effect.orDie)
             }
-            return [{ type: "text", text: failure === "empty" ? "" : "Progress" }, {
+            return [{
+              type: "text",
+              text: failure === "empty" ? "" : failure === "oversize" ? "大".repeat(70) : "Progress"
+            }, {
               type: "finish",
               reason: "stop",
               usage: { inputTokens: {}, outputTokens: {} }
@@ -1106,7 +1109,10 @@ for (const failure of ["cancel", "timeout", "stale", "empty"] as const) {
         yield* Deferred.await(entered)
         yield* Fiber.interrupt(fiber)
       } else {
-        expect(yield* Effect.flip(run)).toMatchObject({ reason: "context-overflow" })
+        const error = yield* Effect.flip(run)
+        expect(error).toMatchObject({ reason: "context-overflow" })
+        if (failure === "empty") expect(error.message).toBe("Summary is empty")
+        if (failure === "oversize") expect(error.message).toBe("Summary estimate 210 exceeds the target of 200")
       }
       expect(yield* Deferred.isDone(entered)).toBe(true)
       expect(requests).toBe(2)
