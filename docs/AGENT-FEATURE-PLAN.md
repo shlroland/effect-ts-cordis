@@ -47,7 +47,7 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 
 ## 下一阶段建议：模型接入
 
-- [M1 调研](MODEL-PROVIDER-RESEARCH.md)已完成。[Effect AI 扩展实验](EFFECT-AI-EXTENSIONS.md)确认可复用现有 Responses 适配器和 Llm 的作用域注册。优先统一连接配置、模型选择和用量指纹，再迁移示例并离线验收。独立发包待定。
+- [M1 调研](MODEL-PROVIDER-RESEARCH.md)已完成。[Effect AI 扩展实验](EFFECT-AI-EXTENSIONS.md)确认可复用现有 Responses 适配器和 Llm 的作用域注册。[M1 实施计划](MODEL-PROVIDER-PLAN.md)先处理模型选择与用量指纹的一致性，再收拢连接配置并验证注册和恢复。独立发包待定。
 - M2 明确对话模型和摘要模型各自的上下文窗口、输出上限和推理选项。区分宿主预留与提供商实际执行的限制，检查配置覆盖、未知能力和不支持的选项。
 - M3 用本地 HTTP 替身验证流式与非流式请求、用量、取消及错误归一化。回放 C7 长任务，检查接入前后预算判定和摘要行为。
 
