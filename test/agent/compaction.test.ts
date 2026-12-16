@@ -900,3 +900,93 @@ test("summary sizing and refresh retain previews when pruning alone cannot recla
     expect(JSON.stringify(yield* session.contextHistory)).toContain("Z".repeat(5000))
   })))
 })
+
+test("cancelling a request after pruning leaves original records and the next turn usable", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, loop, llm } = yield* setup({
+      automatic: { contextWindow: 6000, outputReserve: 0, safetyMargin: 0 },
+      toolResultPreviewBytes: 256
+    })
+    const old = "A".repeat(5000)
+    yield* toolTurn(session, old)
+    yield* toolTurn(session, "latest")
+    const entered = yield* Deferred.make<void>()
+    let requests = 0
+    const main = yield* makeModel({
+      generateText: ({ prompt }) =>
+        Effect.gen(function*() {
+          expect(values(prompt)).toEqual([expect.stringContaining("omitted"), "latest"])
+          if (++requests === 1) {
+            yield* Deferred.succeed(entered, undefined)
+            return yield* Effect.never
+          }
+          return [{ type: "text", text: "Done" }]
+        })
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    const running = yield* loop.runTurn({ ...selection, session, text: "Cancel" }).pipe(Effect.forkChild)
+    yield* Deferred.await(entered)
+    yield* Fiber.interrupt(running)
+    expect(JSON.stringify(yield* session.history)).toContain(old)
+    expect(JSON.stringify(yield* session.records)).not.toContain("omitted")
+    expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Done")
+    expect(requests).toBe(2)
+  })))
+})
+
+test("if previews cannot fit the retained request, no model or tool runs", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, loop, llm, events } = yield* setup({
+      automatic: { contextWindow: 4000, outputReserve: 0, safetyMargin: 0 },
+      keepRecentTurns: 2,
+      toolResultPreviewBytes: 256
+    })
+    yield* toolTurn(session, "A".repeat(5000))
+    yield* toolTurn(session, "B".repeat(5000))
+    let requests = 0
+    const main = yield* makeModel({
+      generateText: () =>
+        Effect.sync(() => {
+          requests++
+          return [{ type: "text", text: "unexpected" }]
+        })
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    let projected: (() => string) | undefined
+    yield* events.on(AgentEvents.PreStep, (step) =>
+      Effect.sync(() => {
+        projected = () => JSON.stringify(step.request.prompt)
+      }), { prepend: true })
+    expect(yield* Effect.flip(loop.runTurn({ ...selection, session, text: "Continue" }))).toMatchObject({
+      reason: "context-overflow"
+    })
+    expect(projected?.()).toContain("omitted")
+    expect(projected?.()).toContain("B".repeat(5000))
+    expect(requests).toBe(0)
+    expect(JSON.stringify(yield* session.history)).not.toContain("omitted")
+  })))
+})
+
+test("a custom estimator that assigns no savings leaves the request and history unchanged", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, loop, llm } = yield* setup({
+      automatic: { contextWindow: 1000, outputReserve: 0, safetyMargin: 0 },
+      toolResultPreviewBytes: 256,
+      keepRecentTurns: 2,
+      estimate: (text) => text.includes("sample") ? 950 : 100
+    })
+    const original = "old".repeat(1000)
+    yield* toolTurn(session, original)
+    yield* toolTurn(session, "latest")
+    const main = yield* makeModel({
+      generateText: ({ prompt }) =>
+        Effect.sync(() => {
+          expect(values(prompt)).toEqual([original, "latest"])
+          return [{ type: "text", text: "Done" }]
+        })
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Done")
+    expect(JSON.stringify(yield* session.history)).not.toContain("omitted")
+  })))
+})

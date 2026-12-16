@@ -56,19 +56,30 @@ With this entry point, configure the estimator on `tokenMeterPlugin`. The same m
 
 Automatic checks use the previous reported input count when TokenMeter verifies the current request prefix. A skipped or failed compaction rechecks that prefix against the refreshed request. After a committed summary, both the proactive check and overflow retry size the rewritten input from scratch. The summary request and both sides of the size reduction check always use full estimates.
 
+## Preview older tool results
+
+To enable pruning, set `toolResultPreviewBytes = 384` under the compaction plugin's `[plugins.config]` table **before** `[plugins.config.automatic]`. In code, pass `toolResultPreviewBytes: 384` alongside `automatic`. Omitting the option disables pruning. The byte limit includes the omission marker. The minimum of 81 bytes allows the marker and one four-byte character at each end.
+
+Above 90% of available input, the plugin tries older groups first and prioritizes larger results within a group. It keeps the newest complete group intact. It shortens successful strings and the output field of successful zero-exit `shell` results, preserving log paths and exit metadata. Failures, unknown objects and unpaired calls stay intact. It remeasures after each candidate and skips summarization if the projected request fits the proactive threshold. A provider overflow can also trigger pruning within the existing one-retry limit.
+
+Only the model-facing projection changes. The live plugin reuses previews by Session, history segment and record sequence. Reopening a Session reconstructs the projection from original records. The host can recover the original result from `session.history`. The model can use an existing readable log path where available. Pruning never re-executes a tool or creates a new file. If protected content alone exceeds capacity, the step can still fail.
+
+Run `bun examples/context-usage/Run.ts` for a deterministic comparison with pruning off and on. The 384-byte value is an example for that workload.
+
 ## Options
 
-| Option               | Meaning                                                              | Default          |
-| -------------------- | -------------------------------------------------------------------- | ---------------- |
-| provider, model      | Registered summarization provider and model                          | Required         |
-| summaryWindow        | Summarization model's context window                                 | Required         |
-| summaryOutputReserve | Output room reserved in each summary request                         | Required         |
-| maxSummaryTokens     | Upper bound for a final summary, further limited by remaining budget | 4096             |
-| keepRecentTurns      | Settled turns retained verbatim, in addition to the active turn      | 2                |
-| maxCalls             | Maximum summary model calls per logical operation                    | 32               |
-| timeoutMs            | Timeout for the complete operation                                   | 120000           |
-| estimate             | Estimate text and serialized request token costs                     | UTF-8 byte count |
-| automatic            | Request budget for awaited automatic compaction                      | Disabled         |
+| Option                 | Meaning                                                              | Default          |
+| ---------------------- | -------------------------------------------------------------------- | ---------------- |
+| provider, model        | Registered summarization provider and model                          | Required         |
+| summaryWindow          | Summarization model's context window                                 | Required         |
+| summaryOutputReserve   | Output room reserved in each summary request                         | Required         |
+| maxSummaryTokens       | Upper bound for a final summary, further limited by remaining budget | 4096             |
+| keepRecentTurns        | Settled turns excluded from the summary, alongside the active turn   | 2                |
+| maxCalls               | Maximum summary model calls per logical operation                    | 32               |
+| timeoutMs              | Timeout for the complete operation                                   | 120000           |
+| estimate               | Estimate text and serialized request token costs                     | UTF-8 byte count |
+| toolResultPreviewBytes | UTF-8 limit per old output when automatic compaction is active       | Disabled         |
+| automatic              | Request budget for awaited automatic compaction                      | Disabled         |
 
 The request budget requires `contextWindow` and `outputReserve`. `safetyMargin` defaults to 5% of the conversation window. Proactive compaction starts above 90% of available input capacity and aims below 75%. Summary requests separately reserve 5% of their model window.
 

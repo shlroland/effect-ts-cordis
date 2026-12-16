@@ -12,14 +12,15 @@ import { modelStream } from "./model-stream.ts"
 
 const installAnchor = join(import.meta.dir, "profile", "package.json")
 
-const makeProfile = Effect.fnUntraced(function*(compression: "none" | "zstd", automaticCompaction = false) {
-  const fs = yield* FileSystem.FileSystem
-  const profileDir = yield* fs.makeTempDirectoryScoped()
-  const root = join(profileDir, "sessions")
-  yield* fs.writeFileString(join(profileDir, "package.json"), "{}")
-  yield* fs.writeFileString(
-    join(profileDir, "profile.toml"),
-    `
+const makeProfile = Effect.fnUntraced(
+  function*(compression: "none" | "zstd", automaticCompaction = false, previewBytes?: number) {
+    const fs = yield* FileSystem.FileSystem
+    const profileDir = yield* fs.makeTempDirectoryScoped()
+    const root = join(profileDir, "sessions")
+    yield* fs.writeFileString(join(profileDir, "package.json"), "{}")
+    yield* fs.writeFileString(
+      join(profileDir, "profile.toml"),
+      `
 [[plugins]]
 id = "runtime"
 name = "@etsc/agent-runtime"
@@ -31,8 +32,8 @@ name = "@etsc/session-persistence-jsonl"
 root = ${JSON.stringify(root)}
 ${compression === "none" ? "compression = \"none\"" : ""}
 ${
-      automaticCompaction
-        ? `[[plugins]]
+        automaticCompaction
+          ? `[[plugins]]
 id = "compaction"
 name = "@etsc/context-compaction"
 [plugins.config]
@@ -41,15 +42,17 @@ model = "summary"
 summaryWindow = 8000
 summaryOutputReserve = 300
 keepRecentTurns = 1
+${previewBytes === undefined ? "" : `toolResultPreviewBytes = ${previewBytes}`}
 [plugins.config.automatic]
 contextWindow = 2820
 outputReserve = 200`
-        : ""
-    }
+          : ""
+      }
 `
-  )
-  return { profile: { profileDir, installAnchor }, root }
-})
+    )
+    return { profile: { profileDir, installAnchor }, root }
+  }
+)
 
 test("a completed assistant round-trips usage in the same JSONL record and keeps it out of prompts", async () => {
   await Effect.runPromise(
@@ -508,6 +511,52 @@ await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const id = yield* run()
       expect(id).not.toBe("")
       expect(yield* run(id)).toBe(id)
+    })).pipe(Effect.provide(layer))
+  )
+})
+
+test("TOML pruning affects only the prompt while headless and reopened JSONL keep the original output", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { profile } = yield* makeProfile("none", true, 128)
+      const original = "Q".repeat(1200)
+      const saved = yield* Effect.scoped(Effect.gen(function*() {
+        const { launched } = yield* boot(profile)
+        const tools = yield* launched.registry.get(Tools)
+        let executions = 0
+        yield* tools.register({
+          name: "sample",
+          description: "Sample",
+          inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+          run: () => Effect.sync(() => ++executions === 1 ? original : "latest")
+        })
+        const llm = yield* launched.registry.get(Llm)
+        let requests = 0
+        const model = yield* LanguageModel.make({
+          generateText: () => Effect.die("Summary should not run"),
+          streamText: ({ prompt }) =>
+            modelStream(Effect.sync(() => {
+              if (++requests <= 2) return [{ type: "tool-call", name: "sample", id: `call-${requests}`, params: {} }]
+              const text = JSON.stringify(prompt)
+              expect(text).not.toContain(original)
+              expect(text).toContain("omitted")
+              expect(text).toContain("latest")
+              return [{ type: "text-delta", id: "reply", delta: "Done" }]
+            }))
+        })
+        yield* llm.registerProvider("test", () => Effect.succeed(model))
+        const agent = yield* (yield* launched.registry.get(Agents)).create({ provider: "test", model: "chat" })
+        expect(yield* agent.send("Sample")).toBe("Done")
+        expect(executions).toBe(2)
+        const { initial } = yield* attach(agent)
+        expect(JSON.stringify(initial.history)).toContain(original)
+        return { id: SessionId.make(agent.session.id), history: yield* agent.session.history }
+      }))
+      const { launched } = yield* boot(profile)
+      const session = yield* (yield* launched.registry.get(SessionManager)).resume(saved.id)
+      expect(yield* session.history).toEqual(saved.history)
+      expect(JSON.stringify(yield* session.contextHistory)).toContain(original)
+      expect(JSON.stringify(yield* session.records)).not.toContain("omitted")
     })).pipe(Effect.provide(layer))
   )
 })

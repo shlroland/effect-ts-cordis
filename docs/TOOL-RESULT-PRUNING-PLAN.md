@@ -1,6 +1,6 @@
 # C2 在生成摘要前裁剪旧工具结果
 
-待实施。依据[上下文调研](CONTEXT-MANAGEMENT-RESEARCH.md)和 [C1.3 对照实验](CONTEXT-USAGE-PLAN.md)。先验证最小范围的可逆裁剪，每批验收后提交。
+C2 已完成。依据[上下文调研](CONTEXT-MANAGEMENT-RESEARCH.md)和 [C1.3 对照实验](CONTEXT-USAGE-PLAN.md)。启用方法见[插件说明](../packages/context-compaction/README.md#preview-older-tool-results)。
 
 ## 要解决的问题
 
@@ -19,7 +19,7 @@
 
 ## 2. 接到自动压缩之前
 
-建议在 [ContextCompaction](../packages/context-compaction/src/ContextCompaction.ts) 增加显式开启的裁剪选项。沿用现有输入预算和 90% 主动检查阈值，默认关闭便于与现有行为对照。由 Runtime 提供受限的结果投影接口，策略和预算留在压缩插件。继续保持 Runtime 独立于 TokenMeter 和压缩插件。
+[ContextCompaction](../packages/context-compaction/src/ContextCompaction.ts) 通过 `toolResultPreviewBytes` 启用。该值限制每条预览的 UTF-8 字节数，包含省略标记。沿用现有输入预算和 90% 主动检查阈值，默认关闭便于与现有行为对照。由 Runtime 提供受限的结果投影接口，策略和预算留在压缩插件。继续保持 Runtime 独立于 TokenMeter 和压缩插件。
 
 1. 超过主动阈值时先尝试缩短旧结果。将已选预览应用到本次实际发送的请求，并同步刷新来源信息。不能只修改计量副本。
 2. 每轮按新的完整请求重新计量。改写已覆盖前缀后让旧 Usage 失效。结果低于主动阈值就跳过摘要，否则沿用已有摘要和硬上限检查。没有可缩减内容时立即结束裁剪。
@@ -31,3 +31,15 @@
 用同一模拟模型对照关闭与开启裁剪两组。记录每步总量、工具结果占用、被缩减的调用、实际发出的请求和摘要次数。检验旧结果只出现一次、最新整组完整、持久化和宿主仍能读回原文。新增无合格结果、裁剪后仍超限、回退、取消和重试场景。运行 `bun run check` 与 `bun run pack:release`。
 
 当最新受保护组或固定输入本身已超限时，保留明确失败。C3 处理回合内已结算步骤的摘要边界，C4 验证真实模型上的任务质量和估算偏差。
+
+## 实验记录
+
+运行 `bun examples/context-usage/Run.ts`。使用默认字节估算器，输入容量 13,516，主动阈值 12,164.4。开启组采用 384 字节的预览上限，用于保留输出两端并让七条旧预览和最新完整结果一起放入本组窗口。该数值仅用于对照。
+
+| 输出  | 裁剪       | 第 4 步输入 | 最后检查的输入 | 模型请求 | 工具执行 | 摘要调用 | 结果                               |
+| ----- | ---------- | ----------: | -------------: | -------: | -------: | -------: | ---------------------------------- |
+| 128 B | 关闭或开启 |       2,251 |          5,496 |        9 |        8 |        0 | 完成，逐次请求内容相同             |
+| 4 KiB | 关闭       |      14,155 |         14,155 |        3 |        3 |        0 | 第 4 步发出前超限                  |
+| 4 KiB | 开启       |      10,444 |         11,263 |        9 |        8 |        0 | 完成，最后保留 7 条预览和 1 条原文 |
+
+[运行示例的测试](../test/agent/context-usage-example.test.ts) 检查实际发给模拟模型的内容、调用顺序和预览稳定性。[集成测试](../test/agent/compaction.test.ts) 验证摘要回退、重试、取消和切换历史段。[持久化测试](../test/agent/session-persistence.test.ts) 从 TOML 启用裁剪并检查 Headless 快照和 JSONL 重开。上述实验没有测量真实模型能否依靠预览完成任务。

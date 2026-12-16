@@ -50,4 +50,4 @@ The report omits message bodies, arguments and results. Ordinary budget checks s
 
 Inside an AgentLoop hook, use `meter.breakdown(step.request, step.previousUsage, step.sources)` for finer attribution. System items can include a section name. A user message can contain separate `user`, `summary` and `context` items. Context items carry the registered provider name, such as `workspace-instructions`, `skill-catalog` or `skills`. After a request refresh, read all three fields again. Without matching source information, analysis falls back to the message and part types.
 
-Run `bun examples/context-usage/Run.ts` to compare 128-byte and 4-KiB tool outputs with a local model stub. The [example](../../examples/context-usage/Run.ts) registers a listener with `prepend: true` so it also sees a proposed request that the automatic budget check rejects before streaming.
+Run `bun examples/context-usage/Run.ts` to compare 128-byte and 4-KiB tool outputs with a local model stub. The [example](../../examples/context-usage/Run.ts) observes proposed requests before budget checks in the control run and the resulting model inputs after pruning in the enabled run.
