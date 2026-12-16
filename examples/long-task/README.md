@@ -18,9 +18,9 @@ bun examples/long-task/Live.ts --live
 
 ## 测试
 
-`bun test test/agent/long-task*.test.ts` 覆盖证据遗漏、步数上限、Headless 中断与恢复、模型重试、请求上限及真实 Provider 的出站请求结构。HTTP 测试使用本地替身，不调用付费接口。实验结果见 [C4 记录](../../docs/LONG-TASK-VALIDATION-PLAN.md)。
+`bun test test/agent/long-task*.test.ts` 覆盖证据遗漏、步数上限、Headless 中断与恢复、模型重试、请求上限及真实 Provider 的出站请求结构。HTTP 测试使用本地替身，不调用付费接口。实验结果见 [C4 记录](../../docs/LONG-TASK-VALIDATION-PLAN.md) 和 [C5 复验](../../docs/TOKEN-ESTIMATION-BIAS.md#c5-复验)。
 
-## 如何读第二版报告
+## 如何读工具和计量报告
 
 `tools.requested` 统计主模型流里由宿主处理的工具调用。`queued`、`started`、`succeeded` 和 `failed` 分别统计 Session 里的入队、启动、成功和失败记录。主模型在步数上限处提出的调用可能没有入队，校验失败的调用也不会启动。离线报告只统计日志里的事件。
 
@@ -29,3 +29,6 @@ bun examples/long-task/Live.ts --live
 - `tools.edits` 统计成功的配置修改，`duplicateEdits` 统计超出一次的成功修改。外层 `edits` 保留原有含义，统计进入编辑处理器的尝试，包括未能应用的修改。
 - 主模型样本的 `requested` 按请求统计工具调用。摘要样本的 `budget` 记录生成阶段、计量单位和本次输出目标。直接摘要、分块和合并分别标为 `direct`、`chunk` 和 `merge`。
 - 真实实验的 `taskSuccess` 表示文件与回复验收结果。`success` 还要求至少提交一次摘要，确保实验实际覆盖了回合内压缩。
+- 版本 3 的 `measured` 是本地校验通过的前缀输入 Token 数。它已计入 `estimate`。适配器将缺报的缓存分项也转成 0，因此 `cacheRead` 只记录报告为正的缓存读取量。它已包含在 `input` 中。
+- C5 复验增加了 `inputHasTicket` 和 `summaryHasTicket`。前者检查本次请求中是否有原工单号，后者只检查摘要回复。两者均只记录布尔值。
+- 运行 `bun examples/long-task/Analyze.ts --detail` 可离线复算已发布的四组数据。前两组的全量估算以字节为单位，后两组已换算成 Token。

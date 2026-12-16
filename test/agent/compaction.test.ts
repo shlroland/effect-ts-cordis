@@ -1275,3 +1275,24 @@ test("a failed mixed-language chunk or merge publishes nothing and the same hist
     expect(yield* loop.runTurn({ ...selection, session, text: "继续" })).toBe("Done")
   })))
 })
+
+test("the default meter admits exactly the input capacity and rejects a single extra UTF-8 byte", async () => {
+  for (const extra of ["", "x"]) {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { session, llm, loop } = yield* setup({ automatic: { contextWindow: 1000, outputReserve: 50 } })
+      let calls = 0
+      const model = yield* summaryModel("Accepted", () => calls++)
+      yield* llm.registerProvider("main", () => Effect.succeed(model))
+      // 50 reserved output + 50 safety margin leave 900 tokens, or 3,600 projected bytes.
+      const text = "界".repeat(1197) + "ab" + extra
+      const run = loop.runTurn({ ...selection, session, text })
+      if (extra) {
+        expect(yield* Effect.flip(run)).toMatchObject({ reason: "context-overflow" })
+        expect(calls).toBe(0)
+      } else {
+        expect(yield* run).toBe("Accepted")
+        expect(calls).toBe(1)
+      }
+    })))
+  }
+})

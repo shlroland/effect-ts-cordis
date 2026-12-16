@@ -126,3 +126,25 @@ test("the previous increment predicts similar logs but fails at the check-to-rea
     [23, -2, -4]
   ])
 })
+
+test("C5 uses recorded prefixes and never divides token estimates a second time", async () => {
+  for (
+    const [suffix, summaries, hybrid, input, estimated, maxUnder] of [
+      ["-c5", 8, 11, 166641, 134268, 3683],
+      ["-c5-recheck", 2, 17, 145062, 134955, 2350]
+    ] as const
+  ) {
+    const csv = await Bun.file(new URL(`../../docs/long-task-deepseek-flash${suffix}.csv`, import.meta.url)).text()
+    const trace = readTrace(csv)
+    expect(trace).toMatchObject({ unit: "tokens", missing: 0, local: 0 })
+    const main = trace.samples.filter((row) => row.kind === "main")
+    expect(trace.samples.filter((row) => row.kind === "summary")).toHaveLength(summaries)
+    expect(main.filter((row) => row.source === "hybrid")).toHaveLength(hybrid)
+    for (const [index, row] of main.entries()) {
+      expect(row.prefix).toBe(row.source === "hybrid" ? main[index - 1]?.input : 0)
+      expect(row.input).toBeLessThanOrEqual(13516)
+    }
+    expect(analyze(main).stats).toMatchObject({ n: 20, input, estimated, maxUnder })
+    expect(analyze(main, 4).stats).toMatchObject({ n: 0, skipped: 20 })
+  }
+})
