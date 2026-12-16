@@ -9,6 +9,7 @@ import {
 } from "@etsc/session-persistence"
 import * as Uuid from "@etsc/shared/Uuid"
 import { Clock, Effect, Exit, Ref, Result, Schema, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
+import { scanBoundaries } from "./CompactionBoundaries.ts"
 import { CompactionCommit, compactionRecord, type CompactionSnapshot } from "./ContextCompaction.ts"
 import { ModelLimitReason } from "./Llm.ts"
 import { ProviderUsage } from "./ProviderUsage.ts"
@@ -285,49 +286,25 @@ function projectHistory(
   })
 }
 
+const readEvent = Schema.decodeUnknownSync(Event)
+const readCompaction = Schema.decodeUnknownSync(CompactionCommit)
+
+function* compactionInputs(log: ReadonlyArray<SessionRecord>) {
+  for (const { type, seq, data } of log) {
+    if (type === nativeEventRecord) yield { seq, event: readEvent(data) }
+    if (type === compactionRecord) yield { seq, commit: readCompaction(data) }
+  }
+}
+
+export const scanCompactionHistory = (log: ReadonlyArray<SessionRecord>) =>
+  Effect.try({ try: () => scanBoundaries(compactionInputs(log)), catch: sessionError })
+
 export const projectContextHistory = Effect.fnUntraced(function*(log: ReadonlyArray<SessionRecord>) {
   const resultSeqs = new Map<SessionEvent, number>()
   if (!log.some((record) => record.type === compactionRecord)) {
     return { history: yield* projectHistory(log, undefined, resultSeqs), resultSeqs }
   }
-  let latest: CompactionCommit | undefined
-  const settled = new Set<number>()
-  let activeTurn: TurnId | undefined
-  const pending = new Set<string>()
-  for (const record of log) {
-    if (record.type !== nativeEventRecord) continue
-    const event = yield* Schema.decodeUnknownEffect(Event)(record.data).pipe(Effect.mapError(sessionError))
-    if (event.kind === "turn-started") {
-      if (activeTurn !== undefined) return yield* new SessionError({ message: "Overlapping Session turns" })
-      activeTurn = event.turnId
-      pending.clear()
-    } else if (event.kind === "tool-queued") {
-      pending.add(event.id)
-    } else if (event.kind === "assistant") {
-      for (const call of event.calls ?? []) pending.add(call.id)
-    } else if (event.kind === "tool-result" && event.id !== undefined) {
-      pending.delete(event.id)
-    } else if (event.kind === "turn-ended") {
-      if (activeTurn === event.turnId && pending.size === 0) settled.add(record.seq)
-      activeTurn = undefined
-    }
-  }
-  for (const record of log) {
-    if (record.type !== compactionRecord) continue
-    const entry = yield* Schema.decodeUnknownEffect(CompactionCommit)(record.data).pipe(Effect.mapError(sessionError))
-    const boundary = log.find((candidate) => candidate.seq === entry.coversThrough)
-    if (
-      boundary === undefined || boundary.seq >= record.seq ||
-      (latest !== undefined && entry.coversThrough <= latest.coversThrough)
-    ) {
-      return yield* new SessionError({ message: "Invalid compaction coverage" })
-    }
-    const event = yield* Schema.decodeUnknownEffect(Event)(boundary.data).pipe(Effect.mapError(sessionError))
-    if (boundary.type !== nativeEventRecord || event.kind !== "turn-ended" || !settled.has(boundary.seq)) {
-      return yield* new SessionError({ message: "Compaction must end at a settled turn" })
-    }
-    latest = entry
-  }
+  const { latest } = yield* scanCompactionHistory(log)
   const history = yield* projectHistory(
     log.filter((record) => latest === undefined || record.seq > latest.coversThrough),
     undefined,

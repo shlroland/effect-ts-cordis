@@ -1,15 +1,15 @@
 import {
   AgentEvents,
   AgentLoopError,
-  CompactionCommit,
+  type CompactionCommit,
   type CompactionOutcome,
-  compactionRecord,
   decodeSessionEvent,
   Llm,
   type LlmRequest,
   type ModelStep,
   nativeEventRecord,
   projectSessionHistory,
+  scanCompactionHistory,
   type Session,
   SessionError,
   toPrompt,
@@ -112,24 +112,9 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         if (
           records.some((record) => record.type === "user/message" || record.type === "assistant/message")
         ) return yield* invalid("Compaction requires native conversation records")
-        const settled: Array<number> = []
-        for (const record of records) {
-          if (record.type !== nativeEventRecord) continue
-          const event = yield* Effect.fromResult(decodeSessionEvent(record.data)).pipe(
-            Effect.mapError((e) => invalid(e.message))
-          )
-          if (event.kind === "turn-ended") settled.push(record.seq)
-        }
-        const boundary = settled.at(-(keep + 1))
+        const { turns, latest: previous } = yield* scanCompactionHistory(records)
+        const boundary = turns.at(-(keep + 1))
         if (boundary === undefined) return { kind: "skipped", reason: "no-eligible-prefix" }
-        let previous: CompactionCommit | undefined
-        for (const record of records) {
-          if (record.type === compactionRecord) {
-            previous = yield* Schema.decodeUnknownEffect(CompactionCommit)(record.data).pipe(
-              Effect.mapError((e) => invalid(e.message))
-            )
-          }
-        }
         if (previous !== undefined && boundary <= previous.coversThrough) {
           return { kind: "skipped", reason: "no-eligible-prefix" }
         }

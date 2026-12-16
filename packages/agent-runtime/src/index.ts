@@ -121,4 +121,5 @@ export { type PromptSources, toPrompt } from "./AgentPrompt.ts"
 export { compactionRecord } from "./ContextCompaction.ts"
 export { decodeSessionEvent, nativeEventRecord } from "./Session.ts"
 
-export { projectSessionHistory } from "./Session.ts"
+export type { StepBoundary } from "./CompactionBoundaries.ts"
+export { projectSessionHistory, scanCompactionHistory } from "./Session.ts"
