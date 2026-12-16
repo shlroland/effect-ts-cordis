@@ -2,7 +2,11 @@
 
 2026-12-16，仓库基线 `8e5721e`。本文记录[模型接入第一步](AGENT-FEATURE-PLAN.md#下一阶段建议模型接入)的源码证据、离线验证与建议，尚未新增公开 API。
 
-## 结论
+## 后续验证
+
+[Effect AI 扩展实验](EFFECT-AI-EXTENSIONS.md)确认可直接复用已有 Responses 适配器。下文独立包为初步提议，是否发包待宿主装配需求确认。M1 优先复用 SDK 并统一模型选择与计量，具体取舍见实验结论。
+
+## 初步结论
 
 保留 `@etsc/agent-runtime` 的 `Llm` 和 `LlmProvider`。建议把 [DeepSeek 示例](../examples/chatbot/DeepSeek.ts)提取为上层包 `@etsc/provider-deepseek`，用一个 Effect 工厂创建客户端，提供程序化调用和原生插件两种装配入口。宿主决定模型，插件在自己的 Scope 内向已有的 `Llm` 注册路由。第一版只做 DeepSeek Responses 和环境配置，先验证一个适配器能否同时服务 Chatbot、混合运行时和长任务。
 
