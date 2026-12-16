@@ -32,7 +32,8 @@ export {
   type CompletedStep,
   type ModelRequestError,
   type ModelStep,
-  type StepDecision
+  type StepDecision,
+  type UsageBaseline
 } from "./AgentLoopEvents.ts"
 export {
   type Agent,

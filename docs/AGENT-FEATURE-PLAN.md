@@ -35,7 +35,8 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 ## 上下文管理验证
 
 - C1.1 已接入 [TokenMeter](../packages/token-meter/README.md)。手动和自动压缩共用同一套请求与文本估算规则。装配方式和兼容性见 [ADR 0008](adr/0008-token-meter.md)。
-- [C1.2 记录 Provider Usage 并复用已计量的请求前缀](PROVIDER-USAGE-PLAN.md)。C1.3 按来源拆分上下文用量。
+- [C1.2](PROVIDER-USAGE-PLAN.md) 已接入模型报告的用量和请求前缀校验。自动压缩只对匹配前缀后的新增内容做估算。
+- C1.3 按来源拆分上下文用量。
 - C2 验证工具结果裁剪。C3 验证同一 Turn 内的安全压缩边界。C4 用长任务验证恢复与约束保留。首回合超限仍是已知限制。
 
 ## read：已要求实现的近期特性

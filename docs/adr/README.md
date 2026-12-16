@@ -18,4 +18,4 @@
 | [0005](0005-workspace-tools-and-instructions.md) | 工作区工具与项目指令共享目录边界 | 文件操作、Shell、搜索、动态指令与 Skills |
 | [0006](0006-tool-permissions.md)                 | 分离权限决策与交互审批           | 资源声明、授权和执行前复核               |
 | [0007](0007-headless-connections.md)             | 宿主连接独立于 Agent 生命周期    | 快照、订阅、重连和审批                   |
-| [0008](0008-token-meter.md)                      | 分离请求计量与压缩决策           | 文本估算、请求大小和插件装配             |
+| [0008](0008-token-meter.md)                      | 分离请求计量与压缩决策           | 文本估算、用量复用和插件装配             |

@@ -12,7 +12,8 @@ import {
   projectSessionHistory,
   type Session,
   SessionError,
-  toPrompt
+  toPrompt,
+  type UsageBaseline
 } from "@etsc/agent-runtime"
 import { Events, Plugin } from "@etsc/core"
 import * as Uuid from "@etsc/shared/Uuid"
@@ -68,8 +69,11 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
     }
     if (!Number.isSafeInteger(keep) || keep < 0) return yield* invalid("keepRecentTurns must be a nonnegative integer")
     const count = (text: string) => meter.estimate(text).pipe(Effect.mapError(asSessionError))
-    const requestSize = (request: LlmRequest) =>
-      meter.measure(request).pipe(Effect.map((measurement) => measurement.total), Effect.mapError(asSessionError))
+    const requestSize = (request: LlmRequest, baseline?: UsageBaseline) =>
+      meter.measure(request, baseline).pipe(
+        Effect.map((measurement) => measurement.total),
+        Effect.mapError(asSessionError)
+      )
     const capacity = (budget: RequestBudget) => {
       const margin = budget.safetyMargin ?? Math.ceil(budget.contextWindow * 0.05)
       if (![budget.contextWindow, budget.outputReserve, margin].every((n) => Number.isSafeInteger(n) && n >= 0)) {
@@ -275,7 +279,7 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
       yield* events.on(
         AgentEvents.PreStep,
         Effect.fnUntraced(function*(step) {
-          if (!applies(step) || (yield* requestSize(step.request)) <= available * 0.9) return
+          if (!applies(step) || (yield* requestSize(step.request, step.previousUsage)) <= available * 0.9) return
           attempted.add(step)
           const result = yield* Effect.result(execute(step.session, step.request, automatic))
           if (Result.isFailure(result)) {
@@ -285,7 +289,10 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
             })
           }
           const request = yield* step.refreshRequest
-          if ((yield* requestSize(request)) > available) {
+          const baseline = Result.isSuccess(result) && result.success.kind === "committed"
+            ? undefined
+            : step.previousUsage
+          if ((yield* requestSize(request, baseline)) > available) {
             return yield* new AgentLoopError({
               message: Result.isFailure(result) ? result.failure.message : "Context remains over budget",
               reason: "context-overflow"

@@ -54,6 +54,8 @@ const plugins = Plugin.mergeAll(
 
 With this entry point, configure the estimator on `tokenMeterPlugin`. The same meter sizes conversation requests, summary requests, fragments and generated summaries. Compaction maps metering errors to `SessionError`.
 
+Automatic checks use the previous reported input count when TokenMeter verifies the current request prefix. A skipped or failed compaction rechecks that prefix against the refreshed request. After a committed summary, both the proactive check and overflow retry size the rewritten input from scratch. The summary request and both sides of the size reduction check always use full estimates.
+
 ## Options
 
 | Option               | Meaning                                                              | Default          |

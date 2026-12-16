@@ -1,4 +1,5 @@
 export { SessionId } from "@etsc/session-persistence"
+export { ProviderUsage } from "../ProviderUsage.ts"
 export {
   ContextMessage,
   type HistorySegment,

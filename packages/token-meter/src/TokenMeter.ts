@@ -1,12 +1,9 @@
-import { type HistorySegmentId, type LlmRequest, type ProviderUsage, requestPrefix } from "@etsc/agent-runtime"
+import { type LlmRequest, requestPrefix, type UsageBaseline } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Effect, Schema } from "effect"
 import { Prompt } from "effect/ai"
 
-export interface UsageBaseline {
-  readonly segmentId: HistorySegmentId
-  readonly usage: ProviderUsage
-}
+export type { UsageBaseline } from "@etsc/agent-runtime"
 
 export type TokenMeasurement =
   & (

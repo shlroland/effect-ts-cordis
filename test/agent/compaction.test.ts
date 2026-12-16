@@ -596,3 +596,172 @@ test("overflow after admitting a streamed tool call never retries that step", as
     expect(summaries).toBe(0)
   })))
 })
+
+test("low reported usage avoids premature compaction until rollback changes the segment", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, llm, loop } = yield* setup({
+      keepRecentTurns: 0,
+      automatic: { contextWindow: 3200, outputReserve: 200, safetyMargin: 0 }
+    })
+    let summaries = 0
+    const summary = yield* summaryModel("Old goal", () => summaries++)
+    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    const prompts: Array<string> = []
+    const main = yield* makeModel({
+      generateText: ({ prompt }) =>
+        Effect.sync(() => {
+          prompts.push(JSON.stringify(prompt))
+          return [
+            { type: "text", text: "Done" },
+            { type: "finish", reason: "stop", usage: { inputTokens: { total: 100 }, outputTokens: {} } }
+          ]
+        })
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    const turnId = TurnId.make(randomUUID())
+    const next = { ...selection, session, text: "B".repeat(1000) }
+    yield* loop.runTurn({ ...selection, session, text: "A".repeat(1700) })
+    yield* loop.runTurn({ ...next, turnId })
+    expect(summaries).toBe(0)
+    expect(prompts[1]).toContain("A".repeat(1700))
+    yield* session.revertBefore(turnId)
+    yield* loop.runTurn(next)
+    expect(summaries).toBe(1)
+    expect(prompts[2]).toContain("Old goal")
+    expect(prompts[2]).not.toContain("A".repeat(1700))
+    expect((yield* session.history).filter((event) => event.kind === "assistant")).toHaveLength(2)
+  })))
+})
+
+for (const timing of ["before", "after"] as const) {
+  test(`a tool result committed ${timing} finish counts toward the same proactive threshold`, async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const increments: Array<string> = []
+      const { session, llm, loop, tools } = yield* setup({
+        keepRecentTurns: 0,
+        automatic: { contextWindow: 10200, outputReserve: 200, safetyMargin: 0 },
+        estimate: (text) => {
+          if (text.startsWith(",")) increments.push(text)
+          return text.length
+        }
+      })
+      yield* addTurn(session, "A".repeat(500))
+      const written = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const tracked: Session = {
+        ...session,
+        append: (event, notify) =>
+          session.append(event, notify).pipe(
+            Effect.tap(() => event.kind === "tool-result" ? Deferred.succeed(written, undefined) : Effect.void)
+          )
+      }
+      let executions = 0
+      yield* tools.register({
+        name: "sample",
+        description: "Sample",
+        inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+        run: () =>
+          Effect.gen(function*() {
+            executions++
+            if (timing === "after") yield* Deferred.await(release)
+            return "X".repeat(1500)
+          })
+      })
+      let summaries = 0
+      const summary = yield* summaryModel("Old goal", () => summaries++)
+      yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+      let requests = 0
+      const main = yield* makeModel({
+        generateText: () => Effect.die("Expected streaming"),
+        streamText: ({ prompt }) => {
+          if (++requests === 1) {
+            return Stream.make({ type: "tool-call", name: "sample", id: "one", params: {} }).pipe(
+              Stream.concat(
+                Stream.fromEffect(timing === "before" ? Deferred.await(written) : Effect.void).pipe(Stream.drain)
+              ),
+              Stream.concat(Stream.make({
+                type: "finish",
+                reason: "tool-calls",
+                usage: { inputTokens: { total: 8000 }, outputTokens: {} }
+              })),
+              Stream.concat(Stream.fromEffect(Deferred.succeed(release, undefined)).pipe(Stream.drain))
+            )
+          }
+          expect(JSON.stringify(prompt)).toContain("Old goal")
+          expect(prompt.content.at(-1)).toMatchObject({
+            role: "tool",
+            content: [{ id: "one", result: "X".repeat(1500) }]
+          })
+          return Stream.make(
+            { type: "text-delta", id: "reply", delta: "Done" },
+            { type: "finish", reason: "stop", usage: { inputTokens: {}, outputTokens: {} } }
+          )
+        }
+      })
+      yield* llm.registerProvider("main", () => Effect.succeed(main))
+      expect(yield* loop.runTurn({ ...selection, session: tracked, text: "Sample once" })).toBe("Done")
+      expect({ executions, requests, summaries }).toEqual({ executions: 1, requests: 2, summaries: 1 })
+      expect(increments).toHaveLength(1)
+      expect(increments[0]).toContain("X".repeat(1500))
+      expect(increments[0]).not.toContain("Sample once")
+      expect((yield* session.history).filter((event) => event.kind === "tool-result")).toHaveLength(1)
+    })))
+  })
+}
+
+test("skipping compaction preserves the measured prefix when rechecking the hard limit", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, llm, loop } = yield* setup({ automatic: budget })
+    let requests = 0
+    const main = yield* makeModel({
+      generateText: () =>
+        Effect.sync(() => {
+          requests++
+          return [
+            { type: "text", text: "Done" },
+            { type: "finish", reason: "stop", usage: { inputTokens: { total: 94000 }, outputTokens: {} } }
+          ]
+        })
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* loop.runTurn({ ...selection, session, text: "First" })
+    expect(yield* Effect.flip(loop.runTurn({ ...selection, session, text: "Next" }))).toMatchObject({
+      reason: "context-overflow",
+      message: "Context remains over budget"
+    })
+    expect(requests).toBe(1)
+  })))
+})
+
+test("a failed stream's finish report cannot become the retry's usage", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, llm, loop } = yield* setup({ automatic: budget })
+    yield* addTurn(session, "A".repeat(500))
+    yield* addTurn(session, "Keep")
+    const summary = yield* summaryModel("Old goal")
+    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    const overflow = new AiError.AiError({
+      module: "test",
+      method: "streamText",
+      reason: new AiError.InvalidRequestError({ metadata: { test: { errorCode: "context_length_exceeded" } } })
+    })
+    let requests = 0
+    const main = yield* makeModel({
+      generateText: () => Effect.die("Expected streaming"),
+      streamText: () =>
+        ++requests === 1
+          ? Stream.make({ type: "finish", reason: "stop", usage: { inputTokens: { total: 123 }, outputTokens: {} } })
+            .pipe(
+              Stream.concat(Stream.fail(overflow))
+            )
+          : Stream.make(
+            { type: "text-delta", id: "reply", delta: "Recovered" },
+            { type: "finish", reason: "stop", usage: { inputTokens: {}, outputTokens: {} } }
+          )
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Recovered")
+    expect(requests).toBe(2)
+    expect((yield* session.history).at(-1)).not.toHaveProperty("usage")
+  })))
+})

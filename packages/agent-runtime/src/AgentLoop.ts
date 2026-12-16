@@ -82,7 +82,8 @@ export const agentLoopPlugin = () =>
       const write = makeStepWriter(session, publisher, turnId, step)
       const instructions = yield* systemPrompt.assemble({ sessionId: session.id, provider, model })
       const stepTools = yield* tools.snapshot
-      const buildRequest = Effect.fnUntraced(function*(drain: boolean): Effect.fn.Return<LlmRequest, SessionError> {
+      const segmentId = session.timeline?.segmentId ? yield* session.timeline.segmentId : undefined
+      const buildRequest = Effect.fnUntraced(function*(drain: boolean) {
         const history = yield* session.contextHistory
         const messages = yield* contextMessages.prepare({
           sessionId: session.id,
@@ -91,28 +92,35 @@ export const agentLoopPlugin = () =>
         })
         const committed = yield* session.commitContext(messages, { drain })
         const prompt = toPrompt([...history, ...committed])
-        return {
+        const request: LlmRequest = {
           provider,
           model,
           ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
           prompt: instructions === "" ? prompt : Prompt.prependSystem(prompt, instructions),
           tools: stepTools.definitions
         }
+        const last = history.findLast((event) => event.kind === "assistant")
+        const previousUsage = segmentId !== undefined && last?.usage && !last.interrupted
+          ? { segmentId, usage: last.usage }
+          : undefined
+        return { request, previousUsage }
       })
-      let request = yield* buildRequest(true)
+      let current = yield* buildRequest(true)
       const refresh = yield* Semaphore.make(1)
       const modelStep: ModelStep = {
         session,
         llm,
         get request() {
-          return request
+          return current.request
+        },
+        get previousUsage() {
+          return current.previousUsage
         },
         refreshRequest: refresh.withPermit(
-          buildRequest(false).pipe(Effect.tap((next) =>
-            Effect.sync(() => {
-              request = next
-            })
-          ))
+          buildRequest(false).pipe(Effect.map((next) => {
+            current = next
+            return next.request
+          }))
         )
       }
       yield* events.serial(AgentEvents.PreStep, modelStep)
@@ -173,9 +181,8 @@ export const agentLoopPlugin = () =>
         )
       })
 
-      const segmentId = session.timeline?.segmentId ? yield* session.timeline.segmentId : undefined
       const consume = Effect.gen(function*() {
-        const attempt = request
+        const attempt = current.request
         const prefix = segmentId === undefined ? undefined : yield* requestPrefix(attempt)
         let usage: ProviderUsage | undefined
         yield* llm.stream(attempt).pipe(

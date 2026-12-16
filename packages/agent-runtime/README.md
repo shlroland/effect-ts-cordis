@@ -72,3 +72,9 @@ For an individual notification, call `yield* session.enqueueContext({ source: "b
 Declare resources with `ToolPermission`. The runtime exposes `PermissionTarget`, `PermissionRequest` and `PermissionPolicy` for custom policies installed via `tools.registerPolicy()`. It rechecks the policy and targets before execution. A registry that previously had a policy blocks access during replacement.
 
 For rules and interactive approval, install [@etsc/agent-permissions](../agent-permissions/README.md). The former `@etsc/agent-runtime/permissions` plugin and its implementation exports moved to that package. Update both the host dependencies and the plugin name in your profile.
+
+## Provider usage
+
+Native Sessions store optional `usage` on the completed assistant event in the same write. It contains the reported input and output token fields, the history segment ID, the normalized input message count and a SHA-256 digest of the request prefix. Missing counts stay absent. The digest includes the provider, model, reasoning effort and tool definitions. It is computed before each streaming attempt, including retries.
+
+A model-step listener can pass `step.request` and `step.previousUsage` to [TokenMeter](../token-meter/README.md). Refreshing the request updates both from the same projected history. The runtime records usage independently of the meter. Adapters without a native segment ID omit usage.
