@@ -16,6 +16,12 @@ bun examples/long-task/Live.ts --live
 
 输出中的 `counts` 统计已发 HTTP 请求，`commits` 统计成功持久化的摘要。`samples` 逐条记录模型调用。`full` 是完整请求的 Token 估算，`estimate` 是允许复用上次 Usage 的估算。`source` 标明是否复用。`input` 和 `output` 来自同一回复的 Usage，缺失时省略。`ms` 是到达响应结束标记的耗时，未收到结束标记时为 0。摘要额外记录去除首尾空白后的 UTF-8 字节数。版本 3 的默认估算按 UTF-8 字节数除以 4 向上取整，历史 C4 数据仍为字节估算。
 
+## 容量验证
+
+运行 `bun examples/long-task/Capacity.ts` 可离线回放 C5 和 C6 的服务端输入记录，比较不同窗口和预留量下的误判。运行 `bun test test/agent/capacity*.test.ts` 可检查预算边界、摘要提交和请求上限。两者均不调用付费服务。数据和判定规则见 [C6 容量验证](../../docs/CONTEXT-CAPACITY.md)。
+
+`bun examples/long-task/CapacityProbe.ts --live` 会产生新的 DeepSeek API 费用。它发送生成的中文、TypeScript、JSON 和日志样本，限制为 8 次主模型 HTTP 请求、4 次摘要 HTTP 请求和 5 分钟。输出的 `complete` 表示是否收齐 12 次输入用量。判断预算是否漏判请查看 `samples` 中的 `missed`。
+
 ## 测试
 
 `bun test test/agent/long-task*.test.ts` 覆盖证据遗漏、步数上限、Headless 中断与恢复、模型重试、请求上限及真实 Provider 的出站请求结构。HTTP 测试使用本地替身，不调用付费接口。实验结果见 [C4 记录](../../docs/LONG-TASK-VALIDATION-PLAN.md) 和 [C5 复验](../../docs/TOKEN-ESTIMATION-BIAS.md#c5-复验)。
