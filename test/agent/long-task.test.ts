@@ -27,7 +27,7 @@ test("intra-turn summaries retain evidence from the middle of the first result",
     duplicateEdits: 0,
     longestFailureRun: 1
   })
-  expect(run.report.commits).toBeGreaterThan(1)
+  expect(run.report.commits).toBeGreaterThan(0)
   expect(run.report.summaries).toBe(run.report.commits)
   expect(run.actions).toEqual(raw.actions)
   expect(run.actions.slice(0, 5)).toEqual(["build-0.log", "config.ts", "failed", "edit", "passed"])

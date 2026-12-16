@@ -245,7 +245,12 @@ test("oversized history uses bounded fragments and commits only one summary", as
     let calls = 0
     const model = yield* summaryModel("Goal preserved", (prompt) => {
       calls++
-      expect(JSON.stringify(prompt).length).toBeLessThanOrEqual(3500)
+      const text = prompt.content.map((m) =>
+        m.role === "system"
+          ? m.content :
+          m.content.map((part) => part.type === "text" ? part.text : "").join("\n")
+      ).join("\n")
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(3500)
     })
     yield* llm.registerProvider("summary", () => Effect.succeed(model))
     yield* addTurn(session, "Large historical result. ".repeat(600))
@@ -645,7 +650,7 @@ for (const timing of ["before", "after"] as const) {
         keepRecentTurns: 0,
         automatic: { contextWindow: 10200, outputReserve: 200, safetyMargin: 0 },
         estimate: (text) => {
-          if (text.startsWith(",")) increments.push(text)
+          if (text.startsWith("\nassistant: ")) increments.push(text)
           return text.length
         }
       })

@@ -1,8 +1,8 @@
 import { type LlmRequest, type PromptSources, requestPrefix, type UsageBaseline } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Effect, Schema } from "effect"
-import { Prompt } from "effect/ai"
-import { fragments, type TokenBreakdown, type UsageItem } from "./Breakdown.ts"
+import type { TokenBreakdown, UsageItem } from "./Breakdown.ts"
+import { type Fragment, project } from "./Projection.ts"
 
 export type { UsageBaseline } from "@etsc/agent-runtime"
 
@@ -21,7 +21,7 @@ export type EstimateUnit = "bytes" | "tokens"
 export interface TokenMeterOptions {
   /** Unit returned by a custom estimator. The built-in estimator returns approximate tokens. */
   readonly unit?: EstimateUnit
-  /** Applies to raw text and serialized requests. Defaults to one token per four UTF-8 bytes, rounded up. */
+  /** Applies to raw text and projected request text. Defaults to one token per four UTF-8 bytes, rounded up. */
   readonly estimate?: (text: string) => number
 }
 
@@ -66,42 +66,44 @@ export const tokenMeterPlugin = ({ estimate: count = estimateTokens, unit = "tok
       if (!isEstimate(value)) return yield* new TokenMeterError({ message: "Invalid token estimate" })
       return Math.ceil(value)
     })
-    const measure = Effect.fnUntraced(
-      function*(request: LlmRequest, baseline?: UsageBaseline): Effect.fn.Return<TokenMeasurement, TokenMeterError> {
-        const match = baseline && (yield* matchedInput(request, baseline))
-        const { measured, text } = yield* Effect.try({
-          try: () => {
-            const prompt = Prompt.make(request.prompt)
-            if (match) {
-              const added = prompt.content.slice(match.messageCount)
-              if (!added.some((message) => message.role === "system")) {
-                // Only the new array elements and their separators extend the original JSON.
-                const separator = match.messageCount > 0 && added.length > 0 ? "," : ""
-                return { measured: match.measured, text: separator + JSON.stringify(added).slice(1, -1) }
-              }
-            }
-            return { measured: 0, text: JSON.stringify({ prompt, tools: request.tools ?? [] }) }
-          },
-          catch: () => new TokenMeterError({ message: "Cannot serialize model request" })
-        })
-        const estimated = text === "" ? 0 : yield* estimate(text)
-        if (measured === 0) return { source: "estimated", measured: 0, estimated, total: estimated }
-        const total = measured + estimated
-        if (!Number.isSafeInteger(total)) {
-          return yield* new TokenMeterError({ message: "Token total exceeds safe range" })
-        }
-        return { source: "hybrid", measured, estimated, total }
+    const prepare = Effect.fnUntraced(function*(
+      request: LlmRequest,
+      baseline: UsageBaseline | undefined,
+      includePrefix: boolean,
+      sources?: PromptSources
+    ) {
+      const match = baseline && (yield* matchedInput(request, baseline))
+      return yield* Effect.try({
+        try: () => project(request, match, includePrefix, sources),
+        catch: () => new TokenMeterError({ message: "Cannot project model request" })
+      })
+    })
+    const countParts = Effect.fnUntraced(function*(parts: ReadonlyArray<Fragment>) {
+      const text = parts.map((part) => part.text).join("")
+      return text === "" ? 0 : yield* estimate(text)
+    })
+    const calculate = Effect.fnUntraced(function*(
+      { measured, fragments }: ReturnType<typeof project>
+    ): Effect.fn.Return<TokenMeasurement, TokenMeterError> {
+      const estimated = yield* countParts(fragments)
+      if (measured === 0) return { source: "estimated", measured: 0, estimated, total: estimated }
+      const total = measured + estimated
+      if (!Number.isSafeInteger(total)) {
+        return yield* new TokenMeterError({ message: "Token total exceeds safe range" })
       }
-    )
+      return { source: "hybrid", measured, estimated, total }
+    })
+    const measure = Effect.fnUntraced(function*(request: LlmRequest, baseline?: UsageBaseline) {
+      return yield* calculate(yield* prepare(request, baseline, false))
+    })
     const breakdown = Effect.fnUntraced(
       function*(request: LlmRequest, baseline?: UsageBaseline, sources?: PromptSources) {
-        const measurement = yield* measure(request, baseline)
-        const hybrid = measurement.source === "hybrid"
-        const fullEstimate = hybrid ? (yield* measure(request)).total : measurement.total
-        const parts = yield* Effect.try({
-          try: () => fragments(request, hybrid ? baseline?.usage.messageCount : undefined, sources),
-          catch: () => new TokenMeterError({ message: "Cannot serialize model request" })
+        const { measured, fragments: parts } = yield* prepare(request, baseline, true, sources)
+        const measurement = yield* calculate({
+          measured,
+          fragments: measured ? parts.filter((part) => part.coverage === "added") : parts
         })
+        const fullEstimate = measured ? yield* countParts(parts) : measurement.total
         const items: Array<UsageItem> = []
         let sum = 0
         for (const { source, coverage, text } of parts) {

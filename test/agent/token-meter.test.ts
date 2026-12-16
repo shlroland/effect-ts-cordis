@@ -26,10 +26,10 @@ test("standalone meter counts UTF-8 and normalizes equivalent prompts without re
     expect(base).toEqual({ measured: 0, estimated: base.total, total: base.total, source: "estimated" })
     expect(yield* meter.measure({ ...request, prompt: Prompt.make("hi"), tools: [] })).toEqual(base)
     const extended = yield* meter.measure({ ...request, prompt: "hi中文🌱" })
-    expect(extended.total - base.total).toBeGreaterThanOrEqual(2)
+    expect(extended.total).toBe(Math.ceil(Buffer.byteLength("\nuser: hi中文🌱") / 4))
     const tools = [{ name: "lookup", description: "查找", inputSchema: { type: "string" } }]
     const withTool = yield* meter.measure({ ...request, tools })
-    expect(withTool.total).toBeGreaterThan(base.total)
+    expect(withTool.total).toBe(Math.ceil(Buffer.byteLength(JSON.stringify(tools[0]) + "\n\nuser: hi") / 4))
     const withSystem = yield* meter.measure({ ...request, prompt: Prompt.prependSystem(Prompt.make("hi"), "Rules") })
     expect(withSystem.total).toBeGreaterThan(base.total)
   })))
@@ -45,7 +45,7 @@ test("each plugin uses its own estimator for both text and whole requests and ro
     expect(yield* first.estimate("hi")).toBe(4)
     expect(yield* second.estimate("hi")).toBe(1)
     expect(yield* first.measure(request)).toEqual({ source: "estimated", measured: 0, estimated: 4, total: 4 })
-    expect((yield* second.measure(request)).total).toBeGreaterThan(4)
+    expect((yield* second.measure(request)).total).toBe(3)
   })))
 })
 
@@ -199,8 +199,10 @@ test("breakdown reconciles visible parts and overhead without retaining payloads
     expect(report.measurement.measured).toBe(12000)
     expect(report.fullEstimate).toBe((yield* meter.measure(input)).total)
     expect(report.difference).toBe(report.fullEstimate - report.items.reduce((n, item) => n + item.estimated, 0))
-    expect(report.items.filter((item) => item.coverage === "added").reduce((n, item) => n + item.estimated, 0))
-      .toBeGreaterThanOrEqual(report.measurement.estimated)
+    const added = report.items.filter((item) => item.coverage === "added")
+    const rounding = added.reduce((n, item) => n + item.estimated, 0) - report.measurement.estimated
+    expect(rounding).toBeGreaterThanOrEqual(0)
+    expect(rounding).toBeLessThan(added.length)
     expect(report.items.filter((item) => item.kind === "tool-result")).toMatchObject([
       { messageIndex: 3, partIndex: 0, callId: "same", name: "lookup" },
       { messageIndex: 3, partIndex: 1, callId: "second" },
@@ -230,7 +232,8 @@ test("breakdown handles empty and non-text prompts, rounding and typed estimatio
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const meter = yield* launch()
     const empty = yield* meter.breakdown({ ...request, prompt: Prompt.empty })
-    expect(empty.items).toEqual([{ kind: "overhead", estimated: empty.fullEstimate, coverage: "estimated" }])
+    expect(empty.items).toEqual([])
+    expect(empty.fullEstimate).toBe(0)
     const prompt = Prompt.fromMessages([
       Prompt.systemMessage({ content: "rules\n\"测试\"" }),
       Prompt.userMessage({ content: [Prompt.filePart({ mediaType: "image/png", data: "abcd" })] })
@@ -241,10 +244,93 @@ test("breakdown handles empty and non-text prompts, rounding and typed estimatio
     const custom = yield* launch({ estimate: () => 1.2 })
     const rounded = yield* custom.breakdown(request)
     expect(rounded.difference).toBe(2 - 2 * rounded.items.length)
-    const invalid = yield* launch({ estimate: (text) => text.includes("\"prompt\"") ? 5 : NaN })
+    const invalid = yield* launch({ estimate: (text) => text.includes("user") && text.includes("hi") ? 5 : NaN })
     expect((yield* invalid.measure(request)).total).toBe(5)
     expect(yield* Effect.flip(invalid.breakdown(request))).toBeInstanceOf(TokenMeterError)
     const overflow = yield* launch({ estimate: () => Number.MAX_SAFE_INTEGER })
     expect(yield* Effect.flip(overflow.breakdown(request))).toBeInstanceOf(TokenMeterError)
+  })))
+})
+
+test("projection counts visible content once and preserves original messages for prefix checks", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const inputs: Array<string> = []
+    const meter = yield* launch({
+      estimate: (text) => {
+        inputs.push(text)
+        return Buffer.byteLength(text) / 4
+      }
+    })
+    const original = withHistory([user])
+    const baseline = yield* baselineFor(original)
+    const visible = "line 1\n中文 \"quoted\""
+    const result = (raw: string) =>
+      Prompt.toolResultPart({
+        name: "lookup",
+        id: "id1",
+        result: raw,
+        isFailure: false,
+        providerExecuted: false,
+        modelOutput: [
+          Prompt.textPart({ text: visible }),
+          Prompt.filePart({
+            data: new Uint8Array([1, 2, 3]),
+            mediaType: "image/png"
+          })
+        ]
+      })
+    const next = (raw: string) => ({
+      ...original,
+      prompt: Prompt.fromMessages([
+        ...original.prompt.content,
+        Prompt.assistantMessage({
+          content: [
+            Prompt.toolCallPart({ name: "lookup", id: "id1", params: { query: "value" }, providerExecuted: false })
+          ]
+        }),
+        Prompt.toolMessage({ content: [result(raw)] })
+      ])
+    })
+    const input = next("private payload")
+    const before = JSON.stringify(input)
+    const measured = yield* meter.measure(input, baseline)
+    expect(inputs).toHaveLength(1)
+    const text = inputs[0]!
+    expect(text.split(visible)).toHaveLength(2)
+    for (const value of ["id1", "lookup", "{\"query\":\"value\"}", "AQID", "image/png"]) expect(text).toContain(value)
+    for (const value of ["private payload", "~effect", "options", "providerExecuted", tool.description, user.text]) {
+      expect(text).not.toContain(value)
+    }
+    expect(measured.estimated).toBe(Math.ceil(Buffer.byteLength(text) / 4))
+    expect((yield* meter.breakdown(input, baseline)).measurement).toEqual(measured)
+    expect(JSON.stringify(input)).toEqual(before)
+    const prior = yield* baselineFor(input)
+    expect((yield* meter.measure(next("changed payload"), prior)).source).toBe("estimated")
+  })))
+})
+
+test("raw tool output and JSON data retain user fields without framework wrappers", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const meter = yield* launch()
+    const input = (value: Schema.Json) => ({
+      ...request,
+      prompt: Prompt.fromMessages([
+        Prompt.toolMessage({
+          content: [Prompt.toolResultPart({
+            id: "call",
+            name: "read",
+            result: value,
+            isFailure: false,
+            providerExecuted: false
+          })]
+        })
+      ])
+    })
+    const data = { options: { role: "user" }, text: "hello" }
+    for (const value of ["line\n".repeat(40), data]) {
+      const payload = typeof value === "string" ? value : JSON.stringify(value)
+      const total = Math.ceil(Buffer.byteLength("\ntool: call\n" + payload) / 4)
+      expect((yield* meter.measure(input(value))).total).toBe(total)
+    }
   })))
 })

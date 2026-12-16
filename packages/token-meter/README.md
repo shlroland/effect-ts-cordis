@@ -16,7 +16,7 @@ const example = Effect.scoped(Effect.gen(function*() {
 }))
 ```
 
-`meter.estimate(text)` returns a count for one string. `meter.measure(request)` applies the same estimator to the JSON representation of the normalized prompt and tool definitions. The prompt includes system instructions. A missing tool list counts as an empty array.
+`meter.estimate(text)` returns a count for one string. `meter.measure(request)` applies the same estimator to a text projection of the normalized prompt and tool definitions. Both built-in and custom estimators receive raw message text, role labels and separators, tool names, call IDs, JSON arguments and results, and tool definitions. String results stay unescaped. A tool’s modelOutput replaces its raw result. Internal Effect markers and provider options stay out of this estimate. The provider still receives the original request.
 
 Pass `meter.measure(request, { segmentId, usage })` to reuse the previous assistant's `usage`. Supply the **current** history segment ID from the native Session. The meter checks it against the recorded segment and verifies the provider, model, reasoning effort, tool definitions and normalized input prefix. Missing or invalid input totals, changed instructions, rewritten messages and failed checks fall back to full estimation.
 
@@ -43,8 +43,8 @@ When the application already loads `contextCompactionPlugin(options)` or the com
 
 Call `meter.breakdown(request, baseline)` on demand. Use `measurement.total` for the budget. The returned `measurement` uses the same rules as `measure`. The remaining fields describe a separate local estimate of the entire input.
 
-- `fullEstimate` counts the whole serialized request.
-- `items` lists estimated costs for system content, tool definitions, user and assistant parts, tool calls, tool results, other parts and serialization overhead. Message and part indexes are zero-based. A tool call ID may recur in a later message.
+- `fullEstimate` counts the whole projected request.
+- `items` lists estimated costs for system content, tool definitions, user and assistant parts, tool calls, tool results, other parts and role and separator overhead. Message and part indexes are zero-based. A tool call ID may recur in a later message.
 - `coverage` on each item is `prefix` or `added` when the meter reuses a reported input total. Otherwise it is `estimated`. Individual costs are always local estimates.
 - `difference` is the full estimate minus the sum of the items. Rounding up individual fragments may yield a larger sum than rounding the whole input.
 
