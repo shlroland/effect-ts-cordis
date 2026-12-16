@@ -39,7 +39,8 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 - [C1.3](CONTEXT-USAGE-PLAN.md) 已支持按来源分析上下文用量。[宿主示例](../examples/context-usage/Run.ts) 展示每步预算和最大工具结果。
 - [C2](TOOL-RESULT-PRUNING-PLAN.md) 已验证可选的旧工具结果裁剪。最新工具组或固定输入本身过大时仍可能超限。
 - [C3](INTRA-TURN-COMPACTION-PLAN.md) 已支持可选的回合内压缩。模拟任务在一个 Turn 内完成 24 次工具调用和最终回复。
-- [C4](LONG-TASK-VALIDATION-PLAN.md) 用长任务验证证据保留、中断恢复、重复副作用及真实模型的估算偏差和压缩成本。
+- [C4](LONG-TASK-VALIDATION-PLAN.md) 已通过离线证据保留与中断恢复测试。首组 DeepSeek 实测完成编辑和配置检查，摘要未提交，后续日志读取超限。
+- [C4.4](LONG-TASK-VALIDATION-PLAN.md#下一步-c44-摘要预算与复验) 验证摘要预算单位、工具参数校验和修复后的真实任务。
 
 ## read：已要求实现的近期特性
 
