@@ -1,9 +1,13 @@
 import {
   AgentEvents,
+  agentLoopPlugin,
   Agents,
+  agentsPlugin,
   Llm,
+  llmPlugin,
   type LlmProvider,
-  plugin as runtime,
+  sessionManagerPlugin,
+  systemPromptPlugin,
   ToolError,
   Tools,
   toolsPlugin
@@ -53,7 +57,9 @@ export const fixture = Effect.fnUntraced(function*() {
         Effect.gen(function*() {
           if (!files.has(path)) return yield* new ToolError({ message: "Unknown project file" })
           if (parallelFixture && path === "config.ts") yield* Deferred.await(firstLog)
-          const value = yield* native.execute("read", { path })
+          const value = yield* native.execute("read", { path }).pipe(
+            Effect.mapError(() => new ToolError({ message: "Cannot read project file" }))
+          )
           if (!Schema.is(Schema.Struct({ content: Schema.String }))(value)) {
             return yield* new ToolError({ message: "Expected text" })
           }
@@ -78,6 +84,7 @@ export const fixture = Effect.fnUntraced(function*() {
     yield* tools.register({
       name: "check",
       description: "Verify the configuration and project constraints.",
+      jsonSchema: { type: "object", properties: {}, additionalProperties: false },
       inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
       run: () =>
         Effect.gen(function*() {
@@ -119,6 +126,7 @@ export type Project = Effect.Success<ReturnType<typeof fixture>>
 export type Mode = "original" | "previews" | "compact"
 export interface Options {
   readonly mode: Mode
+  readonly service?: typeof Llm.Service
   readonly model?: string
   readonly reverseReads?: boolean
   readonly maxSteps?: number
@@ -128,9 +136,19 @@ export interface Options {
 
 export const openTask = Effect.fnUntraced(function*(project: Project, provider: LlmProvider, options: Options) {
   const { mode, model = "local", maxSteps, sessionId, summaryWindow = 32768 } = options
+  const service = options.service
   const app = yield* App.launch(Plugin.mergeAll(
     jsonlSessionPersistencePlugin({ root: `${project.root}/sessions` }),
-    runtime(),
+    sessionManagerPlugin(),
+    toolsPlugin(),
+    systemPromptPlugin(),
+    agentLoopPlugin(),
+    agentsPlugin(),
+    service
+      ? Plugin.effect(Llm, function*() {
+        return service
+      })
+      : llmPlugin(),
     contextCompactionPlugin({
       provider: "task",
       model,

@@ -89,6 +89,12 @@ export interface PreparedTool<A = Schema.Json> {
   readonly run: Effect.Effect<A, ToolError>
 }
 
+// Effect's Standard Schema validator retains the original schema, but does not install the JSON adapter.
+function describeFields(schema: unknown) {
+  if (!Schema.isSchema(schema) || schema.ast._tag !== "Objects" || !schema.ast.propertySignatures.length) return {}
+  return Schema.toStandardJSONSchemaV1(schema)["~standard"].jsonSchema.input({ target: "draft-2020-12" })
+}
+
 function prepareTool<A>(tool: Tool<A>) {
   const { beforeRun, description, name, permission } = tool
   const invalid = (reason: unknown) => new ToolError({ message: `Invalid input for ${name}: ${String(reason)}` })
@@ -98,7 +104,8 @@ function prepareTool<A>(tool: Tool<A>) {
     throw new TypeError("inputSchema must implement Standard Schema V1")
   }
   const inputSchema = Schema.decodeUnknownSync(Schema.JsonObject)(
-    tool.jsonSchema ?? standard.jsonSchema?.input({ target: "draft-2020-12" }) ?? {}
+    tool.jsonSchema ?? standard.jsonSchema?.input({ target: "draft-2020-12" }) ??
+      describeFields(tool.inputSchema)
   )
   const prepare = Effect.fnUntraced(function*(input: unknown): Effect.fn.Return<PreparedTool, ToolError> {
     const result = yield* Effect.tryPromise({ try: async () => standard.validate(input), catch: invalid })
