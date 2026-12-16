@@ -990,3 +990,174 @@ test("a custom estimator that assigns no savings leaves the request and history 
     expect(JSON.stringify(yield* session.history)).not.toContain("omitted")
   })))
 })
+
+test("intra-turn recovery retries only the model, pins inputs and feeds the next whole-turn summary once", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, loop, llm, tools, compact } = yield* setup({
+      automatic: budget,
+      intraTurn: true,
+      keepRecentTurns: 0,
+      summaryWindow: 16000
+    })
+    const old = "first".repeat(200)
+    let executions = 0
+    yield* tools.register({
+      name: "sample",
+      description: "Sample",
+      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+      run: () => Effect.sync(() => ++executions === 1 ? old : "latest")
+    })
+    const inputs: Array<string> = []
+    const summary = yield* summaryModel("Saved progress", (prompt) => inputs.push(JSON.stringify(prompt)))
+    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    const prompts: Array<Prompt.Prompt> = []
+    const main = yield* makeModel({
+      generateText: ({ prompt }) =>
+        Effect.gen(function*() {
+          prompts.push(prompt)
+          if (prompts.length <= 2) return [{ type: "tool-call", name: "sample", id: "same", params: {} }]
+          if (prompts.length === 3) {
+            return yield* new AiError.AiError({
+              module: "test",
+              method: "generateText",
+              reason: new AiError.InvalidRequestError({ metadata: { test: { errorCode: "context_length_exceeded" } } })
+            })
+          }
+          return [{ type: "text", text: "Done" }]
+        })
+    })
+    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* session.enqueueContext({ source: "rule", text: "Pinned rule" })
+    const steering = ["Follow-up"]
+    expect(
+      yield* loop.runTurn({
+        ...selection,
+        session,
+        text: "Original goal",
+        takeSteering: () => Effect.sync(() => steering.splice(0))
+      })
+    ).toBe("Done")
+    expect(prompts).toHaveLength(4)
+    expect(executions).toBe(2)
+    expect(values(prompts[2]!)).toEqual([old, "latest"])
+    expect(values(prompts[3]!)).toEqual(["latest"])
+    const retry = JSON.stringify(prompts[3])
+    for (const text of ["Original goal", "Follow-up", "Pinned rule", "<history-summary>"]) {
+      expect(retry.split(text)).toHaveLength(2)
+    }
+    expect(inputs[0]).toContain(old)
+    expect(inputs[0]).not.toContain("Pinned rule")
+    const history = yield* session.history
+    expect(JSON.stringify(history)).toContain(old)
+    expect(yield* compact.compact(session, request, budget)).toMatchObject({
+      kind: "committed",
+      commit: { version: 1 }
+    })
+    expect(inputs).toHaveLength(2)
+    expect(inputs[1]).toContain("Saved progress")
+    expect(inputs[1]).toContain("latest")
+    expect(inputs[1]).not.toContain(old)
+    expect(yield* session.contextHistory).toHaveLength(1)
+    expect(yield* session.history).toEqual(history)
+  })))
+})
+
+for (const failure of ["cancel", "timeout", "stale", "empty"] as const) {
+  test(`intra-turn summary failure (${failure}) leaves the original steps intact`, async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { session, loop, tools, llm } = yield* setup({
+        automatic: { contextWindow: 4000, outputReserve: 0, safetyMargin: 0 },
+        intraTurn: true,
+        timeoutMs: failure === "timeout" ? 100 : 5000
+      })
+      let executions = 0
+      yield* tools.register({
+        name: "sample",
+        description: "Sample",
+        inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+        run: () => Effect.sync(() => String(++executions).repeat(1600))
+      })
+      let requests = 0
+      const main = yield* makeModel({
+        generateText: () =>
+          Effect.sync(() => [{ type: "tool-call", name: "sample", id: String(++requests), params: {} }])
+      })
+      yield* llm.registerProvider("main", () => Effect.succeed(main))
+      const entered = yield* Deferred.make<void>()
+      const summary = yield* makeModel({
+        generateText: () =>
+          Effect.gen(function*() {
+            yield* Deferred.succeed(entered, undefined)
+            if (failure === "cancel" || failure === "timeout") return yield* Effect.never
+            if (failure === "stale") {
+              yield* session.append({ kind: "context", source: "test", text: "Late" }).pipe(Effect.orDie)
+            }
+            return [{ type: "text", text: failure === "empty" ? "" : "Progress" }, {
+              type: "finish",
+              reason: "stop",
+              usage: { inputTokens: {}, outputTokens: {} }
+            }]
+          })
+      })
+      yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+      const run = loop.runTurn({ ...selection, session, text: "Start", maxSteps: 4 })
+      if (failure === "cancel") {
+        const fiber = yield* run.pipe(Effect.forkChild)
+        yield* Deferred.await(entered)
+        yield* Fiber.interrupt(fiber)
+      } else {
+        expect(yield* Effect.flip(run)).toMatchObject({ reason: "context-overflow" })
+      }
+      expect(yield* Deferred.isDone(entered)).toBe(true)
+      expect(requests).toBe(2)
+      expect(executions).toBe(2)
+      expect((yield* session.records).some((record) => record.type === "plugin:etsc/context-compaction")).toBe(false)
+      expect(yield* session.contextHistory).toEqual(yield* session.history)
+    })))
+  })
+}
+
+for (const version of [1, 2] as const) {
+  test(`automatic compaction chooses v${version} while protecting the recent turn and newest group`, async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { session, loop, llm, tools } = yield* setup({
+        automatic: { contextWindow: 5000, outputReserve: 0, safetyMargin: 0 },
+        intraTurn: true,
+        summaryWindow: 16000
+      })
+      yield* addTurn(session, "old".repeat(version === 1 ? 310 : 110))
+      yield* addTurn(session, "Keep this turn")
+      let executions = 0
+      const first = "A".repeat(version === 1 ? 900 : 1900)
+      yield* tools.register({
+        name: "sample",
+        description: "Sample",
+        inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+        run: () => Effect.sync(() => ++executions === 1 ? first : "B".repeat(900))
+      })
+      const inputs: Array<string> = []
+      const summary = yield* summaryModel("Earlier", (prompt) => inputs.push(JSON.stringify(prompt)))
+      yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+      const prompts: Array<Prompt.Prompt> = []
+      const main = yield* makeModel({
+        generateText: ({ prompt }) =>
+          Effect.sync(() => {
+            prompts.push(prompt)
+            return prompts.length <= 2
+              ? [{ type: "tool-call", name: "sample", id: String(prompts.length), params: {} }]
+              : [{ type: "text", text: "Done" }]
+          })
+      })
+      yield* llm.registerProvider("main", () => Effect.succeed(main))
+      expect(yield* loop.runTurn({ ...selection, session, text: "Task" })).toBe("Done")
+      expect(inputs).toHaveLength(1)
+      expect(inputs[0]).toContain("old".repeat(110))
+      expect(inputs[0]).not.toContain("Keep this turn")
+      expect(inputs[0]!.includes(first)).toBe(version === 2)
+      expect(JSON.stringify(prompts[2])).toContain("Keep this turn")
+      expect(values(prompts[2]!)).toEqual(version === 1 ? [first, "B".repeat(900)] : ["B".repeat(900)])
+      const entries = (yield* session.records).filter((record) => record.type === "plugin:etsc/context-compaction")
+      expect(entries.map((record) => record.data)).toMatchObject([{ version }])
+    })))
+  })
+}

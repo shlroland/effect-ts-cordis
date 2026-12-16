@@ -1,13 +1,13 @@
 import {
   AgentEvents,
   AgentLoopError,
+  type CompactionBoundary,
   type CompactionCommit,
+  compactionCovers,
   type CompactionOutcome,
-  decodeSessionEvent,
   Llm,
   type LlmRequest,
   type ModelStep,
-  nativeEventRecord,
   projectSessionHistory,
   scanCompactionHistory,
   type Session,
@@ -38,6 +38,7 @@ const CompactionConfig = Schema.Struct({
   keepRecentTurns: Schema.optionalKey(Schema.Number),
   maxCalls: Schema.optionalKey(Schema.Number),
   timeoutMs: Schema.optionalKey(Schema.Number),
+  intraTurn: Schema.optionalKey(Schema.Boolean),
   toolResultPreviewBytes: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(minPreviewBytes))),
   automatic: Schema.optionalKey(RequestBudget)
 })
@@ -103,7 +104,8 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         session: Session,
         request: LlmRequest,
         budget: RequestBudget,
-        previews?: ReadonlyMap<number, Schema.Json>
+        previews?: ReadonlyMap<number, Schema.Json>,
+        allowSteps = false
       ): Effect.fn.Return<CompactionOutcome, SessionError> {
         const commit = session.commitCompaction
         if (commit === undefined) return yield* invalid("Compaction is unsupported for this Session adapter")
@@ -112,32 +114,66 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         if (
           records.some((record) => record.type === "user/message" || record.type === "assistant/message")
         ) return yield* invalid("Compaction requires native conversation records")
-        const { turns, latest: previous, visible: projectedEvents } = yield* scanCompactionHistory(records)
-        const boundary = turns.at(-(keep + 1))
-        if (boundary === undefined) return { kind: "skipped", reason: "no-eligible-prefix" }
-        if (previous !== undefined && boundary <= previous.coversThrough) {
-          return { kind: "skipped", reason: "no-eligible-prefix" }
+        const { turns, steps, latest: previous, visible } = yield* scanCompactionHistory(records)
+        const priorThrough = turns.at(-(keep + 1)) ?? null
+        const covered = previous?.coversThrough ?? -1
+        const boundaries: Array<CompactionBoundary> = []
+        if (priorThrough !== null && priorThrough > covered) {
+          boundaries.push({ version: 1, coversThrough: priorThrough })
         }
-        const prefix = records.filter((r) =>
-          r.type === nativeEventRecord && r.seq <= boundary && projectedEvents.has(r.seq)
-        )
+        if (allowSteps) {
+          for (const step of steps) {
+            if (step.coversThrough > covered) boundaries.push({ version: 2, ...step, priorThrough })
+          }
+        }
+        if (!boundaries.length) return { kind: "skipped", reason: "no-eligible-prefix" }
+
+        const available = yield* Effect.try({ try: () => capacity(budget), catch: (e) => invalid(String(e)) })
+        const systems = Prompt.make(request.prompt).content.filter((message) => message.role === "system")
+        const select = Effect.fnUntraced(function*() {
+          for (const boundary of boundaries) {
+            const retained = records.filter(({ seq }) => {
+              const event = visible.get(seq)
+              return event !== undefined && !compactionCovers(boundary, seq, event)
+            })
+            const tail = yield* projectSessionHistory(retained, previews)
+            const projected = (summary: string): LlmRequest => ({
+              ...request,
+              prompt: Prompt.fromMessages([
+                ...systems,
+                ...toPrompt([{ kind: "user", text: `<history-summary>\n${summary}\n</history-summary>` }, ...tail])
+                  .content
+              ])
+            })
+            const target = Math.min(
+              maxSummary,
+              options.summaryOutputReserve,
+              Math.floor(available * 0.75) - (yield* requestSize(projected("")))
+            )
+            if (target > 0) return { boundary, projected, target }
+          }
+          return yield* invalid("Retained history, system prompt and tools exceed compaction target budget")
+        })
+        const { boundary, projected, target } = yield* select()
+        const before = previews ? request : {
+          ...request,
+          prompt: Prompt.fromMessages([...systems, ...toPrompt(yield* session.contextHistory).content])
+        }
         let units: Array<{ label: string; text: string }> = previous === undefined
           ? []
           : [{ label: "Previous cumulative summary", text: previous.summary }]
         let turnRecords: Array<string> = []
         let identifiers: Array<string> = []
-        for (const record of prefix) {
-          const event = yield* Effect.fromResult(decodeSessionEvent(record.data)).pipe(
-            Effect.mapError((e) => invalid(e.message))
-          )
-          const visible = event.kind === "context-batch"
+        for (const [seq, event] of visible) {
+          if (!compactionCovers(boundary, seq, event)) continue
+          const data = event.kind === "context-batch"
             ? { kind: event.kind, messages: event.messages.map(({ text }) => ({ text })) }
             : event.kind === "context"
             ? { kind: event.kind, text: event.text }
             : event.kind === "assistant"
             ? Struct.omit(event, ["usage"])
             : event
-          turnRecords.push(`Record ${record.seq}: ${JSON.stringify(visible)}`)
+          turnRecords.push(`Record ${seq}: ${JSON.stringify(data)}`)
           if (event.kind === "assistant") {
             identifiers.push(...(event.calls ?? []).map((call) => `${call.id}=${call.name}`))
           }
@@ -148,29 +184,12 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
             identifiers = []
           }
         }
-        if (turnRecords.length > 0) return yield* invalid("Unsettled compaction prefix")
-        const tail = yield* projectSessionHistory(records.filter((r) => r.seq > boundary), previews)
-        const original = Prompt.make(request.prompt)
-        const systems = original.content.filter((message) => message.role === "system")
-        const before = previews ? request : {
-          ...request,
-          prompt: Prompt.fromMessages([...systems, ...toPrompt(yield* session.contextHistory).content])
-        }
-        const projected = (summary: string): LlmRequest => ({
-          ...request,
-          prompt: Prompt.fromMessages([
-            ...systems,
-            ...toPrompt([{ kind: "user", text: `<history-summary>\n${summary}\n</history-summary>` }, ...tail]).content
-          ])
-        })
-        const available = yield* Effect.try({ try: () => capacity(budget), catch: (e) => invalid(String(e)) })
-        const target = Math.min(
-          maxSummary,
-          options.summaryOutputReserve,
-          Math.floor(available * 0.75) - (yield* requestSize(projected("")))
-        )
-        if (target <= 0) {
-          return yield* invalid("Retained history, system prompt and tools exceed compaction target budget")
+        if (turnRecords.length > 0) {
+          if (boundary.version !== 2) return yield* invalid("Unsettled compaction prefix")
+          units.push({
+            label: `Turn ${boundary.turnId} through step ${boundary.step}; calls ${identifiers.join(", ")}`,
+            text: turnRecords.join("\n")
+          })
         }
         let calls = 0
         const summarize = Effect.fnUntraced(function*(input: string, limit: number) {
@@ -242,7 +261,7 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         const beforeSize = yield* requestSize(before)
         if (nextSize >= beforeSize) return { kind: "skipped", reason: "no-reduction" }
         if (nextSize > available) return yield* invalid("Compacted request remains over budget")
-        const entry: CompactionCommit = { version: 1, operationId: (yield* Uuid.v4), coversThrough: boundary, summary }
+        const entry: CompactionCommit = { ...boundary, operationId: yield* Uuid.v4, summary }
         yield* commit({ sessionId: session.id, segmentId: state.currentSegmentId, nextSeq: state.nextSeq }, entry)
         return { kind: "committed", commit: entry }
       }
@@ -252,10 +271,11 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         session: Session,
         request: LlmRequest,
         budget: RequestBudget,
-        previews?: ReadonlyMap<number, Schema.Json>
+        previews?: ReadonlyMap<number, Schema.Json>,
+        allowSteps = false
       ) {
         if (owner.state._tag === "Closed") return yield* invalid("Compaction plugin is closed")
-        const fiber = yield* perform(session, request, budget, previews).pipe(
+        const fiber = yield* perform(session, request, budget, previews, allowSteps).pipe(
           Effect.timeout(timeout),
           Effect.mapError((e) => invalid(e.message)),
           Effect.forkIn(owner)
@@ -274,7 +294,7 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
       }
       const pruner = limit === undefined ? undefined : makePruner(meter, limit, threshold)
       const compactStep = (step: ModelStep) =>
-        execute(step.session, step.request, automatic, pruner?.current(step.session))
+        execute(step.session, step.request, automatic, pruner?.current(step.session), options.intraTurn === true)
       const attempted = new WeakSet<ModelStep>()
       const applies = (step: ModelStep) => step.llm === llm && step.session.commitCompaction !== undefined
 
