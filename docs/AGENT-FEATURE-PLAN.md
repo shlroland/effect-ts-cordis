@@ -38,7 +38,7 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 - [C1.2](PROVIDER-USAGE-PLAN.md) 已接入模型报告的用量和请求前缀校验。自动压缩只对匹配前缀后的新增内容做估算。
 - [C1.3](CONTEXT-USAGE-PLAN.md) 已支持按来源分析上下文用量。[宿主示例](../examples/context-usage/Run.ts) 展示每步预算和最大工具结果。
 - [C2](TOOL-RESULT-PRUNING-PLAN.md) 已验证可选的旧工具结果裁剪。最新工具组或固定输入本身过大时仍可能超限。
-- C3 验证同一 Turn 内的安全压缩边界。C4 用长任务验证恢复与约束保留。
+- [C3 验证同一 Turn 内的安全压缩边界](INTRA-TURN-COMPACTION-PLAN.md)。C4 用长任务验证恢复与约束保留。
 
 ## read：已要求实现的近期特性
 
