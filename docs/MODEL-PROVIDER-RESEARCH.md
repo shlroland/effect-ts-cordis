@@ -59,6 +59,8 @@
 
 ## 实施建议
 
+以下是调研阶段的初稿。后续的 [M1 实施计划](MODEL-PROVIDER-PLAN.md) 调整了步骤顺序，先在示例工厂验证请求一致性，暂缓独立发包和插件迁移。
+
 ### M1.1 提取工厂和配置
 
 - **采用**上层适配器包。依赖方向为 `@etsc/provider-deepseek → @etsc/agent-runtime`，适配器另依赖 `@etsc/core`、Effect 和客户端 SDK。无需让 runtime、Headless 或上下文压缩包导入具体 Provider。
