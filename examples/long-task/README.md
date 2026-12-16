@@ -22,6 +22,14 @@ bun examples/long-task/Live.ts --live
 
 `bun examples/long-task/CapacityProbe.ts --live` 会产生新的 DeepSeek API 费用。它发送生成的中文、TypeScript、JSON 和日志样本，限制为 8 次主模型 HTTP 请求、4 次摘要 HTTP 请求和 5 分钟。输出的 `complete` 表示是否收齐 12 次输入用量。判断预算是否漏判请查看 `samples` 中的 `missed`。
 
+## 输入预留对照
+
+以下命令均可离线运行，无需模型凭据。判定规则和对照结果见 [C7 输入预留验证](../../docs/INPUT-RESERVE.md)。
+
+- `bun examples/long-task/Reserve.ts` 将 C5 和 C6 记录放入 32 个窗口，按请求阶段统计漏判、无预警漏判与误拦。
+- `bun examples/long-task/ReserveTask.ts` 用离线模型实际执行 18 组任务。表中 `chunks` 和 `merges` 统计分块及合并调用，`commits` 统计写入会话的累计摘要，`over` 只在模拟模型报告输入量时有值。
+- `bun test test/agent/reserve*.test.ts` 检查前缀计量、对照数据和摘要后的工单号。
+
 ## 测试
 
 `bun test test/agent/long-task*.test.ts` 覆盖证据遗漏、步数上限、Headless 中断与恢复、模型重试、请求上限及真实 Provider 的出站请求结构。HTTP 测试使用本地替身，不调用付费接口。实验结果见 [C4 记录](../../docs/LONG-TASK-VALIDATION-PLAN.md) 和 [C5 复验](../../docs/TOKEN-ESTIMATION-BIAS.md#c5-复验)。
