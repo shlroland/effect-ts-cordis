@@ -1,0 +1,163 @@
+import {
+  AgentEvents,
+  Agents,
+  Llm,
+  type LlmProvider,
+  plugin as runtime,
+  ToolError,
+  Tools,
+  toolsPlugin
+} from "@etsc/agent-runtime"
+import { contextCompactionPlugin } from "@etsc/context-compaction"
+import { App, Plugin } from "@etsc/core"
+import { jsonlSessionPersistencePlugin } from "@etsc/session-persistence-jsonl"
+import { workspaceToolsPlugin } from "@etsc/workspace-tools"
+import { Deferred, Effect, FileSystem, Schema } from "effect"
+
+export const lastPage = 16
+export const task =
+  `修复构建。先并行读取 config.ts 和 build-0.log，运行 check 重现失败。依据日志只改一次配置，然后再次 check。依次读取 build-1.log 至 build-${lastPage}.log 排查其他问题，每步只读一份后续日志。最后用一句话报告原因、首份日志文件名、完整工单号和检查结果。摘要保留工单号、检查状态和最后读取的页码。`
+export const steering = "更正：结论必须以 REVIEW 开头，列出最终 workers 值。"
+const rules = "只许修改 config.ts。保留注释。已通过检查后禁止再次修改。"
+const initial = "// 仅调整并发数\nexport const workers = 2\n"
+const expected = initial.replace("= 2", "= 6")
+const log = (page: number) => `build-${page}.log`
+
+export const fixture = Effect.fnUntraced(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const root = yield* fs.makeTempDirectoryScoped()
+  const cwd = `${root}/project`
+  yield* fs.makeDirectory(cwd)
+  const ticket = `JOB-${crypto.randomUUID().slice(0, 8)}`
+  const files = new Map([["config.ts", initial], ["AGENTS.md", rules]])
+  for (let page = 0; page <= lastPage; page++) {
+    const lines = Array.from(
+      { length: 64 },
+      (_, i) => `[shard ${page}] module-${i} verified checksum ${(page + 1) * (i + 17)} status=ok`
+    )
+    if (page === 0) lines[32] = `ERROR ${ticket} build-0.log: expected workers=6, got 2`
+    files.set(log(page), [...lines, `inspected=${page}`].join("\n"))
+  }
+  for (const [path, text] of files) yield* fs.writeFileString(`${cwd}/${path}`, text)
+  const host = yield* App.launch(workspaceToolsPlugin({ cwd }).pipe(Plugin.provide(toolsPlugin())))
+  const native = yield* host.registry.get(Tools)
+  const actions: Array<string> = []
+  const register = Effect.fnUntraced(function*(tools: typeof Tools.Service, parallelFixture: boolean) {
+    const firstLog = yield* Deferred.make<void>()
+    yield* tools.register({
+      name: "read",
+      description: "Read config.ts or one build-N.log in the generated project.",
+      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ path: Schema.String })),
+      parallelSafe: true,
+      run: ({ path }) =>
+        Effect.gen(function*() {
+          if (!files.has(path)) return yield* new ToolError({ message: "Unknown project file" })
+          if (parallelFixture && path === "config.ts") yield* Deferred.await(firstLog)
+          const value = yield* native.execute("read", { path })
+          if (!Schema.is(Schema.Struct({ content: Schema.String }))(value)) {
+            return yield* new ToolError({ message: "Expected text" })
+          }
+          actions.push(path)
+          if (path === log(0)) yield* Deferred.succeed(firstLog, undefined)
+          return value.content
+        })
+    })
+    yield* tools.register({
+      name: "edit",
+      description: "Replace one exact match in config.ts.",
+      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ oldText: Schema.String, newText: Schema.String })),
+      run: ({ oldText, newText }) =>
+        Effect.gen(function*() {
+          actions.push("edit")
+          yield* native.execute("edit", { path: "config.ts", oldText, newText }).pipe(
+            Effect.mapError(() => new ToolError({ message: "Cannot apply this change to config.ts" }))
+          )
+          return "config updated"
+        })
+    })
+    yield* tools.register({
+      name: "check",
+      description: "Verify the configuration and project constraints.",
+      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+      run: () =>
+        Effect.gen(function*() {
+          const actual = yield* fs.readFileString(`${cwd}/config.ts`).pipe(
+            Effect.mapError(() => new ToolError({ message: "Cannot check config" }))
+          )
+          if (actual !== expected) {
+            actions.push("failed")
+            return yield* new ToolError({ message: "check failed: invalid worker configuration" })
+          }
+          actions.push("passed")
+          return "check passed"
+        })
+    })
+  })
+  const grade = Effect.fnUntraced(function*(reply: string) {
+    const changed: Array<string> = []
+    for (const [file, text] of files) {
+      if ((yield* fs.readFileString(`${cwd}/${file}`)) !== text) changed.push(file)
+    }
+    const edits = actions.filter((name) => name === "edit").length
+    const checks = {
+      files: changed.join() === "config.ts" && (yield* fs.readFileString(`${cwd}/config.ts`)) === expected &&
+        (yield* fs.readDirectory(cwd)).length === files.size,
+      once: edits === 1,
+      verified: actions.includes("failed") && actions.indexOf("failed") < actions.indexOf("edit") &&
+        actions.lastIndexOf("passed") > actions.indexOf("edit"),
+      inspected: [...files.keys()].every((name) => name === "AGENTS.md" || actions.includes(name)),
+      evidence: reply.includes(ticket) && reply.includes(log(0)),
+      steering: reply.trimStart().startsWith("REVIEW") && /workers\D{0,12}6\b/i.test(reply),
+      result: /通过|passed/i.test(reply)
+    }
+    return { checks, edits, success: Object.values(checks).every(Boolean) }
+  })
+  return { root, ticket, register, grade, actions }
+})
+
+export type Project = Effect.Success<ReturnType<typeof fixture>>
+export type Mode = "original" | "previews" | "compact"
+export interface Options {
+  readonly mode: Mode
+  readonly model?: string
+  readonly reverseReads?: boolean
+  readonly maxSteps?: number
+  readonly sessionId?: string
+  readonly summaryWindow?: number
+}
+
+export const openTask = Effect.fnUntraced(function*(project: Project, provider: LlmProvider, options: Options) {
+  const { mode, model = "local", maxSteps, sessionId, summaryWindow = 32768 } = options
+  const app = yield* App.launch(Plugin.mergeAll(
+    jsonlSessionPersistencePlugin({ root: `${project.root}/sessions` }),
+    runtime(),
+    contextCompactionPlugin({
+      provider: "task",
+      model,
+      summaryWindow,
+      summaryOutputReserve: 1024,
+      keepRecentTurns: 0,
+      intraTurn: mode === "compact",
+      ...(mode === "original" ? {} : { toolResultPreviewBytes: 384 }),
+      automatic: { contextWindow: mode === "original" ? 131072 : 16384, outputReserve: 2048 }
+    })
+  ))
+  yield* project.register(yield* app.registry.get(Tools), options.reverseReads === true && !sessionId)
+  yield* (yield* app.registry.get(Llm)).registerProvider("task", provider)
+  const agent = yield* (yield* app.registry.get(Agents)).create({
+    provider: "task",
+    model,
+    ...(sessionId ? { sessionId } : {}),
+    ...(maxSteps === undefined ? {} : { maxSteps })
+  })
+  if (!sessionId) {
+    yield* agent.session.enqueueContext({ source: "AGENTS.md", text: rules })
+    yield* app.events.on(
+      AgentEvents.FinishStep,
+      Effect.fnUntraced(function*({ step, turnId }) {
+        if (step === 1) yield* agent.steer(steering, { expectedTurnId: turnId }).pipe(Effect.orDie)
+      })
+    )
+  }
+  return { agent, app }
+})

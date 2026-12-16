@@ -131,6 +131,10 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         const available = yield* Effect.try({ try: () => capacity(budget), catch: (e) => invalid(String(e)) })
         const systems = Prompt.make(request.prompt).content.filter((message) => message.role === "system")
         const select = Effect.fnUntraced(function*() {
+          const reserve = Math.min(maxSummary, options.summaryOutputReserve)
+          let fallback:
+            | { boundary: CompactionBoundary; projected: (summary: string) => LlmRequest; target: number }
+            | undefined
           for (const boundary of boundaries) {
             const retained = records.filter(({ seq }) => {
               const event = visible.get(seq)
@@ -145,13 +149,13 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
                   .content
               ])
             })
-            const target = Math.min(
-              maxSummary,
-              options.summaryOutputReserve,
-              Math.floor(available * 0.75) - (yield* requestSize(projected("")))
-            )
-            if (target > 0) return { boundary, projected, target }
+            const target = Math.min(reserve, Math.floor(available * 0.75) - (yield* requestSize(projected(""))))
+            if (target <= 0) continue
+            if (boundary.version === 1 || target === reserve) return { boundary, projected, target }
+            // A narrow first cut can leave just a few bytes for the entire cumulative summary.
+            if (!fallback || target > fallback.target) fallback = { boundary, projected, target }
           }
+          if (fallback) return fallback
           return yield* invalid("Retained history, system prompt and tools exceed compaction target budget")
         })
         const { boundary, projected, target } = yield* select()
