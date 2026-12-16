@@ -8,7 +8,8 @@ test("intra-turn summaries retain evidence from the middle of the first result",
   expect(raw.report).toMatchObject({ outcome: "completed", success: true, edits: 1, commits: 0 })
   const previews = await Effect.runPromise(runOffline({ mode: "previews" }))
   expect(previews.report).toMatchObject({
-    outcome: "Context remains over budget",
+    outcome: "incomplete",
+    checks: { evidence: false },
     success: false,
     edits: 1,
     commits: 0

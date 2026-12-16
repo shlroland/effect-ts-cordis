@@ -72,6 +72,7 @@ const options = {
   maxSummaryTokens: 200,
   keepRecentTurns: 1
 } satisfies CompactionOptions
+const byteMeter = { unit: "bytes", estimate: (text: string) => Buffer.byteLength(text) } as const
 const selection = { provider: "main", model: "test" }
 const setup = Effect.fnUntraced(function*(overrides: Partial<CompactionOptions> = {}) {
   const launched = yield* App.launch(Plugin.mergeAll(
@@ -240,7 +241,7 @@ test("summary requests omit provider metadata even when only partial usage was r
 
 test("oversized history uses bounded fragments and commits only one summary", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
-    const { session, compact, llm } = yield* setup()
+    const { session, compact, llm } = yield* setup(byteMeter)
     let calls = 0
     const model = yield* summaryModel("Goal preserved", (prompt) => {
       calls++
@@ -500,7 +501,7 @@ test("overflow after tool execution retries only the model step", async () => {
 test("proactive compaction consumes the step's recovery allowance", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { session, llm, loop } = yield* setup({ automatic: { contextWindow: 2000, outputReserve: 200 } })
-    yield* addTurn(session, "A".repeat(1500))
+    yield* addTurn(session, "A".repeat(4000))
     yield* addTurn(session, "Keep")
     const model = yield* summaryModel("Old work")
     yield* llm.registerProvider("summary", () => Effect.succeed(model))
@@ -622,16 +623,16 @@ test("low reported usage avoids premature compaction until rollback changes the 
     })
     yield* llm.registerProvider("main", () => Effect.succeed(main))
     const turnId = TurnId.make(randomUUID())
-    const next = { ...selection, session, text: "B".repeat(1000) }
-    yield* loop.runTurn({ ...selection, session, text: "A".repeat(1700) })
+    const next = { ...selection, session, text: "B".repeat(4400) }
+    yield* loop.runTurn({ ...selection, session, text: "A".repeat(7200) })
     yield* loop.runTurn({ ...next, turnId })
     expect(summaries).toBe(0)
-    expect(prompts[1]).toContain("A".repeat(1700))
+    expect(prompts[1]).toContain("A".repeat(7200))
     yield* session.revertBefore(turnId)
     yield* loop.runTurn(next)
     expect(summaries).toBe(1)
     expect(prompts[2]).toContain("Old goal")
-    expect(prompts[2]).not.toContain("A".repeat(1700))
+    expect(prompts[2]).not.toContain("A".repeat(7200))
     expect((yield* session.history).filter((event) => event.kind === "assistant")).toHaveLength(2)
   })))
 })
@@ -790,7 +791,7 @@ test("pruning survives a refresh and a later step but rollback invalidates the s
       intraTurn: true,
       toolResultPreviewBytes: 256
     })
-    const old = "old".repeat(1000)
+    const old = "old".repeat(8500)
     yield* toolTurn(session, old)
     yield* toolTurn(session, "latest")
     const sent: Array<Array<unknown>> = []
@@ -811,7 +812,7 @@ test("pruning survives a refresh and a later step but rollback invalidates the s
       })
     )
     const turnId = TurnId.make(randomUUID())
-    yield* loop.runTurn({ ...selection, session, turnId, text: "X".repeat(3500) })
+    yield* loop.runTurn({ ...selection, session, turnId, text: "X".repeat(5000) })
     const more = TurnId.make(randomUUID())
     yield* loop.runTurn({ ...selection, session, text: "More", turnId: more })
     expect(sent[0]).toEqual([expect.stringContaining("omitted"), "latest"])
@@ -882,8 +883,8 @@ test("summary sizing and refresh retain previews when pruning alone cannot recla
       toolResultPreviewBytes: 256,
       summaryWindow: 12000
     })
-    yield* addTurn(session, "A".repeat(2500))
-    yield* toolTurn(session, "Z".repeat(5000))
+    yield* addTurn(session, "A".repeat(12000))
+    yield* toolTurn(session, "Z".repeat(25000))
     yield* toolTurn(session, "latest")
     let summaries = 0
     const summary = yield* summaryModel("Prior work", () => summaries++)
@@ -899,7 +900,7 @@ test("summary sizing and refresh retain previews when pruning alone cannot recla
     yield* llm.registerProvider("main", () => Effect.succeed(main))
     expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Done")
     expect(summaries).toBe(1)
-    expect(JSON.stringify(yield* session.contextHistory)).toContain("Z".repeat(5000))
+    expect(JSON.stringify(yield* session.contextHistory)).toContain("Z".repeat(25000))
   })))
 })
 
@@ -909,7 +910,7 @@ test("cancelling a request after pruning leaves original records and the next tu
       automatic: { contextWindow: 6000, outputReserve: 0, safetyMargin: 0 },
       toolResultPreviewBytes: 256
     })
-    const old = "A".repeat(5000)
+    const old = "A".repeat(25000)
     yield* toolTurn(session, old)
     yield* toolTurn(session, "latest")
     const entered = yield* Deferred.make<void>()
@@ -943,8 +944,8 @@ test("if previews cannot fit the retained request, no model or tool runs", async
       keepRecentTurns: 2,
       toolResultPreviewBytes: 256
     })
-    yield* toolTurn(session, "A".repeat(5000))
-    yield* toolTurn(session, "B".repeat(5000))
+    yield* toolTurn(session, "A".repeat(25000))
+    yield* toolTurn(session, "B".repeat(25000))
     let requests = 0
     const main = yield* makeModel({
       generateText: () =>
@@ -963,7 +964,7 @@ test("if previews cannot fit the retained request, no model or tool runs", async
       reason: "context-overflow"
     })
     expect(projected?.()).toContain("omitted")
-    expect(projected?.()).toContain("B".repeat(5000))
+    expect(projected?.()).toContain("B".repeat(25000))
     expect(requests).toBe(0)
     expect(JSON.stringify(yield* session.history)).not.toContain("omitted")
   })))
@@ -1077,7 +1078,7 @@ for (const failure of ["cancel", "timeout", "stale", "empty", "oversize"] as con
         name: "sample",
         description: "Sample",
         inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
-        run: () => Effect.sync(() => String(++executions).repeat(1600))
+        run: () => Effect.sync(() => String(++executions).repeat(8400))
       })
       let requests = 0
       const main = yield* makeModel({
@@ -1096,7 +1097,7 @@ for (const failure of ["cancel", "timeout", "stale", "empty", "oversize"] as con
             }
             return [{
               type: "text",
-              text: failure === "empty" ? "" : failure === "oversize" ? "大".repeat(70) : "Progress"
+              text: failure === "empty" ? "" : failure === "oversize" ? "大".repeat(280) : "Progress"
             }, {
               type: "finish",
               reason: "stop",
@@ -1115,7 +1116,7 @@ for (const failure of ["cancel", "timeout", "stale", "empty", "oversize"] as con
         expect(error).toMatchObject({ reason: "context-overflow" })
         if (failure === "empty") expect(error.message).toBe("Summary is empty")
         if (failure === "oversize") {
-          expect(error.message).toBe("Summary estimate 210 exceeds the target of 200 UTF-8 bytes")
+          expect(error.message).toBe("Summary estimate 210 exceeds the target of 200 tokens")
         }
       }
       expect(yield* Deferred.isDone(entered)).toBe(true)
@@ -1135,15 +1136,15 @@ for (const version of [1, 2] as const) {
         intraTurn: true,
         summaryWindow: 16000
       })
-      yield* addTurn(session, "old".repeat(version === 1 ? 310 : 110))
+      yield* addTurn(session, "old".repeat(version === 1 ? 1700 : 500))
       yield* addTurn(session, "Keep this turn")
       let executions = 0
-      const first = "A".repeat(version === 1 ? 900 : 1900)
+      const first = "A".repeat(version === 1 ? 4500 : 12600)
       yield* tools.register({
         name: "sample",
         description: "Sample",
         inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
-        run: () => Effect.sync(() => ++executions === 1 ? first : "B".repeat(900))
+        run: () => Effect.sync(() => ++executions === 1 ? first : "B".repeat(4650))
       })
       const inputs: Array<string> = []
       const summary = yield* summaryModel("Earlier", (prompt) => inputs.push(JSON.stringify(prompt)))
@@ -1165,7 +1166,7 @@ for (const version of [1, 2] as const) {
       expect(inputs[0]).not.toContain("Keep this turn")
       expect(inputs[0]!.includes(first)).toBe(version === 2)
       expect(JSON.stringify(prompts[2])).toContain("Keep this turn")
-      expect(values(prompts[2]!)).toEqual(version === 1 ? [first, "B".repeat(900)] : ["B".repeat(900)])
+      expect(values(prompts[2]!)).toEqual(version === 1 ? [first, "B".repeat(4650)] : ["B".repeat(4650)])
       const entries = (yield* session.records).filter((record) => record.type === "plugin:etsc/context-compaction")
       expect(entries.map((record) => record.data)).toMatchObject([{ version }])
     })))
@@ -1176,12 +1177,12 @@ for (const unit of ["bytes", "tokens"] as const) {
   test(`the summary prompt and validation share the ${unit} limit independently of reported output tokens`, async () => {
     await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const { session, compact, llm } = yield* setup({
-        ...(unit === "tokens" ? { estimate: (text: string) => Array.from(text).length } : {}),
+        ...(unit === "bytes" ? byteMeter : {}),
         keepRecentTurns: 0
       })
       yield* addTurn(session, "构建日志".repeat(100))
       const before = yield* session.records
-      const exact = unit === "bytes" ? "界".repeat(65) + "🌱a" : "界".repeat(199) + "🌱"
+      const exact = unit === "bytes" ? "界".repeat(65) + "🌱a" : "界".repeat(264) + "🌱🌱"
       let response = exact + "b"
       const model = yield* makeModel({
         generateText: ({ prompt }) =>
@@ -1214,6 +1215,7 @@ test("a failed mixed-language chunk or merge publishes nothing and the same hist
       keepRecentTurns: 0,
       summaryWindow: 32768,
       summaryOutputReserve: 1024,
+      ...byteMeter,
       maxSummaryTokens: 1024
     })
     yield* addTurn(session, "日志 build-0.log 🌱 ".repeat(950))

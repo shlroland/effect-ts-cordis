@@ -119,9 +119,9 @@ export const runLive = Effect.fn("longTask.live")(
     const commits = records.filter((r) => r.type === compactionRecord).length
     return {
       model,
-      version: 2,
+      version: 3,
       tools: { requested, ...toolActivity(records) },
-      estimate: "UTF-8 bytes",
+      estimate: "tokens",
       limits,
       reply,
       statuses: guard.statuses,

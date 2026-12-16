@@ -19,9 +19,9 @@ export type TokenMeasurement =
 export type EstimateUnit = "bytes" | "tokens"
 
 export interface TokenMeterOptions {
-  /** Unit returned by a custom estimator. The built-in estimator always counts UTF-8 bytes. */
+  /** Unit returned by a custom estimator. The built-in estimator returns approximate tokens. */
   readonly unit?: EstimateUnit
-  /** Applies to raw text and serialized requests. Defaults to the UTF-8 byte count. */
+  /** Applies to raw text and serialized requests. Defaults to one token per four UTF-8 bytes, rounded up. */
   readonly estimate?: (text: string) => number
 }
 
@@ -41,7 +41,7 @@ export const TokenMeter = Plugin.service("@etsc/token-meter/TokenMeter")<{
 }>()
 
 const encoder = new TextEncoder()
-const utf8Bytes = (text: string) => encoder.encode(text).length
+const estimateTokens = (text: string) => encoder.encode(text).length / 4
 const isEstimate = Schema.is(
   Schema.Number.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
 )
@@ -56,7 +56,7 @@ const matchedInput = Effect.fnUntraced(function*(request: LlmRequest, { segmentI
   return { measured, messageCount: prefix.messageCount }
 })
 
-export const tokenMeterPlugin = ({ estimate: count = utf8Bytes, unit = "tokens" }: TokenMeterOptions = {}) =>
+export const tokenMeterPlugin = ({ estimate: count = estimateTokens, unit = "tokens" }: TokenMeterOptions = {}) =>
   Plugin.effect(TokenMeter, function*() {
     const estimate = Effect.fnUntraced(function*(text: string) {
       const value = yield* Effect.try({
@@ -115,5 +115,5 @@ export const tokenMeterPlugin = ({ estimate: count = utf8Bytes, unit = "tokens" 
         return { measurement, fullEstimate, items, difference: fullEstimate - sum }
       }
     )
-    return { unit: count === utf8Bytes ? "bytes" : unit, estimate, measure, breakdown }
+    return { unit: count === estimateTokens ? "tokens" : unit, estimate, measure, breakdown }
   })

@@ -14,7 +14,7 @@ bun examples/long-task/Live.ts --live
 
 复用 [Chatbot 的模型配置](../chatbot/README.md)，需要 `DEEPSEEK_API_KEY`。每次命令运行一组裁剪加回合内压缩，限制为 30 次主模型 HTTP 请求、8 次摘要 HTTP 请求和 5 分钟，包括失败的 HTTP 请求。对话窗口配置为 16,384，摘要窗口配置为 32,768。限制按请求次数和时间执行，实际费用以服务商账单为准。验收未通过时退出码非零。
 
-输出中的 `counts` 统计已发 HTTP 请求，`commits` 统计成功持久化的摘要。`samples` 逐条记录模型调用。`full` 是完整序列化请求的字节估算，`estimate` 是允许复用上次 Usage 的估算。`source` 标明是否复用。`input` 和 `output` 来自同一回复的 Usage，缺失时省略。`ms` 是到达响应结束标记的耗时，未收到结束标记时为 0。摘要额外记录去除首尾空白后的 UTF-8 字节数。
+输出中的 `counts` 统计已发 HTTP 请求，`commits` 统计成功持久化的摘要。`samples` 逐条记录模型调用。`full` 是完整请求的 Token 估算，`estimate` 是允许复用上次 Usage 的估算。`source` 标明是否复用。`input` 和 `output` 来自同一回复的 Usage，缺失时省略。`ms` 是到达响应结束标记的耗时，未收到结束标记时为 0。摘要额外记录去除首尾空白后的 UTF-8 字节数。版本 3 的默认估算按 UTF-8 字节数除以 4 向上取整，历史 C4 数据仍为字节估算。
 
 ## 测试
 

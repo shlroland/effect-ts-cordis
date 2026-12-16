@@ -29,9 +29,9 @@ Pass `meter.measure(request, { segmentId, usage })` to reuse the previous assist
 
 The previous output total may include reasoning omitted from the next prompt. The meter counts the replayed assistant message and tool results as part of the new input. It never adds the previous output total.
 
-The default counts UTF-8 bytes to preserve the existing [compaction budget](../context-compaction/README.md). This heuristic can overestimate text and cannot predict provider-specific media costs. Use provider usage for billing.
+The default divides UTF-8 bytes by four and rounds up. This estimate may be low for logs and multilingual input. It cannot predict provider-specific media costs. Use provider usage for billing.
 
-`meter.unit` describes the local estimator. The default is `"bytes"`. A hybrid measurement still combines a provider-reported token count with a local estimate for new input. Use `measurement.source` and the separate `measured` and `estimated` fields to distinguish them.
+`meter.unit` describes the local estimator. The default is `"tokens"`. A hybrid measurement still combines a provider-reported token count with a local estimate for new input. Use `measurement.source` and the separate `measured` and `estimated` fields to distinguish them.
 
 ## Supply an estimator
 
@@ -46,10 +46,10 @@ Call `meter.breakdown(request, baseline)` on demand. Use `measurement.total` for
 - `fullEstimate` counts the whole serialized request.
 - `items` lists estimated costs for system content, tool definitions, user and assistant parts, tool calls, tool results, other parts and serialization overhead. Message and part indexes are zero-based. A tool call ID may recur in a later message.
 - `coverage` on each item is `prefix` or `added` when the meter reuses a reported input total. Otherwise it is `estimated`. Individual costs are always local estimates.
-- `difference` is the full estimate minus the sum of the items. The default byte counter yields zero. A custom estimator can round or tokenize fragments differently.
+- `difference` is the full estimate minus the sum of the items. Rounding up individual fragments may yield a larger sum than rounding the whole input.
 
 The report omits message bodies, arguments and results. Ordinary budget checks skip this analysis.
 
 Inside an AgentLoop hook, use `meter.breakdown(step.request, step.previousUsage, step.sources)` for finer attribution. System items can include a section name. A user message can contain separate `user`, `summary` and `context` items. Context items carry the registered provider name, such as `workspace-instructions`, `skill-catalog` or `skills`. After a request refresh, read all three fields again. Without matching source information, analysis falls back to the message and part types.
 
-Run `bun examples/context-usage/Run.ts` to compare 128-byte and 4-KiB tool outputs with a local model stub. The [example](../../examples/context-usage/Run.ts) observes proposed requests before budget checks in the control run and the resulting model inputs after pruning in the enabled run.
+Run `bun examples/context-usage/Run.ts` to compare 128-byte and 18-KiB tool outputs with a local model stub. The [example](../../examples/context-usage/Run.ts) observes proposed requests before budget checks in the control run and the resulting model inputs after pruning in the enabled run.

@@ -122,7 +122,7 @@ export const sample = Effect.fn("sample")(
 
 if (import.meta.main) {
   await Effect.runPromise(Effect.gen(function*() {
-    for (const [bytes, limit] of [[128, undefined], [128, 384], [4096, undefined], [4096, 384]] as const) {
+    for (const [bytes, limit] of [[128, undefined], [128, 384], [18432, undefined], [18432, 384]] as const) {
       const { steps, ...run } = yield* sample(bytes, limit === undefined ? {} : { toolResultPreviewBytes: limit })
       yield* Console.log({ ...run, previewBytes: limit ?? "off" })
       for (const [index, { total, results, largest, previews }] of steps.entries()) {
@@ -135,8 +135,8 @@ if (import.meta.main) {
       }
     }
     for (const [intraTurn, summaryWindow] of [[false, 4000], [true, 4000], [true, 32768]] as const) {
-      const options = { count: 24, toolResultPreviewBytes: 384, intraTurn, summaryWindow }
-      const { steps, ...run } = yield* sample(4096, options)
+      const options = { count: 24, toolResultPreviewBytes: 2048, intraTurn, summaryWindow }
+      const { steps, ...run } = yield* sample(18432, options)
       yield* Console.log({ ...options, ...run, largestRequest: Math.max(...steps.map((step) => step.total)) })
     }
   }))
