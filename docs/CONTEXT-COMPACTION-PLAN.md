@@ -2,7 +2,7 @@
 
 状态：已进入实现。当前实现及配置以 [插件说明](../packages/context-compaction/README.md) 为准。本文保留设计依据和验收目标。
 
-后续的[上下文管理调研](CONTEXT-MANAGEMENT-RESEARCH.md)记录了首个 Turn 超限的复现实验、四个上游项目的计量与压缩策略，以及支持回合内压缩需要验证的条件。
+后续的[上下文管理调研](CONTEXT-MANAGEMENT-RESEARCH.md)记录了首个 Turn 超限的复现实验、四个上游项目的计量与压缩策略，以及支持回合内压缩需要验证的条件。后续实现与验证见 [C3 回合内压缩](INTRA-TURN-COMPACTION-PLAN.md)。
 
 ## 1. 目标与基线
 

@@ -10,8 +10,8 @@ for (
 ) {
   test(`inspecting ${scenario.bytes} B results preserves first-turn decisions`, async () => {
     const { steps, ...run } = await Effect.runPromise(sample(scenario.bytes))
-    expect(run).toEqual(scenario)
-    expect(await Effect.runPromise(sample(scenario.bytes, false))).toEqual({ ...run, steps: [] })
+    expect(run).toEqual({ ...scenario, commits: 0 })
+    expect(await Effect.runPromise(sample(scenario.bytes, { inspect: false }))).toEqual({ ...run, steps: [] })
     expect(steps).toHaveLength(scenario.executions + 1)
     expect(steps[0]?.results).toBe(0)
     const last = steps.at(-1)!
@@ -25,21 +25,26 @@ test("pruning leaves every small-output request byte-for-byte unchanged", async 
   const sent: Array<string> = []
   const control: Array<string> = []
   const original = await Effect.runPromise(
-    sample(128, true, undefined, (prompt) => control.push(JSON.stringify(prompt)))
+    sample(128, { onSend: (prompt) => control.push(JSON.stringify(prompt)) })
   )
-  const pruned = await Effect.runPromise(sample(128, true, 384, (prompt) => sent.push(JSON.stringify(prompt))))
+  const pruned = await Effect.runPromise(
+    sample(128, { toolResultPreviewBytes: 384, intraTurn: true, onSend: (prompt) => sent.push(JSON.stringify(prompt)) })
+  )
   expect(pruned).toEqual(original)
   expect(sent).toEqual(control)
 })
 
 test("a long first turn completes with stable previews, exactly one result per call and the latest group intact", async () => {
   const sent: Array<Array<{ id: string; result: unknown }>> = []
-  const run = await Effect.runPromise(sample(4096, true, 384, (prompt) => {
-    sent.push(prompt.content.flatMap((message) =>
-      message.role === "tool"
-        ? message.content.flatMap((part) => part.type === "tool-result" ? [{ id: part.id, result: part.result }] : [])
-        : []
-    ))
+  const run = await Effect.runPromise(sample(4096, {
+    toolResultPreviewBytes: 384,
+    onSend: (prompt) => {
+      sent.push(prompt.content.flatMap((message) =>
+        message.role === "tool"
+          ? message.content.flatMap((part) => part.type === "tool-result" ? [{ id: part.id, result: part.result }] : [])
+          : []
+      ))
+    }
   }))
   expect(run).toMatchObject({ requests: 9, executions: 8, summaries: 0, outcome: "Done" })
   expect(run.steps[3]?.previews).toEqual(["call-1"])
@@ -63,6 +68,56 @@ test("a long first turn completes with stable previews, exactly one result per c
 })
 
 test("an oversized latest result remains protected and stops the turn", async () => {
-  const run = await Effect.runPromise(sample(16384, false, 384))
+  const run = await Effect.runPromise(sample(16384, { inspect: false, toolResultPreviewBytes: 384, intraTurn: true }))
   expect(run).toMatchObject({ requests: 1, executions: 1, summaries: 0, outcome: "context-overflow" })
+})
+
+test("a 24-call turn needs intra-turn compaction and preserves a contiguous suffix of complete groups", async () => {
+  const options = { count: 24, toolResultPreviewBytes: 384 }
+  const baseline = await Effect.runPromise(sample(4096, options))
+  expect(baseline).toMatchObject({
+    requests: 11,
+    executions: 11,
+    summaries: 0,
+    commits: 0,
+    outcome: "context-overflow"
+  })
+  const sent: Array<string> = []
+  const run = await Effect.runPromise(sample(4096, {
+    ...options,
+    intraTurn: true,
+    onSend: (prompt) => {
+      const step = sent.length
+      const text = JSON.stringify(prompt)
+      sent.push(text)
+      expect(text.split("Sample 24 times")).toHaveLength(2)
+      const calls = prompt.content.flatMap((message) =>
+        message.role === "assistant"
+          ? message.content.flatMap((part) => part.type === "tool-call" ? [part.id] : [])
+          : []
+      )
+      const results = prompt.content.flatMap((message) =>
+        message.role === "tool"
+          ? message.content.flatMap((part) => part.type === "tool-result" ? [part] : [])
+          : []
+      )
+      expect(calls).toEqual(results.map((part) => part.id))
+      expect(calls).toEqual(Array.from({ length: calls.length }, (_, i) => `call-${step - calls.length + i + 1}`))
+      if (step > 0) expect(results.at(-1)?.result).toBe("a".repeat(4096))
+      expect(text.split("<history-summary>")).toHaveLength(calls.length < step ? 2 : 1)
+    }
+  }))
+  expect(run).toMatchObject({ requests: 25, executions: 24, commits: 6, outcome: "Done" })
+  expect(run.steps).toHaveLength(25)
+  expect(run.steps.every((step) => step.total <= 13516)).toBe(true)
+  expect(run.summaries).toBeGreaterThan(run.commits)
+  const wide: Array<string> = []
+  const larger = await Effect.runPromise(sample(4096, {
+    ...options,
+    intraTurn: true,
+    summaryWindow: 32768,
+    onSend: (prompt) => wide.push(JSON.stringify(prompt))
+  }))
+  expect(larger).toEqual({ ...run, summaries: run.commits })
+  expect(wide).toEqual(sent)
 })

@@ -25,6 +25,8 @@ provider = "deepseek"
 model = "deepseek-flash"
 summaryWindow = 16384
 summaryOutputReserve = 2048
+toolResultPreviewBytes = 384
+intraTurn = true
 [plugins.config.automatic]
 contextWindow = 16384
 outputReserve = 2048
@@ -66,6 +68,14 @@ Only the model-facing projection changes. The live plugin reuses previews by Ses
 
 Run `bun examples/context-usage/Run.ts` for a deterministic comparison with pruning off and on. The 384-byte value is an example for that workload.
 
+## Compact a long active turn
+
+Set `intraTurn = true` in the plugin config alongside `automatic` to let a single turn outgrow the conversation window. The plugin first tries any configured tool result previews and then checks whether a whole-turn summary can meet the target. If needed, it selects the earliest completed step boundary that leaves room for a summary. The latest complete step, the active turn's user messages (including steering), injected context and the configured recent turns remain visible. A parallel tool group stays together. Manual compaction continues to use settled turns only.
+
+The summary model receives the previous summary and newly covered original records, including full tool outputs. Small summary windows can require many calls even with previews enabled. In the 24-call example, six commits use 41 summary requests with a 4,000-unit window and six requests with a 32,768-unit window. The demonstration uses the UTF-8 byte estimator and fixed model responses. Choose a window supported by the actual summary model.
+
+Version 2 records identify the turn, step and prior turn coverage. The runtime validates these against the original log when committing and replaying. Readers that only support version 1 need an upgrade before opening Sessions containing version 2 records.
+
 ## Options
 
 | Option                 | Meaning                                                              | Default          |
@@ -74,11 +84,12 @@ Run `bun examples/context-usage/Run.ts` for a deterministic comparison with prun
 | summaryWindow          | Summarization model's context window                                 | Required         |
 | summaryOutputReserve   | Output room reserved in each summary request                         | Required         |
 | maxSummaryTokens       | Upper bound for a final summary, further limited by remaining budget | 4096             |
-| keepRecentTurns        | Settled turns excluded from the summary, alongside the active turn   | 2                |
+| keepRecentTurns        | Recent settled turns excluded from the summary                       | 2                |
 | maxCalls               | Maximum summary model calls per logical operation                    | 32               |
 | timeoutMs              | Timeout for the complete operation                                   | 120000           |
 | estimate               | Estimate text and serialized request token costs                     | UTF-8 byte count |
 | toolResultPreviewBytes | UTF-8 limit per old output when automatic compaction is active       | Disabled         |
+| intraTurn              | Allow automatic compaction of completed steps in the current turn    | false            |
 | automatic              | Request budget for awaited automatic compaction                      | Disabled         |
 
 The request budget requires `contextWindow` and `outputReserve`. `safetyMargin` defaults to 5% of the conversation window. Proactive compaction starts above 90% of available input capacity and aims below 75%. Summary requests separately reserve 5% of their model window.

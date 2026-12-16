@@ -1,6 +1,7 @@
 import {
   AgentEvents,
   AgentLoop,
+  compactionRecord,
   Llm,
   memorySessionPersistencePlugin,
   plugin as runtime,
@@ -16,15 +17,29 @@ import { LanguageModel, type Prompt } from "effect/ai"
 
 const usage = { inputTokens: {}, outputTokens: {} }
 
+interface SampleOptions {
+  readonly inspect?: boolean
+  readonly count?: number
+  readonly toolResultPreviewBytes?: number
+  readonly intraTurn?: boolean
+  readonly summaryWindow?: number
+  readonly onSend?: (prompt: Prompt.Prompt) => void
+}
+
 export const sample = Effect.fn("sample")(
-  function*(bytes: number, inspect = true, toolResultPreviewBytes?: number, onSend?: (prompt: Prompt.Prompt) => void) {
+  function*(
+    bytes: number,
+    { inspect = true, count = 8, toolResultPreviewBytes, intraTurn = false, summaryWindow = 4000, onSend }:
+      SampleOptions = {}
+  ) {
     const { registry, events } = yield* App.launch(Plugin.mergeAll(
       memorySessionPersistencePlugin(),
       runtime(),
       contextCompactionPlugin({
         provider: "demo",
         model: "summary",
-        summaryWindow: 4000,
+        summaryWindow,
+        intraTurn,
         summaryOutputReserve: 300,
         ...(toolResultPreviewBytes === undefined ? {} : { toolResultPreviewBytes }),
         automatic: { contextWindow: 16384, outputReserve: 2048 }
@@ -82,7 +97,7 @@ export const sample = Effect.fn("sample")(
           }),
         streamText: ({ prompt }) => {
           onSend?.(prompt)
-          return ++requests <= 8
+          return ++requests <= count
             ? Stream.make(
               { type: "tool-call", id: `call-${requests}`, name: "sample", params: {} },
               { type: "finish", reason: "tool-calls", usage }
@@ -92,13 +107,15 @@ export const sample = Effect.fn("sample")(
       }))
     const session = yield* (yield* registry.get(SessionManager)).create
     const loop = yield* registry.get(AgentLoop)
-    const outcome = yield* loop.runTurn({ session, provider: "demo", model: "chat", text: "Sample 8 times" }).pipe(
-      Effect.catchIf(
-        (error) => "reason" in error && error.reason === "context-overflow",
-        () => Effect.succeed("context-overflow")
+    const outcome = yield* loop.runTurn({ session, provider: "demo", model: "chat", text: `Sample ${count} times` })
+      .pipe(
+        Effect.catchIf(
+          (error) => "reason" in error && error.reason === "context-overflow",
+          () => Effect.succeed("context-overflow")
+        )
       )
-    )
-    return { bytes, requests, executions, summaries, outcome, steps }
+    const commits = (yield* session.records).filter((record) => record.type === compactionRecord).length
+    return { bytes, requests, executions, summaries, commits, outcome, steps }
   },
   Effect.scoped
 )
@@ -106,7 +123,7 @@ export const sample = Effect.fn("sample")(
 if (import.meta.main) {
   await Effect.runPromise(Effect.gen(function*() {
     for (const [bytes, limit] of [[128, undefined], [128, 384], [4096, undefined], [4096, 384]] as const) {
-      const { steps, ...run } = yield* sample(bytes, true, limit)
+      const { steps, ...run } = yield* sample(bytes, limit === undefined ? {} : { toolResultPreviewBytes: limit })
       yield* Console.log({ ...run, previewBytes: limit ?? "off" })
       for (const [index, { total, results, largest, previews }] of steps.entries()) {
         const id = largest?.kind === "tool-result" ? largest.callId : "-"
@@ -116,6 +133,11 @@ if (import.meta.main) {
           })   previews ${previews.join(",") || "-"}`
         )
       }
+    }
+    for (const [intraTurn, summaryWindow] of [[false, 4000], [true, 4000], [true, 32768]] as const) {
+      const options = { count: 24, toolResultPreviewBytes: 384, intraTurn, summaryWindow }
+      const { steps, ...run } = yield* sample(4096, options)
+      yield* Console.log({ ...options, ...run, largestRequest: Math.max(...steps.map((step) => step.total)) })
     }
   }))
 }
