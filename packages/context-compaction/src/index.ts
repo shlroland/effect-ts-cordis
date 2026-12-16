@@ -3,6 +3,7 @@ export {
   ContextCompaction,
   contextCompactionPlugin,
   contextCompactionWithMeter,
+  inputLimits,
   plugin,
   type RequestBudget,
   SummaryBudget

@@ -92,7 +92,7 @@ Version 2 records identify the turn, step and prior turn coverage. The runtime v
 | intraTurn              | Allow automatic compaction of completed steps in the current turn    | false                       |
 | automatic              | Request budget for awaited automatic compaction                      | Disabled                    |
 
-The request budget requires `contextWindow` and `outputReserve`. `safetyMargin` defaults to 5% of the conversation window. Proactive compaction starts above 90% of available input capacity and aims below 75%. Summary requests separately reserve 5% of their model window.
+Use `yield* inputLimits(budget)` to inspect the available input, margin, proactive threshold and compaction target used by the plugin. The request budget requires `contextWindow` and `outputReserve`. `safetyMargin` defaults to 5% of the conversation window. Proactive compaction starts above 90% of available input capacity and aims below 75%. Summary requests separately reserve 5% of their model window.
 
 The default estimator divides UTF-8 bytes by four and rounds up. It can underestimate dense code, logs and multilingual text. Keep the safety margin and verify limits against provider usage. A custom estimator must account for both selected models. This version handles native textual history and JSON tool results; DSH message records are rejected.
 
