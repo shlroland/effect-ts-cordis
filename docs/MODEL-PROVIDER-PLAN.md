@@ -4,11 +4,11 @@
 
 按下表依次提交，开发基线为 `5cc4965`。编号用于规划，尚未开 PR。
 
-| 步骤                | 依赖         | 改动范围                                                                                                                                                            | 合并前评审                     |
-| ------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| M1.1 明确请求选择   | 当前开发基线 | `examples/chatbot/{DeepSeek,DeepSeek.test}.ts`、`test/agent/openai-responses.test.ts`                                                                               | 确认隐式换模型的调用将收到错误 |
-| M1.2 收拢连接配置   | M1.1         | `examples/chatbot/{DeepSeek,Run}.ts`、`examples/chatbot/README.md`、`examples/mixed-runtime/WebRuntime.ts`、`examples/long-task/{Live,CapacityProbe}.ts` 和相关测试 | 确认非法配置的启动错误和默认值 |
-| M1.3 验证注册与恢复 | M1.2         | `test/agent/{llm,openai-responses,context-usage,long-task-live,capacity-probe}.test.ts`、`test/architecture/dependencies.test.ts`                                   | 沿用现有接口与交互             |
+| 步骤                | 依赖         | 改动范围                                                                                                                          | 合并前评审                     |
+| ------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| M1.1 明确请求选择   | 当前开发基线 | `examples/chatbot/{DeepSeek,DeepSeek.test}.ts`、`test/agent/openai-responses.test.ts`                                             | 确认隐式换模型的调用将收到错误 |
+| M1.2 收拢连接配置   | M1.1         | `examples/chatbot/{DeepSeek,DeepSeek.test}.ts`、`examples/chatbot/README.md`、`examples/mixed-runtime/WebRuntime.ts` 和相关测试   | 确认非法配置的启动错误和默认值 |
+| M1.3 验证注册与恢复 | M1.2         | `test/agent/{llm,openai-responses,context-usage,long-task-live,capacity-probe}.test.ts`、`test/architecture/dependencies.test.ts` | 沿用现有接口与交互             |
 
 ## 包和注册关系
 
@@ -60,14 +60,50 @@
 
 复验命令为 `bun test examples/chatbot/DeepSeek.test.ts test/agent/{openai-responses,llm,context-usage,token-meter,long-task-live,capacity-probe}.test.ts` 和 `bun run check-types`。
 
-## M1.2 复用配置和客户端
+## M1.2 收拢连接配置
 
-- [ ] M1.1 通过后，先记录表中各宿主在启动和首轮工具调用期间的客户端构造次数及请求数。
-- [ ] 在现有 DeepSeek 模块内分开读取配置和创建客户端。对外保留 `{ model, provider }` 的使用方式。保留 `DEEPSEEK_MODEL`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_API_KEY` 及现有默认值。保留本地 HTTP 测试入口。
-- [ ] 只改需要调整的调用方。混合运行时通过可处理的配置错误报告启动失败。长任务继续通过 HTTP 替身计数。保持 `agent-runtime` 与具体 SDK 的依赖边界。
-- [ ] 单测覆盖缺失、空白 Key、无效 URL、模型名和配置优先级。用虚构值确认错误、日志和 Session 不暴露凭据。
-- [ ] 用本地 Responses 服务启动 Chatbot，执行一次工具调用并取得最终回复。分别启动无效配置，确认启动错误指出字段且没有出站请求。
-- [ ] 比较构造和发送次数。每次连接装配只创建一个客户端。重复请求时新增客户端或工具场景超过原有两次模型请求均失败。
+目标是让无效配置在注册前失败，并保留现有客户端复用、模型选择和请求计数。继续提供 `const { model, provider } = yield* deepSeek`。
+
+### 已验证的基线
+
+在 `7145602` 上用虚构凭据、本地 HTTP 服务和替换后的 Fetch 做了以下实验。没有访问付费模型。
+
+| 路径                                         | 观察结果                                                                                                                 | 对实现的影响                                                      |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| [终端入口](../examples/chatbot/Run.ts)       | 正常配置、纯空白 Key、纯空白模型名各向本地服务发送一次。空字符串 Key 退出码为 1，未发送                                  | 保留正常路径，在注册前拒绝纯空白                                  |
+| [连接工厂](../examples/chatbot/DeepSeek.ts)  | 同一装配结果注册两条路由，各调用一次。每组只构造一个 OpenAiClient，发送两次                                              | 保留闭包复用。重复执行 `yield* deepSeek` 仍是不同连接             |
+| SDK 拼接地址                                 | `/v1` 与 `/v1/` 均产生 `/v1/responses`。带查询参数或片段时，`/responses` 被拼到了 `?` 或 `#` 后面                        | 校验基址，路径拼接继续交给 SDK                                    |
+| [原生 Web](../examples/dsh-web/RunNative.ts) | 本地安装在缺少 Key 时执行 `--help` 仍返回 0。最小 bootDsh 实验中，两种插件失败路径均在宿主得到 ChildFailed，日志保留原因 | 配置检查留在插件内，保留提前退出。不能承诺 CLI 直接捕获供应商错误 |
+
+### 接口与配置
+
+在 [DeepSeek.ts](../examples/chatbot/DeepSeek.ts) 内保留三个职责。只导出现有装配入口，暂不增加新的 Service、插件或公开参数对象。
+
+1. `deepSeekConfig` 从当前 Effect ConfigProvider 读取并校验默认模型、基址和 Key。用 `Config.schema` 分字段解码，默认值放在各自字段上。配置错误映射为本地 `DeepSeekConfigError`，承载字段名和固定原因，不附带原值、原始 cause 或完整配置。
+2. `deepSeek` 读取一次配置，创建一个 `OpenAiClient`，返回默认模型和 `makeProvider(client)`。保留 `FetchHttpClient.layer` 和请求时的 Fetch 注入。配置无效时客户端构造数和发往模型的请求数都为零。
+3. `makeProvider(client)` 返回现有 `LlmProvider`。每次请求使用调用方选定的模型和档位，沿用 M1.1 的检查。宿主决定路由名和注册作用域。配置中的模型仅作宿主默认值。
+
+| 环境变量            | 缺失时                     | 建议校验                                                                                                     |
+| ------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `DEEPSEEK_MODEL`    | `deepseek-flash`           | 用 `Schema.Trimmed.check(Schema.isNonEmpty())` 拒绝空白或首尾空格。保留自定义模型名                          |
+| `DEEPSEEK_API_KEY`  | 启动失败                   | 用 `Schema.Redacted` 包裹相同的字符串约束，禁止自动修剪凭据                                                  |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | 用 `Schema.URLFromString` 校验绝对 HTTP(S) 地址，拒绝内嵌凭据、查询串和片段。允许网关路径、尾斜杠和本地 HTTP |
+
+优先使用宿主提供的 ConfigProvider。需要部分覆盖时，由宿主用 `ConfigProvider.layerAdd(overrides, { asPrimary: true })` 明确后备来源。测试用 `ConfigProvider.layer` 完整替换，避免读取机器环境。默认环境提供器把空字符串当作缺失，空模型名或空基址据此回落默认值。纯空格会进入校验并失败。若提供器启用 `preserveEmptyStrings`，显式空串也应失败。实施前需评审这些兼容性变化。
+
+### 宿主边界
+
+- [Chatbot](../examples/chatbot/Run.ts) 和 [混合终端](../examples/mixed-runtime/Chat.ts) 已共享入口。保留现有调用，更新 README 的默认值和错误示例。
+- [WebRuntime](../examples/mixed-runtime/WebRuntime.ts) 在插件内移除配置和注册的两个 `Effect.orDie`，保留可处理的配置错误与 `LlmError`。通过 [loader](../packages/loader/src/Load.ts#L981-L993) 传出时，确保日志包含失败字段，启动失败且没有发布就绪服务。若要求在宿主按字段捕获原错误，需要单独设计插件错误传播。
+- [Live](../examples/long-task/Live.ts) 和 [CapacityProbe](../examples/long-task/CapacityProbe.ts) 保留 `task`、`probe` 与主模型、摘要各自的传输计数。只补验证，不改变报告格式。
+- [DshChat](../examples/mixed-runtime/DshChat.ts) 和官方 Web 走 DSH 的 Messages 协议，使用不同的地址规则。保持原样。
+
+### 实施与验收顺序
+
+- [ ] 先在 [DeepSeek.test.ts](../examples/chatbot/DeepSeek.test.ts) 添加配置矩阵。验证缺失、空白、显式值优先、无效 URL、虚构敏感值不出现在错误、日志及 Session。无效配置不得注册或请求模型。
+- [ ] 提取配置和工厂，验证两条路由复用一个客户端、独立装配相互隔离、显式模型优先于默认值。复跑 M1.1。用实际 CLI 对本地服务发一轮纯文本请求，检查路径、退出码及输出。
+- [ ] 去掉原生 Web 的两个 `orDie`。验证无 Key 的帮助命令、无效配置的启动失败和重复注册。使用本地替身复验正常启动及模型切换。
+- [ ] 保持现有 [工具集成测试](../test/agent/openai-responses.test.ts) 两次请求、一次工具执行。默认 Chatbot profile 没有注册工具，工具场景使用已有测试 profile。保持 [长任务失败样本](../test/agent/long-task-live.test.ts) 主请求 1 次、摘要 0 次，[容量探针成功样本](../test/agent/capacity-probe.test.ts) 主请求 8 次、摘要 4 次。执行 `bun run check`，不使用 `--live`。
 
 ## M1.3 验证运行时边界
 
