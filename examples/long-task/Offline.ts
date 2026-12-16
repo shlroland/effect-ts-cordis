@@ -54,24 +54,23 @@ function decide(prompt: Prompt.Prompt) {
 export function offline(omit = false) {
   const prompts: Array<Prompt.Prompt> = []
   const summaries: Array<string> = []
-  const provider = () =>
-    LanguageModel.make({
-      generateText: ({ prompt }) =>
-        Effect.sync(() => {
-          const text = summarize(JSON.stringify(prompt), omit)
-          summaries.push(text)
-          return [{ type: "text", text }, { type: "finish", reason: "stop", usage }]
-        }),
-      streamText: ({ prompt }) => {
-        prompts.push(prompt)
-        const parts = decide(prompt)
-        return Stream.fromIterable([
-          ...parts,
-          { type: "finish", reason: parts[0]?.type === "tool-call" ? "tool-calls" : "stop", usage } as const
-        ])
-      }
-    })
-  return { prompts, summaries, provider }
+  const responses: Parameters<typeof LanguageModel.make>[0] = {
+    generateText: ({ prompt }) =>
+      Effect.sync(() => {
+        const text = summarize(JSON.stringify(prompt), omit)
+        summaries.push(text)
+        return [{ type: "text", text }, { type: "finish", reason: "stop", usage }]
+      }),
+    streamText: ({ prompt }) => {
+      prompts.push(prompt)
+      const parts = decide(prompt)
+      return Stream.fromIterable([
+        ...parts,
+        { type: "finish", reason: parts[0]?.type === "tool-call" ? "tool-calls" : "stop", usage } as const
+      ])
+    }
+  }
+  return { prompts, summaries, responses, provider: () => LanguageModel.make(responses) }
 }
 
 export const runOffline = Effect.fn("longTask")(
