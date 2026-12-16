@@ -304,9 +304,9 @@ export const projectContextHistory = Effect.fnUntraced(function*(log: ReadonlyAr
   if (!log.some((record) => record.type === compactionRecord)) {
     return { history: yield* projectHistory(log, undefined, resultSeqs), resultSeqs }
   }
-  const { latest } = yield* scanCompactionHistory(log)
+  const { latest, visible } = yield* scanCompactionHistory(log)
   const history = yield* projectHistory(
-    log.filter((record) => latest === undefined || record.seq > latest.coversThrough),
+    log.filter((record) => visible.has(record.seq) || latest === undefined || record.seq > latest.coversThrough),
     undefined,
     resultSeqs
   )

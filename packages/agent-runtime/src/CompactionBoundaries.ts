@@ -12,8 +12,21 @@ export interface StepBoundary {
   readonly coversThrough: number
 }
 
+export type CompactionBoundary =
+  | { readonly version: 1; readonly coversThrough: number }
+  | Omit<Extract<CompactionCommit, { version: 2 }>, "summary" | "operationId">
+
+/** Preserve recent turns and replay the active task and its instructions verbatim. */
+export function covers(boundary: CompactionBoundary, seq: number, event: SessionEvent) {
+  if (seq > boundary.coversThrough) return false
+  if (boundary.version === 1) return true
+  if (seq < boundary.turnStartSeq) return boundary.priorThrough !== null && seq <= boundary.priorThrough
+  return event.kind !== "user" && event.kind !== "context" && event.kind !== "context-batch"
+}
+
 /** Scan in log order so a later result cannot retroactively validate a commit. */
 export function scanBoundaries(records: Iterable<RecordInput>) {
+  const visible = new Map<number, SessionEvent>()
   const turns: Array<number> = []
   const steps: Array<StepBoundary> = []
   const pending = new Map<string, string>()
@@ -23,6 +36,8 @@ export function scanBoundaries(records: Iterable<RecordInput>) {
   let legacy = false
   let valid = true
   let latest: CompactionCommit | undefined
+
+  const canCompact = () => valid && !queued.size && !pending.size
 
   function complete(seq: number) {
     if (!active || !valid) return
@@ -39,11 +54,28 @@ export function scanBoundaries(records: Iterable<RecordInput>) {
       if (entry.coversThrough >= seq || entry.coversThrough <= (latest?.coversThrough ?? -1)) {
         throw new Error("Invalid compaction coverage")
       }
-      if (!turns.includes(entry.coversThrough)) throw new Error("Compaction must end at a settled turn")
+      if (entry.version === 1) {
+        if (!turns.includes(entry.coversThrough)) throw new Error("Compaction must end at a settled turn")
+      } else {
+        const cut = steps[entry.step - 1]
+        if (
+          !canCompact() || !cut || entry.step >= steps.length ||
+          cut.turnId !== entry.turnId || cut.turnStartSeq !== entry.turnStartSeq ||
+          cut.coversThrough !== entry.coversThrough ||
+          (entry.priorThrough !== null &&
+            (!turns.includes(entry.priorThrough) || entry.priorThrough >= entry.turnStartSeq))
+        ) {
+          throw new Error("Invalid intra-turn compaction boundary")
+        }
+      }
+      for (const [index, event] of visible) {
+        if (covers(entry, index, event)) visible.delete(index)
+      }
       latest = entry
       continue
     }
     const { event } = record
+    visible.set(seq, event)
     switch (event.kind) {
       case "turn-started":
         if (active) throw new Error("Overlapping Session turns")
@@ -99,5 +131,5 @@ export function scanBoundaries(records: Iterable<RecordInput>) {
         if (queued.size || legacy) valid = false
     }
   }
-  return { turns, steps: valid && !queued.size && !pending.size ? steps.slice(0, -1) : [], latest }
+  return { turns, steps: canCompact() ? steps.slice(0, -1) : [], latest, visible }
 }

@@ -112,15 +112,14 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         if (
           records.some((record) => record.type === "user/message" || record.type === "assistant/message")
         ) return yield* invalid("Compaction requires native conversation records")
-        const { turns, latest: previous } = yield* scanCompactionHistory(records)
+        const { turns, latest: previous, visible: projectedEvents } = yield* scanCompactionHistory(records)
         const boundary = turns.at(-(keep + 1))
         if (boundary === undefined) return { kind: "skipped", reason: "no-eligible-prefix" }
         if (previous !== undefined && boundary <= previous.coversThrough) {
           return { kind: "skipped", reason: "no-eligible-prefix" }
         }
         const prefix = records.filter((r) =>
-          r.type === nativeEventRecord && r.seq <= boundary &&
-          (previous === undefined || r.seq > previous.coversThrough)
+          r.type === nativeEventRecord && r.seq <= boundary && projectedEvents.has(r.seq)
         )
         let units: Array<{ label: string; text: string }> = previous === undefined
           ? []

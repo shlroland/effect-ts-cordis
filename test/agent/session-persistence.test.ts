@@ -560,3 +560,95 @@ test("TOML pruning affects only the prompt while headless and reopened JSONL kee
     })).pipe(Effect.provide(layer))
   )
 })
+
+test("step summaries validate original boundaries, replay without plugins and disappear on turn rollback", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { profile } = yield* makeProfile("zstd")
+      const saved = yield* Effect.scoped(Effect.gen(function*() {
+        const { launched } = yield* boot(profile)
+        const session = yield* (yield* launched.registry.get(SessionManager)).create
+        const previous = TurnId.make(randomUUID())
+        yield* session.append({ kind: "turn-started", turnId: previous })
+        yield* session.append({ kind: "user", text: "Keep this turn" })
+        yield* session.append({ kind: "assistant", text: "Earlier" })
+        yield* session.append({ kind: "turn-ended", turnId: previous, status: "completed" })
+        const before = yield* session.history
+        const turnId = TurnId.make(randomUUID())
+        yield* session.append({ kind: "turn-started", turnId })
+        yield* session.append({ kind: "user", text: "Original task" })
+        yield* session.append({
+          kind: "context-batch",
+          messages: [
+            { kind: "context", source: "rules", text: "Constraints" },
+            { kind: "context", source: "skills", text: "Skill", delivery: "once" }
+          ]
+        })
+        yield* session.append({ kind: "assistant", text: "First", calls: [{ id: "a", name: "read", input: {} }] })
+        yield* session.append({
+          kind: "tool-result",
+          id: "a",
+          name: "read",
+          result: { kind: "success", value: "detail" }
+        })
+        yield* session.append({ kind: "user", text: "Steering" })
+        yield* session.append({ kind: "assistant", text: "Second" })
+        const source = { sessionId: session.id, ...(yield* session.timeline!.snapshot).position }
+        const entry = {
+          version: 2 as const,
+          operationId: randomUUID(),
+          turnId,
+          turnStartSeq: 4,
+          step: 1,
+          coversThrough: 8,
+          priorThrough: null,
+          summary: "First summary"
+        }
+        const commit = session.commitCompaction!
+        for (
+          const invalid of [
+            { turnId: previous },
+            { turnStartSeq: 0 },
+            { coversThrough: 7 },
+            { priorThrough: 2 },
+            { step: 2, coversThrough: 10 },
+            { step: 1, coversThrough: 10 }
+          ]
+        ) {
+          expect(yield* Effect.flip(commit(source, { ...entry, ...invalid }))).toMatchObject({
+            message: "Invalid intra-turn compaction boundary"
+          })
+        }
+        yield* commit(source, entry)
+        yield* commit(source, entry)
+        yield* session.append({ kind: "assistant", text: "Third" })
+        const next = { sessionId: session.id, ...(yield* session.timeline!.snapshot).position }
+        expect(yield* Effect.flip(commit(next, { ...entry, operationId: randomUUID() }))).toMatchObject({
+          message: "Invalid compaction coverage"
+        })
+        const second = { ...entry, operationId: randomUUID(), step: 2, coversThrough: 10, summary: "Cumulative" }
+        expect(yield* Effect.flip(commit(source, second))).toMatchObject({ message: "Stale compaction snapshot" })
+        yield* commit(next, second)
+        yield* session.append({ kind: "turn-ended", turnId, status: "completed" })
+        const projected = yield* session.contextHistory
+        expect(projected).toMatchObject([
+          { kind: "user", text: "<history-summary>\nCumulative\n</history-summary>" },
+          ...before,
+          { text: "Original task" },
+          { text: "Constraints" },
+          { text: "Skill" },
+          { text: "Steering" },
+          { text: "Third" }
+        ])
+        expect(JSON.stringify((yield* session.timeline!.snapshot).history)).toContain("detail")
+        return { id: session.id, turnId, projected, before, raw: yield* session.history }
+      }))
+      const { launched } = yield* boot(profile)
+      const session = yield* (yield* launched.registry.get(SessionManager)).resume(saved.id)
+      expect(yield* session.contextHistory).toEqual(saved.projected)
+      expect(yield* session.history).toEqual(saved.raw)
+      yield* session.revertBefore(saved.turnId)
+      expect(yield* session.contextHistory).toEqual(saved.before)
+    })).pipe(Effect.provide(layer))
+  )
+})
