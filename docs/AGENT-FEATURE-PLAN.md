@@ -41,7 +41,7 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 - [C3](INTRA-TURN-COMPACTION-PLAN.md) 已支持可选的回合内压缩。模拟任务在一个 Turn 内完成 24 次工具调用和最终回复。
 - [C4](LONG-TASK-VALIDATION-PLAN.md) 已通过离线证据保留与中断恢复测试。首组 DeepSeek 实测完成编辑和配置检查，摘要未提交，后续日志读取超限。
 - [C4.4](LONG-TASK-VALIDATION-PLAN.md#c44-摘要预算与复验) 已统一摘要计量单位并补充工具调用统计。DeepSeek 复验完成 17 份日志检查、2 次摘要提交和 1 次配置修改。
-- [下一步](LONG-TASK-VALIDATION-PLAN.md#下一步-估算偏差分析) 先离线分析完整估算与前缀复用的偏差，再决定是否引入模型专用 tokenizer。
+- [估算偏差分析](TOKEN-ESTIMATION-BIAS.md) 已完成两组请求复算，下一步按中文、代码与日志分别验证新增内容和摘要输入的估算策略。
 
 ## read：已要求实现的近期特性
 
