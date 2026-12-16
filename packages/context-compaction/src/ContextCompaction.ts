@@ -185,9 +185,8 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
           ...request,
           prompt: Prompt.fromMessages([...systems, ...toPrompt(yield* session.contextHistory).content])
         }
-        let units: Array<{ label: string; text: string }> = previous === undefined
-          ? []
-          : [{ label: "Previous cumulative summary", text: previous.summary }]
+        const prior = previous && { label: "Previous cumulative summary", text: previous.summary }
+        let units: Array<{ label: string; text: string }> = prior ? [prior] : []
         let turnRecords: Array<string> = []
         let identifiers: Array<string> = []
         for (const [seq, event] of visible) {
@@ -241,6 +240,7 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         let input = render(units)
         while ((yield* requestSize(summaryRequest(input, target))) > inputLimit) {
           const fragments: Array<string> = []
+          let priorFragment: string | undefined
           for (const unit of units) {
             let offset = 0
             while (offset < unit.text.length) {
@@ -258,7 +258,9 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
               const end = offset + low
               if (end < unit.text.length && /[\uD800-\uDBFF]/.test(unit.text.charAt(end - 1))) low--
               if (low === 0) return yield* invalid("Cannot fit historical text in summary budget")
-              fragments.push(`${label}:\n${unit.text.slice(offset, offset + low)}`)
+              const fragment = `${label}:\n${unit.text.slice(offset, offset + low)}`
+              if (unit === prior && low === unit.text.length) priorFragment = fragment
+              fragments.push(fragment)
               offset += low
             }
           }
@@ -271,8 +273,16 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
               chunks[chunks.length - 1] = `${last}\n${fragment}`
             } else chunks.push(fragment)
           }
-          if (chunks.length >= maxCalls - calls) return yield* invalid("Compaction call limit exceeded")
           const summaries: typeof units = []
+          // Keep an already short, standalone summary for the merge instead of asking it to shrink again.
+          if (
+            prior && calls === 0 && chunks.length > 1 && chunks[0] === priorFragment &&
+            (yield* count(prior.text)) <= target
+          ) {
+            summaries.push(prior)
+            chunks.shift()
+          }
+          if (chunks.length >= maxCalls - calls) return yield* invalid("Compaction call limit exceeded")
           for (const [index, chunk] of chunks.entries()) {
             summaries.push({
               label: `Chronological summary ${index + 1}`,

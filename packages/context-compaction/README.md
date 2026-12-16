@@ -106,7 +106,7 @@ A host instrumenting `Llm.generate` can read `yield* SummaryBudget` from `@etsc/
 
 The model receives one cumulative summary plus retained history. A subsequent compaction includes the preceding summary in its input and replaces it with a new summary. Raw records remain available through `session.records` and the current raw conversation through `session.history`.
 
-When the summary input exceeds its window, the plugin groups chronological turns, splits oversized text with turn identity, tool-call identifiers and text offsets, summarizes fitting batches, then merges those results. Every summary must shrink and fit its assigned output budget. Intermediate summaries stay in memory. Only the final successful result is committed after validating the source Session, segment and log sequence.
+When the summary input exceeds its window, the plugin groups chronological turns, splits oversized text with turn identity, tool-call identifiers and text offsets, summarizes fitting batches, then merges those results. If the preceding summary occupies a whole batch by itself and already fits the output target, the plugin carries it into the first merge unchanged. Every generated summary must shrink and fit its assigned output budget. Intermediate summaries stay in memory. Only the final successful result is committed after validating the source Session, segment and log sequence.
 
 Cancellation, stale snapshots and generation failure publish no partial summary. The operation releases its turn permit. Plugin unload interrupts active summary work. The final short commit uses the Session's existing append and persistence guarantees; completed commits are not rolled back by later cancellation.
 

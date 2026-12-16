@@ -262,6 +262,60 @@ test("oversized history uses bounded fragments and commits only one summary", as
   })))
 })
 
+test("a short cumulative summary reaches the merge intact without a separate compression call", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm } = yield* setup({ ...byteMeter, keepRecentTurns: 0, maxCalls: 3 })
+    const previous = "JOB-1234 " + "keep ".repeat(20).trim()
+    const calls: Array<{ stage: string; prior: boolean }> = []
+    let failMerge = true
+    const model = yield* makeModel({
+      generateText: ({ prompt }) =>
+        Effect.gen(function*() {
+          const budget = yield* SummaryBudget
+          if (!budget) return yield* Effect.die("Expected a summary request")
+          const input = JSON.stringify(prompt)
+          calls.push({ stage: budget.stage, prior: input.includes(previous) })
+          if (budget.stage === "merge") {
+            expect(input.split(previous)).toHaveLength(2)
+            expect(input.split("New facts")).toHaveLength(3)
+          }
+          const text = budget.stage === "chunk"
+            ? "New facts"
+            : budget.stage === "merge"
+            ? "JOB-1234 New facts"
+            : previous
+          return [
+            { type: "text", text },
+            {
+              type: "finish",
+              reason: failMerge && budget.stage === "merge" ? "length" : "stop",
+              usage: { inputTokens: {}, outputTokens: {} }
+            }
+          ]
+        })
+    })
+    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    yield* addTurn(session, "A".repeat(300))
+    expect((yield* compact.compact(session, request, budget)).kind).toBe("committed")
+    yield* addTurn(session, "B".repeat(2200))
+    const before = yield* session.records
+    const error = yield* Effect.flip(compact.compact(session, request, budget))
+    expect(error.message).toContain("length")
+    expect(yield* session.records).toEqual(before)
+    failMerge = false
+    calls.length = 0
+    expect(yield* compact.compact(session, request, budget)).toMatchObject({
+      kind: "committed",
+      commit: { summary: "JOB-1234 New facts" }
+    })
+    expect(calls).toEqual([
+      { stage: "chunk", prior: false },
+      { stage: "chunk", prior: false },
+      { stage: "merge", prior: true }
+    ])
+  })))
+})
+
 test("busy and stale compaction do not publish partial summaries", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { session, compact, llm } = yield* setup()
