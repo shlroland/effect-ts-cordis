@@ -25,18 +25,11 @@ export function compareCapacity(
   }
 }
 
-// Reclassify the same requests at a different window without simulating a changed conversation.
-export const replayCapacity = Effect.fnUntraced(function*(
-  csv: string,
-  main: RequestBudget,
-  summary: RequestBudget
-) {
+export const capacityTrace = Effect.fnUntraced(function*(csv: string) {
   const trace = readTrace(csv)
   if (trace.unit !== "tokens" || trace.missing || trace.local) {
     return yield* new CapacityError({ message: "Expected a complete token trace with reported inputs" })
   }
-  const chat = yield* inputLimits(main)
-  const summaries = yield* inputLimits(summary)
   return trace.samples.map((row, index) => {
     const phase: Phase = row.kind === "summary" ?
       "summary"
@@ -47,16 +40,24 @@ export const replayCapacity = Effect.fnUntraced(function*(
       : trace.samples[index - 1]?.kind === "summary"
       ? "after-summary"
       : "full"
-    const limits = phase === "summary" ? summaries : chat
     return {
       request: row.request,
       phase,
-      available: limits.available,
       measured: row.prefix ?? 0,
       estimate: row.estimate,
-      input: row.input,
-      ...compareCapacity(limits, phase, row.estimate, row.input)
+      input: row.input
     }
+  })
+})
+
+// Reclassify the same requests at a different window without simulating a changed conversation.
+export const replayCapacity = Effect.fnUntraced(function*(csv: string, main: RequestBudget, summary: RequestBudget) {
+  const rows = yield* capacityTrace(csv)
+  const chat = yield* inputLimits(main)
+  const summaries = yield* inputLimits(summary)
+  return rows.map((row) => {
+    const limits = row.phase === "summary" ? summaries : chat
+    return { ...row, available: limits.available, ...compareCapacity(limits, row.phase, row.estimate, row.input) }
   })
 })
 
@@ -68,13 +69,17 @@ interface Observation {
 }
 
 // Only the locally estimated portion is uncertain. Keep provider-reported prefixes intact.
+export function projectedInput(measured: number, estimated: number, factor: number) {
+  return measured + Math.ceil(estimated * factor)
+}
+
 export function compareAllowances(rows: ReadonlyArray<Observation>) {
   return [1, 1.25, 1.5, 1.6, 2].map((factor) => {
     let missed = 0
     let premature = 0
     let maxUnderestimate = 0
     for (const { available, estimate, input, measured = 0 } of rows) {
-      const projected = measured + Math.ceil((estimate - measured) * factor)
+      const projected = projectedInput(measured, estimate - measured, factor)
       if (projected <= available && input > available) missed++
       if (projected > available && input <= available) premature++
       maxUnderestimate = Math.max(maxUnderestimate, input - projected)
