@@ -173,3 +173,72 @@ test("changes to request configuration, covered messages or segment invalidate m
     expect(yield* Effect.flip(huge.measure(next, baseline))).toBeInstanceOf(TokenMeterError)
   })))
 })
+
+test("breakdown reconciles visible parts and overhead without retaining payloads", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const meter = yield* launch()
+    const calls = ["same", "second"].map((id) => ({ id, name: "lookup", input: { key: "secret-param" } }))
+    const original = withHistory([user])
+    const baseline = yield* baselineFor(original)
+    const input = withHistory([
+      user,
+      { kind: "assistant", text: "中文🌱", calls, content: [{ type: "reasoning", text: "hidden" }] },
+      { kind: "tool-result", id: "second", name: "lookup", result: { kind: "failure", message: "secret-error" } },
+      { kind: "tool-result", id: "same", name: "lookup", result: { kind: "success", value: "secret-result" } },
+      { kind: "assistant", text: "", calls: [calls[0]!] },
+      { kind: "tool-result", id: "same", name: "lookup", result: { kind: "success", value: 42 } }
+    ])
+    const report = yield* meter.breakdown(input, baseline)
+    expect(report.measurement).toEqual(yield* meter.measure(input, baseline))
+    expect(report.measurement.measured).toBe(12000)
+    expect(report.fullEstimate).toBe((yield* meter.measure(input)).total)
+    expect(report.difference).toBe(0)
+    expect(report.items.filter((item) => item.coverage === "added").reduce((n, item) => n + item.estimated, 0))
+      .toBe(report.measurement.estimated)
+    expect(report.items.filter((item) => item.kind === "tool-result")).toMatchObject([
+      { messageIndex: 3, partIndex: 0, callId: "same", name: "lookup" },
+      { messageIndex: 3, partIndex: 1, callId: "second" },
+      { messageIndex: 5, partIndex: 0, callId: "same" }
+    ])
+    expect(report.items.filter((item) => item.kind !== "overhead").map((item) => item.kind)).toEqual([
+      "tool-definition",
+      "system",
+      "user",
+      "assistant",
+      "tool-call",
+      "tool-call",
+      "tool-result",
+      "tool-result",
+      "tool-call",
+      "tool-result"
+    ])
+    for (const text of ["secret-", "hidden", "中文", user.text, tool.description]) {
+      expect(JSON.stringify(report)).not.toContain(text)
+    }
+    const changed = yield* meter.breakdown({ ...input, model: "other" }, baseline)
+    expect(changed.items.every((item) => item.coverage === "estimated")).toBe(true)
+  })))
+})
+
+test("breakdown handles empty and non-text prompts, rounding and typed estimation failures", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const meter = yield* launch()
+    const empty = yield* meter.breakdown({ ...request, prompt: Prompt.empty })
+    expect(empty.items).toEqual([{ kind: "overhead", estimated: empty.fullEstimate, coverage: "estimated" }])
+    const prompt = Prompt.fromMessages([
+      Prompt.systemMessage({ content: "rules\n\"测试\"" }),
+      Prompt.userMessage({ content: [Prompt.filePart({ mediaType: "image/png", data: "abcd" })] })
+    ])
+    const report = yield* meter.breakdown({ ...request, prompt, tools: [tool, { ...tool, name: "more" }] })
+    expect(report.difference).toBe(0)
+    expect(report.items).toContainEqual(expect.objectContaining({ kind: "other", messageIndex: 1, partIndex: 0 }))
+    const custom = yield* launch({ estimate: () => 1.2 })
+    const rounded = yield* custom.breakdown(request)
+    expect(rounded.difference).toBe(2 - 2 * rounded.items.length)
+    const invalid = yield* launch({ estimate: (text) => text.includes("\"prompt\"") ? 5 : NaN })
+    expect((yield* invalid.measure(request)).total).toBe(5)
+    expect(yield* Effect.flip(invalid.breakdown(request))).toBeInstanceOf(TokenMeterError)
+    const overflow = yield* launch({ estimate: () => Number.MAX_SAFE_INTEGER })
+    expect(yield* Effect.flip(overflow.breakdown(request))).toBeInstanceOf(TokenMeterError)
+  })))
+})

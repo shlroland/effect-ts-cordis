@@ -2,6 +2,7 @@ import { type LlmRequest, requestPrefix, type UsageBaseline } from "@etsc/agent-
 import { Plugin } from "@etsc/core"
 import { Effect, Schema } from "effect"
 import { Prompt } from "effect/ai"
+import { fragments, type TokenBreakdown, type UsageItem } from "./Breakdown.ts"
 
 export type { UsageBaseline } from "@etsc/agent-runtime"
 
@@ -26,6 +27,7 @@ export class TokenMeterError extends Schema.TaggedError<TokenMeterError>()("Toke
 
 export const TokenMeter = Plugin.service("@etsc/token-meter/TokenMeter")<{
   readonly estimate: (text: string) => Effect.Effect<number, TokenMeterError>
+  readonly breakdown: (request: LlmRequest, baseline?: UsageBaseline) => Effect.Effect<TokenBreakdown, TokenMeterError>
   readonly measure: (request: LlmRequest, baseline?: UsageBaseline) => Effect.Effect<TokenMeasurement, TokenMeterError>
 }>()
 
@@ -82,5 +84,25 @@ export const tokenMeterPlugin = ({ estimate: count = utf8Bytes }: TokenMeterOpti
         return { source: "hybrid", measured, estimated, total }
       }
     )
-    return { estimate, measure }
+    const breakdown = Effect.fnUntraced(function*(request: LlmRequest, baseline?: UsageBaseline) {
+      const measurement = yield* measure(request, baseline)
+      const hybrid = measurement.source === "hybrid"
+      const fullEstimate = hybrid ? (yield* measure(request)).total : measurement.total
+      const parts = yield* Effect.try({
+        try: () => fragments(request, hybrid ? baseline?.usage.messageCount : undefined),
+        catch: () => new TokenMeterError({ message: "Cannot serialize model request" })
+      })
+      const items: Array<UsageItem> = []
+      let sum = 0
+      for (const { source, coverage, text } of parts) {
+        const estimated = text === "" ? 0 : yield* estimate(text)
+        sum += estimated
+        if (!Number.isSafeInteger(sum)) {
+          return yield* new TokenMeterError({ message: "Token breakdown exceeds safe range" })
+        }
+        items.push({ ...source, coverage, estimated })
+      }
+      return { measurement, fullEstimate, items, difference: fullEstimate - sum }
+    })
+    return { estimate, measure, breakdown }
   })

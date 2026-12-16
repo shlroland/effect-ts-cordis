@@ -36,3 +36,14 @@ The default counts UTF-8 bytes to preserve the existing [compaction budget](../c
 Pass `tokenMeterPlugin({ estimate })` a synchronous function from string to number. The meter rounds fractions up. Negative, nonfinite and unsafe counts, thrown exceptions and request serialization failures produce a typed `TokenMeterError`. The meter retains no request history.
 
 When the application already loads `contextCompactionPlugin(options)` or the compaction TOML entry, that plugin supplies TokenMeter. Retrieve it from the Registry. To share an independently mounted meter, use [contextCompactionWithMeter](../context-compaction/README.md#share-a-token-meter).
+
+## Inspect the input
+
+Call `meter.breakdown(request, baseline)` on demand. Use `measurement.total` for the budget. The returned `measurement` uses the same rules as `measure`. The remaining fields describe a separate local estimate of the entire input.
+
+- `fullEstimate` counts the whole serialized request.
+- `items` lists estimated costs for system content, tool definitions, user and assistant parts, tool calls, tool results, other parts and serialization overhead. Message and part indexes are zero-based. A tool call ID may recur in a later message.
+- `coverage` on each item is `prefix` or `added` when the meter reuses a reported input total. Otherwise it is `estimated`. Individual costs are always local estimates.
+- `difference` is the full estimate minus the sum of the items. The default byte counter yields zero. A custom estimator can round or tokenize fragments differently.
+
+The report omits message bodies, arguments and results. Ordinary budget checks skip this analysis.
