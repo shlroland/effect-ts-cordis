@@ -92,3 +92,37 @@ test("raw log bytes alone exceed the entire measured input growth in all 14 C4.4
   }
   expect(totals).toEqual({ reads: 14, body: 46988, escaping: 896, other: 8252, input: 16937 })
 })
+
+test("the previous increment predicts similar logs but fails at the check-to-read transition", async () => {
+  const csv = await Bun.file(new URL("../../docs/long-task-deepseek-flash-c44.csv", import.meta.url)).text()
+  const main = readTrace(csv).samples.filter((row) => row.kind === "main")
+  const errors = []
+  let previous: { bytes: number; tokens: number } | undefined
+  for (const row of main) {
+    if (row.source !== "hybrid" || row.prefix === undefined) {
+      previous = undefined
+      continue
+    }
+    const bytes = row.estimate - row.prefix
+    const tokens = row.input - row.prefix
+    if (previous && row.request >= 6) {
+      const scaled = Math.ceil(previous.tokens * bytes / previous.bytes)
+      errors.push([row.request, scaled - tokens, previous.tokens - tokens])
+    }
+    previous = { bytes, tokens }
+  }
+  expect(errors).toEqual([
+    [6, -975, -1172],
+    [7, 5, 0],
+    [8, 3, 0],
+    [9, 2, 0],
+    [10, 1, 0],
+    [11, 0, 0],
+    [15, 0, 0],
+    [16, 20, 0],
+    [17, 0, 0],
+    [18, -2, -4],
+    [19, -3, -5],
+    [23, -2, -4]
+  ])
+})
