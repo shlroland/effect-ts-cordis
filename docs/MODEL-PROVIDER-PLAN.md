@@ -6,7 +6,7 @@
 
 | 步骤                | 依赖         | 改动范围                                                                                                                                                            | 合并前评审                     |
 | ------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| M1.1 明确请求选择   | 当前开发基线 | `examples/chatbot/DeepSeek.ts`、`test/agent/openai-responses.test.ts`                                                                                               | 确认隐式换模型的调用将收到错误 |
+| M1.1 明确请求选择   | 当前开发基线 | `examples/chatbot/{DeepSeek,DeepSeek.test}.ts`、`test/agent/openai-responses.test.ts`                                                                               | 确认隐式换模型的调用将收到错误 |
 | M1.2 收拢连接配置   | M1.1         | `examples/chatbot/{DeepSeek,Run}.ts`、`examples/chatbot/README.md`、`examples/mixed-runtime/WebRuntime.ts`、`examples/long-task/{Live,CapacityProbe}.ts` 和相关测试 | 确认非法配置的启动错误和默认值 |
 | M1.3 验证注册与恢复 | M1.2         | `test/agent/{llm,openai-responses,context-usage,long-task-live,capacity-probe}.test.ts`、`test/architecture/dependencies.test.ts`                                   | 沿用现有接口与交互             |
 
@@ -19,13 +19,58 @@
 
 ## M1.1 在发送前检查模型冲突
 
-- [ ] 以当前开发基线运行本地 HTTP 替身，先复现声明 `m-a/low` 却发送 `m-b/low` 或 `m-a/high`。记录 generate 和 stream 各自的请求数。
-- [ ] 在范围表中的 DeepSeek 工厂和 Responses 测试增加检查。读取调用上下文中的 `OpenAiLanguageModel.Config`，比较实际生效的模型和推理档位。覆盖冲突时返回可处理的 `LlmError`，只报告字段名。允许同值覆盖和单独设置输出上限。
-- [ ] 单测覆盖缺省、off、合法档位、非法档位、冲突覆盖、只覆盖 reasoning 其他字段、并发调用。确保浅合并不会悄悄抹去已选档位。
-- [ ] 通过真实 `Llm.generate` 和 `Llm.stream` 请求本地 Responses 服务。核对接收的 JSON。发生冲突时，服务端没有收到请求，Session 没有新增成功用量。显式切换请求模型后旧前缀失效。
-- [ ] 对照同一场景修改前后的 HTTP 发送次数。正常单次调用基线为一次，超过一次即失败。冲突调用从一次降为零，任何发送均失败。
+### 校验放在哪里
 
-离线原型已复现问题。每种冲突在现有 generate 和 stream 路径各发送一次，加入口校验后均为零。只改输出上限时各发送一次。测试替身返回 HTTP 400 以终止请求，成功响应和 Session 记录仍待验证。
+[DeepSeek 工厂](../examples/chatbot/DeepSeek.ts)每次解析模型时校验一次。沿用 `LlmRequest` 和 `LlmProvider`，不改 AgentLoop、用量指纹和 Session 格式。调用方要换模型或档位时，直接改请求，这样预算和用量校验也能看到新选择。
+
+`@effect/ai-openai@4.1.4` 的 `OpenAiLanguageModel.make` 在 generateText 和 streamText 执行时才读取 Config。它先放入模型名和工厂配置，最后浅合并当前上下文的 Config。单独传 `reasoning.summary` 会替换整个 `reasoning`。上一次原型只比较有值的覆盖项，会漏掉显式传入的 `undefined`。
+
+1. 保留现有 Schema。请求缺省或为 `off` 时使用 `none`，接受 `none | low | high | max`。非法档位沿用现有错误路径。
+2. 在解码成功后、调用 `OpenAiLanguageModel.make` 前读取当前调用的 Config。注册时只捕获客户端。流式调用在消费流时执行检查。
+3. 按 SDK 的顺序计算模型和档位。先检查模型，再检查档位。冲突只报告字段名，不附加配置、凭据或 `reason`。这样上下文管理不会把它当作窗口溢出或输出超限。
+4. 通过后将原始工厂配置交给 SDK。其余参数仍由 SDK 处理。不要回写 Config、修改请求或自行重试。
+
+下面是放入 provider 的核心片段。这里的 `effort` 已通过 Schema 解码。
+
+```ts
+const config = { store: false, reasoningModel: false, reasoning: { effort } }
+const overrides = yield * Effect.serviceOption(OpenAiLanguageModel.Config)
+const effective = { model, ...config, ...Option.getOrUndefined(overrides) }
+
+if (effective.model !== model) {
+  return yield * new LlmError({ message: "DeepSeek override conflicts with model" })
+}
+if (effective.reasoning?.effort !== effort) {
+  return yield * new LlmError({ message: "DeepSeek override conflicts with reasoning.effort" })
+}
+return yield * OpenAiLanguageModel.make({ model, config }).pipe(
+  Effect.provideService(OpenAiClient.OpenAiClient, client)
+)
+```
+
+### 预期行为
+
+下表固定请求为 `m-a/low`。HTTP 次数按每次 generate 或 stream 单独计数。
+
+| 调用上下文中的覆盖                                                              | 预期结果                               | HTTP 次数 |
+| ------------------------------------------------------------------------------- | -------------------------------------- | --------- |
+| 无覆盖，或同值 `model: "m-a"`                                                   | 保持 `m-a/low`                         | 1         |
+| `max_output_tokens: 42`                                                         | 保持模型和档位，传递上限               | 1         |
+| `reasoning: { effort: "low", summary: "auto" }`                                 | 保持档位，传递 summary                 | 1         |
+| `model: "m-b"` 或显式 `model: undefined`                                        | model 冲突                             | 0         |
+| `reasoning: { effort: "high" }`                                                 | reasoning.effort 冲突                  | 0         |
+| `reasoning: { summary: "auto" }`、`reasoning: {}` 或显式 `reasoning: undefined` | 原档位消失，报告 reasoning.effort 冲突 | 0         |
+
+对缺省档位也要求发送明确的 `none`。省略这个字段会把行为交给网关默认值。M1.1 只检查模型名和推理档位，不保证任意 SDK 配置或 HTTP 中间件改写后的整个请求都能由指纹表示。
+
+### 先复现，再验收
+
+离线探针已在两个调用入口复现模型被替换、档位被替换及字段消失。按合并结果检查后，冲突请求从每次一次降为零，同档位加 summary 和单独改输出上限仍各发送一次。探针使用模拟传输并返回 HTTP 400，只证明发送次数和请求体。以下成功路径及持久化行为留到实现时验证。
+
+- [ ] 在 `examples/chatbot/DeepSeek.test.ts` 用本地 Responses 服务先写失败用例。SDK 是 chatbot 工作区的依赖，测试从该工作区导入 `OpenAiLanguageModel.withConfigOverride`，无需增加根依赖。用真实 `Llm.generate` 和 `Llm.stream` 消费结果，分别返回 JSON 和 SSE，核对请求体、次数、错误字段及成功响应。
+- [ ] 修改工厂，跑通表中用例及所有合法、非法档位。先构造流，再给消费流的 Effect 注入覆盖。并发运行一条冲突请求和一条正常请求，服务端只应收到正常请求。
+- [ ] 使用 AgentLoop 触发一次冲突，断言无出站请求、无工具执行、无新增成功用量。保持提示词和工具不变，显式切换模型或档位，分别断言 `requestPrefix` 摘要改变。旧用量跨会话复用的验证留到 M1.3。
+- [ ] 回归 [Responses 工具调用](../test/agent/openai-responses.test.ts)，保持两次请求、一次工具执行。运行 `bun test examples/chatbot/DeepSeek.test.ts test/agent/{openai-responses,llm,context-usage}.test.ts` 和 `bun run check-types`。合并前评审 summary 单独覆盖时的报错行为。
 
 ## M1.2 复用配置和客户端
 
