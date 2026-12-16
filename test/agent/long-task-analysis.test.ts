@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
+import { Effect } from "effect"
 import { analyze, readTrace } from "../../examples/long-task/Analyze.ts"
+import { runOffline } from "../../examples/long-task/Offline.ts"
 
 const header = "request,status,kind,source,full,estimate,input,output,ms"
 
@@ -57,4 +59,36 @@ test("the six matching log increments explain the same absolute error in both ru
   expect(errors(later)).toEqual(errors(earlier))
   const logs = (await load("-c44")).filter((row) => row.source === "hybrid" && row.request >= 6)
   expect(analyze(logs).stats).toMatchObject({ n: 14, estimated: 120834, input: 81635 })
+})
+
+test("raw log bytes alone exceed the entire measured input growth in all 14 C4.4 log increments", async () => {
+  const csv = await Bun.file(new URL("../../docs/long-task-deepseek-flash-c44.csv", import.meta.url)).text()
+  const main = readTrace(csv).samples.filter((row) => row.kind === "main")
+  const { prompts } = await Effect.runPromise(runOffline({ mode: "original" }))
+  expect(prompts).toHaveLength(main.length)
+  const totals = { reads: 0, body: 0, escaping: 0, other: 0, input: 0 }
+  for (const [index, row] of main.entries()) {
+    // The offline task follows the same main steps. The first request after each summary has no shared prefix.
+    if (row.request < 6 || row.source !== "hybrid") continue
+    const message = prompts[index]?.content.at(-1)
+    const part = message?.role === "tool" ? message.content.at(-1) : undefined
+    if (part?.type !== "tool-result" || typeof part.result !== "string" || row.prefix === undefined) {
+      throw new Error(`Missing log or measured prefix for request ${row.request}`)
+    }
+    expect(part.result).toEndWith(`inspected=${index - 4}`)
+    const body = Buffer.byteLength(part.result)
+    const escaping = Buffer.byteLength(JSON.stringify(part.result)) - 2 - body
+    const other = row.estimate - row.prefix - body - escaping
+    const input = row.input - row.prefix
+    expect(body).toBeGreaterThan(input)
+    if (row.request === 11) {
+      expect({ body, escaping, other, input }).toEqual({ body: 3329, escaping: 64, other: 589, input: 1206 })
+    }
+    totals.reads++
+    totals.body += body
+    totals.escaping += escaping
+    totals.other += other
+    totals.input += input
+  }
+  expect(totals).toEqual({ reads: 14, body: 46988, escaping: 896, other: 8252, input: 16937 })
 })
