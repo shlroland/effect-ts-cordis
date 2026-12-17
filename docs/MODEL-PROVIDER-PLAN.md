@@ -2,7 +2,7 @@
 
 目标是让宿主选定的模型和推理档位贯穿预算检查、前缀校验和 HTTP 请求。Chatbot、混合运行时和长任务继续使用 Effect AI 的 Responses 客户端。
 
-M1.1 至 M1.2.4.3 已完成。下一步 M1.2.4.4 验证模型引用迁移的兼容性并更新 ADR，再进入 M1.3 的注册与恢复验证。
+M1.1 至 M1.2.4.4 已完成。模型引用和兼容性决策见 [ADR 0009](adr/0009-model-reference.md)。下一步 M1.3 先验证注册与插件卸载，再验证在途请求、会话恢复和长任务。
 
 | 步骤                | 依赖         | 改动范围                                                                                                                          | 合并前评审                     |
 | ------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
@@ -137,7 +137,7 @@ M1.1 至 M1.2.4.3 已完成。下一步 M1.2.4.4 验证模型引用迁移的兼�
 - [x] M1.2.4.1 从 `@etsc/agent-runtime` 导出 [Provider.Id](../packages/agent-runtime/src/Provider.ts)、[Model.Id 和 Model.Ref](../packages/agent-runtime/src/Model.ts)。[测试](../test/agent/model.test.ts)覆盖两种 ID 互斥、配置解码和 JSON 往返。
 - [x] M1.2.4.2 注册表使用 `Provider.Id`。Agents、AgentLoop 和 Llm 传递 `Model.Ref`。工厂接收 `Model.Id` 和可选的推理档位。同步更新仓库内直接依赖这些接口的调用点，保持每次提交可编译。
 - [x] M1.2.4.3 Chatbot 和 Headless 宿主创建 Agent。原生 Agent 固定使用创建时的模型引用副本，终端调用 `Terminal.run(agent)`。[Web 宿主](../examples/mixed-runtime/WebRuntime.ts) 注册默认模型的路由，[Web Agent](../examples/mixed-runtime/WebAgent.ts) 在每轮开始时读取 DSH 选择，保留 DSH 的会话和取消机制。
-- [ ] M1.2.4.4 验证会话记录、用量指纹和上下文压缩的兼容性，更新 ADR。
+- [x] M1.2.4.4 [迁移回归](../test/agent/model-compat.test.ts)在旧版 JSONL 上验证两轮前缀、缓存计量、独立摘要模型和压缩后重新打开会话。与 `717bbfa` 对照的两个窗口下，调用顺序、可见历史、计量结果和续聊指纹均一致，见 [ADR 0009](adr/0009-model-reference.md)。
 
 已有品牌 ID 时用 `Model.Ref.make({ providerId, id })`。TypeScript 会拒绝把两种 ID 传反。手写配置可用 `Model.make({ providerId: "company", id: "internal-model" })`。从外部读取未知值时用 `Schema.decodeUnknownEffect(Model.Ref)`，让解码错误保留在 Effect 错误通道。
 
@@ -147,7 +147,7 @@ M1.1 至 M1.2.4.3 已完成。下一步 M1.2.4.4 验证模型引用迁移的兼�
 
 ## M1.3 验证运行时边界
 
-- [ ] M1.2.4 通过后，记录同名冲突、注销、新请求和恢复会话的基线。变更范围限定在表中测试。
+- [ ] 记录同名冲突、注销、新请求和恢复会话的基线。变更范围限定在表中测试。
 - [ ] 通过 TOML 加载本地 Provider 插件，使用空 ConfigProvider 跑通对话和摘要两条路径，验证卸载后新请求无法命中旧路由。
 - [ ] 固化[注册生命周期实验](MODEL-PROVIDER-RESEARCH.md)。覆盖不同 App 隔离、重名失败保留原绑定、注销后重新注册、延迟消费流。检查 runtime 未直接引入具体 SDK。
 - [ ] 暂停本地 HTTP 流，分别关闭注册 Scope 和请求 Scope。前者应阻止新调用，后者应中断在途请求。核对已输出内容和已执行工具没有被重放。
