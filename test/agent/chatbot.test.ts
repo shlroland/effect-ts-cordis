@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 
-async function run(entry: string, env: Record<string, string>, input: string) {
-  const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, entry)], {
+async function run(entry: string, env: Record<string, string>, input: string, ...args: Array<string>) {
+  const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, entry), ...args], {
     env: { PATH: process.env.PATH, ...env },
     stdin: new Blob([input]),
     stdout: "pipe",
@@ -17,9 +17,16 @@ async function run(entry: string, env: Record<string, string>, input: string) {
   return { code, stdout, stderr }
 }
 
-test("a host can chat without DeepSeek and release its agent on /exit", async () => {
-  const result = await run("fixtures/local-chat.ts", {}, "one\ntwo\n/exit\nignored\n")
-  expect(result).toEqual({ code: 0, stdout: "demo turn 1\ndemo turn 2\n", stderr: "" })
+test("the host can continue the same conversation after /exit or EOF", async () => {
+  for (const input of ["one\ntwo\n/exit\nignored\n", "one\ntwo\n"]) {
+    const result = await run("fixtures/local-chat.ts", {}, input, "--follow-up")
+    expect(result).toEqual({ code: 0, stdout: "demo turn 1\ndemo turn 2\nHost> demo turn 3\n", stderr: "" })
+  }
+}, 25000)
+
+test("a failed piped turn returns the error and leaves the agent available to the host", async () => {
+  const result = await run("fixtures/local-chat.ts", {}, "one\nignored\n", "--fail-first", "--follow-up")
+  expect(result).toEqual({ code: 1, stdout: "Host> demo turn 2\n", stderr: "Test provider unavailable\n" })
 }, 15000)
 
 test("the default CLI validates configuration before sending and uses the configured Responses gateway", async () => {

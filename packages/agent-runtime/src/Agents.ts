@@ -3,6 +3,7 @@ import { EventFeed } from "@etsc/event"
 import { Effect, Exit, Scope, Semaphore } from "effect"
 import { AgentLoop, type RunTurnOptions } from "./AgentLoop.ts"
 import { type AgentDriver, AgentError, makeAgentLoopDriver } from "./AgentLoopDriver.ts"
+import type * as Model from "./Model.ts"
 import type { RuntimeEvent } from "./RuntimeEvent.ts"
 import { type Session, SessionManager } from "./Session.ts"
 
@@ -18,6 +19,8 @@ export type CreateAgentOptions = Pick<RunTurnOptions, "model" | "maxSteps"> & {
 
 export interface Agent extends AgentDriver {
   readonly id: Session["id"]
+  /** The model selection captured when the host created this agent. */
+  readonly model: Model.Ref
   readonly session: Session
   readonly events: EventFeed.Subscriber<RuntimeEvent>
   readonly dispose: Effect.Effect<void>
@@ -49,7 +52,8 @@ export const agentsPlugin = () =>
             if (isScopeClosed(owner) || isScopeClosed(pluginScope)) {
               return yield* new AgentError({ message: "Cannot create an agent in a closed scope" })
             }
-            const { sessionId, eventCapacity = 256, ...selection } = options
+            const { sessionId, eventCapacity = 256, model: selected, ...limits } = options
+            const model = Object.freeze({ ...selected })
             if (!Number.isSafeInteger(eventCapacity) || eventCapacity < 1) {
               return yield* new AgentError({ message: "eventCapacity must be a positive safe integer" })
             }
@@ -72,11 +76,12 @@ export const agentsPlugin = () =>
               scope,
               session.id,
               publisher,
-              (turn) => loop.runTurn({ ...selection, session, publisher, ...turn })
+              (turn) => loop.runTurn({ ...limits, model, session, publisher, ...turn })
             )
             const agent: Agent = {
               ...driver,
               id: session.id,
+              model,
               session,
               events: Object.freeze({ open: feed.open, subscribe: feed.subscribe }),
               dispose: Scope.close(scope, Exit.void)

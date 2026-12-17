@@ -2,6 +2,8 @@
 
 两个示例都让 Agent 调用一次 `sample_tests`，再让模型根据工具结果回答。模型和测试数据都在[本地模拟](Task.ts)，无需 API 密钥、网络服务或 DSH。示例中的「2 通过、1 失败」来自固定数据，不会执行仓库测试。
 
+[registerTask](Task.ts) 注册示例工具和本地 Provider，返回 `Model.Ref`。两个宿主分别调用 `agents.create({ model })`，决定 Agent 的存活时间。连接关闭后，宿主仍可使用同一 Agent。
+
 在仓库根目录安装依赖后运行。
 
 ```sh

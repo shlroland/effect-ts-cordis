@@ -29,11 +29,11 @@ interface FactoryOptions {
   readonly dataService: SessionDataService
   readonly selection: ProjectionHandle<DshAgent.ModelSelectionProjectionState>
   readonly modelDirectory: DshLlm.LlmRuntime
-  readonly model: string
+  readonly defaultModel: Model.Ref
 }
 
 function makeWebAgent(
-  { dsh, registry, sessions, loop, selection, modelDirectory, model }: FactoryOptions,
+  { dsh, registry, sessions, loop, selection, modelDirectory, defaultModel }: FactoryOptions,
   owner: Owner,
   session: DshSession,
   options: DshAgent.AgentOptions
@@ -86,6 +86,7 @@ function makeWebAgent(
     const currentTurn = registry.turnBoundaryOf(session).lastTurn + 1
     const position = { turn: currentTurn, step: 1 }
     const route = agent.model.current()
+    const modelId = route === undefined ? defaultModel.id : Model.Id.make(route.model)
     const attemptId = dsh.messages.LlmAttemptId(`${session.id}:${currentTurn}:etsc`)
     const abort = new AbortController()
     const stream = new dsh.messages.AssistantStreamAccumulator()
@@ -124,7 +125,7 @@ function makeWebAgent(
               ...position,
               message: dsh.messages.createAssistantMessage({
                 content: [...(event.content ?? [{ type: "text", text: event.text }])],
-                source: { provider: route?.provider ?? "deepseek-official", model: route?.model ?? model }
+                source: { provider: route?.provider ?? "deepseek-official", model: modelId }
               }),
               stream: [...stream.snapshot()],
               ...(event.interrupted ? { interrupted: true } : {})
@@ -162,14 +163,14 @@ function makeWebAgent(
             let reasoningEffort = route?.reasoningEffort
             if (reasoningEffort === undefined && route !== undefined) {
               const info = yield* Effect.tryPromise((signal) =>
-                modelDirectory.resolveModelInfo(route.provider, route.model, signal)
+                modelDirectory.resolveModelInfo(route.provider, modelId, signal)
               )
               reasoningEffort = info.reasoning?.defaultEffort
             }
             yield* loop.runTurn({
-              model: Model.make({
-                providerId: "deepseek",
-                id: route?.model ?? model,
+              model: route === undefined ? defaultModel : Model.Ref.make({
+                providerId: defaultModel.providerId,
+                id: modelId,
                 ...(reasoningEffort === undefined ? {} : { reasoningEffort })
               }),
               session: { ...native, append },

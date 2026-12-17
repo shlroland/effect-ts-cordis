@@ -1,4 +1,4 @@
-import { type Agents, type CreateAgentOptions, type OutputDelta, withOutput } from "@etsc/agent-runtime"
+import { type Agent, type OutputDelta, withOutput } from "@etsc/agent-runtime"
 import { Effect, Result, Schema, Stream } from "effect"
 import { createInterface } from "node:readline"
 
@@ -69,16 +69,11 @@ export const chatInTerminal = Effect.fnUntraced(function*<E extends { readonly m
   )
 })
 
-export const chatWithAgent = Effect.fnUntraced(
-  function*(agents: typeof Agents.Service, selection: CreateAgentOptions) {
-    const agent = yield* agents.create(selection)
-    yield* chatInTerminal(
-      `Chatting with ${selection.model.id} (session ${agent.session.id})`,
-      (text, onOutput) => agent.send(text).pipe(withOutput(onOutput))
-    )
-  },
-  Effect.scoped
-)
+export const run = (agent: Pick<Agent, "id" | "model" | "send">) =>
+  Effect.scoped(chatInTerminal(
+    `Chatting with ${agent.model.id} (session ${agent.id})`,
+    (text, onOutput) => agent.send(text).pipe(withOutput(onOutput))
+  ))
 
 export function reportChatbotError(error: unknown) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)

@@ -9,7 +9,7 @@ import {
   agentLoopPlugin,
   Llm,
   llmPlugin,
-  Provider,
+  Model,
   SessionManager,
   sessionManagerPlugin,
   systemPromptPlugin,
@@ -54,7 +54,8 @@ export const nativeWebRuntime = (installAnchor: string) => {
     const llm = yield* Llm
     const modelDirectory = yield* DshLlm
     const { model, provider } = yield* deepSeek
-    yield* llm.registerProvider(Provider.Id.make("deepseek"), provider)
+    const defaultModel = Model.make({ providerId: "deepseek", id: model })
+    yield* llm.registerProvider(defaultModel.providerId, provider)
     const selection = yield* Effect.acquireRelease(
       Effect.promise(() => projections.register(dsh.agents.modelSelectionProjectionDefinition)),
       (handle) => Effect.promise(() => handle.dispose())
@@ -68,7 +69,7 @@ export const nativeWebRuntime = (installAnchor: string) => {
       dataService,
       selection,
       modelDirectory,
-      model
+      defaultModel
     })
     yield* Effect.acquireRelease(
       Effect.sync(() => registry.setFactory(factory)),

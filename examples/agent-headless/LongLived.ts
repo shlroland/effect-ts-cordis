@@ -3,7 +3,7 @@ import { Approval, Permission, permissionsPlugin } from "@etsc/agent-permissions
 import { AgentError, Agents, memorySessionPersistencePlugin, plugin as runtime } from "@etsc/agent-runtime"
 import { App, Plugin } from "@etsc/core"
 import { Console, Effect, Stream } from "effect"
-import { createAgent, printEvent, type Render, task } from "./Task.ts"
+import { printEvent, registerTask, type Render, task } from "./Task.ts"
 
 type Decide = (request: PendingApproval) => Effect.Effect<"allow-once" | "reject">
 
@@ -18,7 +18,9 @@ export const runLongLived = (render: Render, decide: Decide) =>
     ))
     yield* app.registry.get(Permission)
     const approval = yield* app.registry.get(Approval)
-    const agent = yield* createAgent(app)
+    const model = yield* registerTask(app)
+    const agents = yield* app.registry.get(Agents)
+    const agent = yield* agents.create({ model })
 
     // The first window closes while the tool is waiting for a decision.
     const submission = yield* Effect.scoped(Effect.gen(function*() {
@@ -31,7 +33,6 @@ export const runLongLived = (render: Render, decide: Decide) =>
       return submitted
     }))
 
-    const agents = yield* app.registry.get(Agents)
     const live = yield* agents.get(agent.id)
     if (!live) return yield* new AgentError({ message: "Agent closed during reconnect" })
 

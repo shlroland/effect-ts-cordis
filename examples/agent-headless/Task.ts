@@ -1,12 +1,12 @@
 import type { AgentEvent } from "@etsc/agent-headless"
-import { Agents, Llm, Model, Tools } from "@etsc/agent-runtime"
+import { Llm, Model, Tools } from "@etsc/agent-runtime"
 import type { App } from "@etsc/core"
 import { Console, Effect, Schema, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 
 export const task = "Run the sample tests and summarize the result."
 
-export const createAgent = Effect.fnUntraced(function*(app: App.Launched) {
+export const registerTask = Effect.fnUntraced(function*(app: App.Launched) {
   const tools = yield* app.registry.get(Tools)
   yield* tools.register({
     name: "sample_tests",
@@ -41,8 +41,7 @@ export const createAgent = Effect.fnUntraced(function*(app: App.Launched) {
   })
   const ref = Model.make({ providerId: "local", id: "demo" })
   yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
-  const agents = yield* app.registry.get(Agents)
-  return yield* agents.create({ model: ref })
+  return ref
 })
 
 export type Render = (event: AgentEvent) => Effect.Effect<void>

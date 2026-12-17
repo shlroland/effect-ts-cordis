@@ -2,7 +2,7 @@
 
 目标是让宿主选定的模型和推理档位贯穿预算检查、前缀校验和 HTTP 请求。Chatbot、混合运行时和长任务继续使用 Effect AI 的 Responses 客户端。
 
-M1.1 至 M1.2.3 已完成。M1.2.4 先统一模型引用，再进入 M1.3 的注册与恢复验证。
+M1.1 至 M1.2.4.3 已完成。下一步 M1.2.4.4 验证模型引用迁移的兼容性并更新 ADR，再进入 M1.3 的注册与恢复验证。
 
 | 步骤                | 依赖         | 改动范围                                                                                                                          | 合并前评审                     |
 | ------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
@@ -103,11 +103,11 @@ M1.1 至 M1.2.3 已完成。M1.2.4 先统一模型引用，再进入 M1.3 的注
 
 ### 提交顺序
 
-| 顺序                   | 提交范围                                                                                                        | 合入条件                                                                                          |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| M1.2.1 配置与工厂      | `DeepSeek.ts`、`DeepSeek.test.ts` 和 README。先复现无效配置仍能发请求，再实现分字段校验并提取 `makeProvider`    | 无效配置不创建客户端，不发送请求，不泄露原值。正常配置保持 M1.1 行为和客户端复用                  |
-| M1.2.2 自定义 Provider | 在 `examples/chatbot/` 提取通用终端入口。接收已有的 `Agents` 服务和显式模型选择，保留默认 `runChatbot(profile)` | 使用空 ConfigProvider 和本地模型完成两轮终端对话。原 DeepSeek 入口仍能通过本地 HTTP 服务收发消息  |
-| M1.2.3 Web 启动与回归  | 修改 `WebRuntime.ts` 的配置和注册错误处理。复验终端、Web、长任务与容量探针                                      | 保留无 Key 的帮助命令。配置错误报告字段且不会就绪，调用计数与基线一致。通过全仓检查后统一模型引用 |
+| 顺序                   | 提交范围                                                                                                     | 合入条件                                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| M1.2.1 配置与工厂      | `DeepSeek.ts`、`DeepSeek.test.ts` 和 README。先复现无效配置仍能发请求，再实现分字段校验并提取 `makeProvider` | 无效配置不创建客户端，不发送请求，不泄露原值。正常配置保持 M1.1 行为和客户端复用                  |
+| M1.2.2 自定义 Provider | 在 `examples/chatbot/` 提取通用终端入口。保留默认 `runChatbot(profile)`，终端接口在 M1.2.4.3 调整            | 使用空 ConfigProvider 和本地模型完成两轮终端对话。原 DeepSeek 入口仍能通过本地 HTTP 服务收发消息  |
+| M1.2.3 Web 启动与回归  | 修改 `WebRuntime.ts` 的配置和注册错误处理。复验终端、Web、长任务与容量探针                                   | 保留无 Key 的帮助命令。配置错误报告字段且不会就绪，调用计数与基线一致。通过全仓检查后统一模型引用 |
 
 ### 验收清单
 
@@ -128,7 +128,7 @@ M1.1 至 M1.2.3 已完成。M1.2.4 先统一模型引用，再进入 M1.3 的注
 
 同一路由只注册一次。将客户端资源绑定到注册方的作用域，先取得资源再注册。注销会阻止新的解析，在途请求的中断仍由请求方管理。供应商要拒绝不支持的选择，避免实际请求和用量指纹不一致。通用 `Llm` 无法自行检查任意 SDK 发出的 HTTP 内容。支持对话和摘要时分别验证 streamText 和 generateText，工具执行继续交给 AgentLoop。
 
-[Run.ts](../examples/chatbot/Run.ts) 保留 `runChatbot(profile)` 作为 DeepSeek 默认入口。[chatWithAgent](../examples/chatbot/Terminal.ts) 接收已启动应用的 `Agents` 服务和 `CreateAgentOptions`。它在自己的 Scope 中创建 Agent，退出时释放该 Agent。宿主继续管理应用和 Provider。已用空 ConfigProvider 和本地模型验证连续两轮对话、退出和资源释放，见[终端回归测试](../test/agent/chatbot.test.ts)。
+[Run.ts](../examples/chatbot/Run.ts) 保留 `runChatbot(profile)` 作为 DeepSeek 默认入口。[Terminal.run(agent)](../examples/chatbot/Terminal.ts) 只使用已有 Agent 的 ID、模型引用和发送方法。退出终端时关闭输入接口，宿主管理 Agent 和 Provider 的作用域。[终端回归测试](../test/agent/chatbot.test.ts)验证了 `/exit`、EOF 及非交互式请求失败后宿主仍能继续同一会话。
 
 2026-12-17 在 `fffbba0` 上用临时本地插件和空 ConfigProvider 验证了 TOML 装配、Agent.send 流式回复、Llm.generate 非流式回复、重复路由拒绝和自定义档位错误。原型通过类型检查。未使用外部模型。M1.3 将不依赖 DeepSeek 的插件路径纳入回归。
 
@@ -136,7 +136,7 @@ M1.1 至 M1.2.3 已完成。M1.2.4 先统一模型引用，再进入 M1.3 的注
 
 - [x] M1.2.4.1 从 `@etsc/agent-runtime` 导出 [Provider.Id](../packages/agent-runtime/src/Provider.ts)、[Model.Id 和 Model.Ref](../packages/agent-runtime/src/Model.ts)。[测试](../test/agent/model.test.ts)覆盖两种 ID 互斥、配置解码和 JSON 往返。
 - [x] M1.2.4.2 注册表使用 `Provider.Id`。Agents、AgentLoop 和 Llm 传递 `Model.Ref`。工厂接收 `Model.Id` 和可选的推理档位。同步更新仓库内直接依赖这些接口的调用点，保持每次提交可编译。
-- [ ] M1.2.4.3 梳理 Chatbot、Headless 和 Web 的模型选择与作用域，将终端交互提取为 `Terminal.run(agent)`。
+- [x] M1.2.4.3 Chatbot 和 Headless 宿主创建 Agent。原生 Agent 固定使用创建时的模型引用副本，终端调用 `Terminal.run(agent)`。[Web 宿主](../examples/mixed-runtime/WebRuntime.ts) 注册默认模型的路由，[Web Agent](../examples/mixed-runtime/WebAgent.ts) 在每轮开始时读取 DSH 选择，保留 DSH 的会话和取消机制。
 - [ ] M1.2.4.4 验证会话记录、用量指纹和上下文压缩的兼容性，更新 ADR。
 
 已有品牌 ID 时用 `Model.Ref.make({ providerId, id })`。TypeScript 会拒绝把两种 ID 传反。手写配置可用 `Model.make({ providerId: "company", id: "internal-model" })`。从外部读取未知值时用 `Schema.decodeUnknownEffect(Model.Ref)`，让解码错误保留在 Effect 错误通道。

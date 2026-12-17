@@ -48,7 +48,7 @@ name = "@etsc/session-persistence-jsonl"
 config = { root = ".etsc/sessions" }
 ```
 
-启动时会打印 Session ID。退出后带上同一个 ID 即可继续。
+交互式终端启动时会打印模型名和 Session ID。退出后带上同一个 ID 即可继续。
 
 ```sh
 bun run examples/chatbot/Run.ts <session-id>
@@ -56,16 +56,24 @@ bun run examples/chatbot/Run.ts <session-id>
 
 ## 使用自己的 Provider
 
-在已经启动的应用中，从 [Terminal.ts](Terminal.ts) 导入 `chatWithAgent`。宿主提供 `Agents` 服务和模型选择。从 `@etsc/agent-runtime` 导入 `Agents`、`Llm` 和 `Model`。以下片段假设 `provider` 是你创建的 `LlmProvider`。
+宿主选择模型并创建 Agent，然后把 Agent 交给 [Terminal.run](Terminal.ts)。下面的函数使用已启动的应用提供的服务，调用方传入自定义 Provider。
 
 ```ts
-const llm = yield * launched.registry.get(Llm)
-const agents = yield * launched.registry.get(Agents)
-const model = Model.make({ providerId: "internal", id: "demo" })
-yield * llm.registerProvider(model.providerId, provider)
-yield * chatWithAgent(agents, { model })
+import { type Agents, type Llm, type LlmProvider, Model } from "@etsc/agent-runtime"
+import { Effect } from "effect"
+import * as Terminal from "./Terminal.ts"
+
+const chat = Effect.fnUntraced(
+  function*(llm: typeof Llm.Service, agents: typeof Agents.Service, provider: LlmProvider) {
+    const model = Model.make({ providerId: "internal", id: "demo" })
+    yield* llm.registerProvider(model.providerId, provider)
+    const agent = yield* agents.create({ model })
+    yield* Terminal.run(agent)
+  },
+  Effect.scoped
+)
 ```
 
-如果 profile 插件已注册 `internal`，可以直接调用 `chatWithAgent`。它不会读取 DeepSeek 配置。退出终端时只释放本次对话的 Agent，应用和注册由宿主管理。
+如果 profile 插件已注册 `internal`，省略注册步骤即可。终端只读取 `agent.id`、`agent.model` 和 `agent.send`。输入 `/exit` 或发送 EOF 时，终端关闭输入接口。上例随后退出宿主作用域，释放 Agent 和本次注册。长驻应用可以在外层作用域创建 Agent，终端返回后继续用 `agent.send` 发送消息。
 
 [本地示例](../../test/agent/fixtures/local-chat.ts) 使用内存模型，无需 API Key。运行 `bun test/agent/fixtures/local-chat.ts`，输入两行文字可查看同一会话的轮次。

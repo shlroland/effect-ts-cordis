@@ -1,13 +1,15 @@
 import { attach } from "@etsc/agent-headless"
-import { memorySessionPersistencePlugin, plugin as runtime } from "@etsc/agent-runtime"
+import { Agents, memorySessionPersistencePlugin, plugin as runtime } from "@etsc/agent-runtime"
 import { App, Plugin } from "@etsc/core"
 import { Effect, Fiber, Stream } from "effect"
-import { createAgent, printEvent, type Render, task } from "./Task.ts"
+import { printEvent, registerTask, type Render, task } from "./Task.ts"
 
 export const runOneShot = (render: Render) =>
   Effect.scoped(Effect.gen(function*() {
     const app = yield* App.launch(Plugin.mergeAll(memorySessionPersistencePlugin(), runtime()))
-    const agent = yield* createAgent(app)
+    const model = yield* registerTask(app)
+    const agents = yield* app.registry.get(Agents)
+    const agent = yield* agents.create({ model })
     const connection = yield* attach(agent)
     const reader = yield* Effect.forkScoped(Stream.runForEach(connection.events, render))
     const submission = yield* agent.submit(task)

@@ -35,6 +35,8 @@ const start = Effect.fnUntraced(
 
 `Model.make` accepts plain strings. Use `Model.Ref.make` with existing `Provider.Id` and `Model.Id` values so TypeScript can catch swapped IDs. The runtime resolves the route and passes the model ID and optional reasoning effort to its provider. Omit the effort to use the provider default.
 
+`agents.create` captures a frozen copy of the selection as `agent.model`. Each turn uses that selection even if the caller later edits its input. The scope that created the agent owns its lifetime. A terminal or headless connection can close while the host keeps the agent running.
+
 ## Live output
 
 Each Agent owns a scoped event feed. `yield* agent.events.subscribe` registers one reader immediately. It receives future `RuntimeEvent` values across turns, including scheduling updates, claimed inputs, text and reasoning deltas, committed turn boundaries, tool calls and assistant messages. A failed boundary write emits `turn-error`. Correlate tools by `turnId`, `step` and `callId`. The submitter's `withOutput` callback still runs. Use one output path per view to avoid duplicate rendering.

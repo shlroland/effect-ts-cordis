@@ -39,7 +39,11 @@ test("agents keep model and effort together across refreshes and provider resolu
             { type: "text-delta", id: "reply", delta: `${id}/${options?.reasoningEffort}` }
           ]))
       }))
-    const agent = yield* agents.create({ model: ref })
+    const input = { ...ref }
+    const agent = yield* agents.create({ model: input })
+    input.id = Model.Id.make("changed")
+    expect(agent.model).toStrictEqual(ref)
+    expect(Object.isFrozen(agent.model)).toBe(true)
     expect(yield* agent.send("Hello")).toBe("internal/high")
   })))
 })
