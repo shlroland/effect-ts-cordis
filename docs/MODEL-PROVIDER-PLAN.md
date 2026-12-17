@@ -2,7 +2,7 @@
 
 目标是让宿主选定的模型和推理档位贯穿预算检查、前缀校验和 HTTP 请求。Chatbot、混合运行时和长任务继续使用 Effect AI 的 Responses 客户端。
 
-M1.1 至 M1.2.4.4 已完成。模型引用和兼容性决策见 [ADR 0009](adr/0009-model-reference.md)。下一步 M1.3 先验证注册与插件卸载，再验证在途请求、会话恢复和长任务。
+M1.1 至 M1.3.1 已完成。模型引用和兼容性决策见 [ADR 0009](adr/0009-model-reference.md)。下一步 M1.3.2 验证不同应用的路由隔离、同名注册和延迟消费流。
 
 | 步骤                | 依赖         | 改动范围                                                                                                                          | 合并前评审                     |
 | ------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
@@ -130,7 +130,7 @@ M1.1 至 M1.2.4.4 已完成。模型引用和兼容性决策见 [ADR 0009](adr/0
 
 [Run.ts](../examples/chatbot/Run.ts) 保留 `runChatbot(profile)` 作为 DeepSeek 默认入口。[Terminal.run(agent)](../examples/chatbot/Terminal.ts) 只使用已有 Agent 的 ID、模型引用和发送方法。退出终端时关闭输入接口，宿主管理 Agent 和 Provider 的作用域。[终端回归测试](../test/agent/chatbot.test.ts)验证了 `/exit`、EOF 及非交互式请求失败后宿主仍能继续同一会话。
 
-2026-12-17 在 `fffbba0` 上用临时本地插件和空 ConfigProvider 验证了 TOML 装配、Agent.send 流式回复、Llm.generate 非流式回复、重复路由拒绝和自定义档位错误。原型通过类型检查。未使用外部模型。M1.3 将不依赖 DeepSeek 的插件路径纳入回归。
+2026-12-17 在 `fffbba0` 上用临时本地插件和空 ConfigProvider 验证了 TOML 装配、Agent.send 流式回复、Llm.generate 非流式回复、重复路由拒绝和自定义档位错误。原型通过类型检查。未使用外部模型。M1.3.1 已将这条插件路径纳入离线回归。
 
 ## M1.2.4 统一模型引用
 
@@ -147,12 +147,15 @@ M1.1 至 M1.2.4.4 已完成。模型引用和兼容性决策见 [ADR 0009](adr/0
 
 ## M1.3 验证运行时边界
 
-- [ ] 记录同名冲突、注销、新请求和恢复会话的基线。变更范围限定在表中测试。
-- [ ] 通过 TOML 加载本地 Provider 插件，使用空 ConfigProvider 跑通对话和摘要两条路径，验证卸载后新请求无法命中旧路由。
-- [ ] 固化[注册生命周期实验](MODEL-PROVIDER-RESEARCH.md)。覆盖不同 App 隔离、重名失败保留原绑定、注销后重新注册、延迟消费流。检查 runtime 未直接引入具体 SDK。
-- [ ] 暂停本地 HTTP 流，分别关闭注册 Scope 和请求 Scope。前者应阻止新调用，后者应中断在途请求。核对已输出内容和已执行工具没有被重放。
-- [ ] 恢复同一个 JSONL 会话，保持消息和工具不变，分别更换模型和路由，确认两种更换都放弃旧用量。
-- [ ] 在开发基线和改动后分别运行 [C7 离线长任务](INPUT-RESERVE.md) `bun examples/long-task/ReserveTask.ts`。检查工单号、编辑次数和任务结果。对比每组主模型和摘要调用次数，任何增加都需定位后再合入。执行 `bun run check`。这些验证不使用付费接口。
+M1.3.1 的本地插件位于 [test/agent/fixtures/local-provider](../test/agent/fixtures/local-provider/)，仅用于测试。在 `95db558` 上运行 `bun --no-env-file test test/agent/{llm,openai-responses,model-compat}.test.ts`，5 项通过。已有用例覆盖重名注册失败后原路由仍可用、作用域关闭后新请求失败、工具调用和旧 JSONL 会话恢复。M1.3.1 新增两个用例，同一命令下 7 项全部通过。
+
+[本地插件](../test/agent/fixtures/local-provider/Provider.ts)从 [profile.toml](../test/agent/fixtures/local-provider/profile.toml) 读取路由 `company`。宿主用 `Model.make({ providerId: "company", id: "chat", reasoningEffort: "high" })` 创建对话模型引用。压缩插件单独选择 `brief`，它拒绝任何推理档位，因此对话档位泄漏到摘要请求会使测试失败。插件实例名 `local-models` 只用于定位要卸载的实例。
+
+- [x] M1.3.1 [插件回归](../test/agent/llm.test.ts)使用空 ConfigProvider，通过 TOML 启动应用。检查流式对话、非流式摘要提交和无效模型或档位的错误。卸载后原 Agent 仍在，`agent.send` 和 `llm.generate` 的新请求都返回 `Unknown provider: company`。
+- [ ] M1.3.2 固化[注册生命周期实验](MODEL-PROVIDER-RESEARCH.md)。覆盖不同 App 隔离、重名失败保留原绑定、注销后重新注册、延迟消费流。检查 runtime 未直接引入具体 SDK。
+- [ ] M1.3.3 暂停本地 HTTP 流，分别关闭注册 Scope 和请求 Scope。前者应阻止新调用，后者应中断在途请求。核对已输出内容和已执行工具没有被重放。
+- [ ] M1.3.4 恢复同一个 JSONL 会话，保持消息和工具不变，分别更换模型和路由，确认两种更换都放弃旧用量。
+- [ ] M1.3.5 在开发基线和改动后分别运行 [C7 离线长任务](INPUT-RESERVE.md) `bun examples/long-task/ReserveTask.ts`。检查工单号、编辑次数和任务结果。对比每组主模型和摘要调用次数，任何增加都需定位后再合入。执行 `bun run check`。这些验证不使用付费接口。
 
 ## M2 的类型和模型目录
 
