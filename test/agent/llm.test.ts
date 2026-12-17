@@ -33,16 +33,55 @@ const launchLlm = Effect.fnUntraced(function*(plugin: ReturnType<typeof llmPlugi
   return yield* registry.get(Llm)
 })
 
+test("listing a catalog reads an immutable snapshot without calling the provider", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const llm = yield* launchLlm()
+    const chat = { id: ref.id, contextWindow: 4096, reasoningEfforts: ["high"] }
+    const models = [chat]
+    yield* llm.registerProvider(ref.providerId, () => Effect.die("unexpected provider call"), { models })
+    chat.contextWindow = 1
+    chat.reasoningEfforts.push("low")
+    models.length = 0
+
+    const catalog = yield* llm.listModels(ref.providerId)
+    expect(catalog).toStrictEqual([{ id: ref.id, contextWindow: 4096, reasoningEfforts: ["high"] }])
+    expect(Object.isFrozen(catalog)).toBe(true)
+    expect(Object.isFrozen(catalog[0])).toBe(true)
+    expect(Object.isFrozen(catalog[0]?.reasoningEfforts)).toBe(true)
+  })))
+})
+
+test("invalid catalogs fail registration with the schema cause and leave the route available", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const llm = yield* launchLlm()
+    const list = llm.listModels(ref.providerId)
+    const models = [{ id: ref.id }, { id: ref.id, contextWindow: 4096 }]
+    const invalid = yield* Effect.flip(llm.registerProvider(ref.providerId, reply("invalid"), { models }))
+    expect(invalid._tag).toBe("LlmError")
+    expect(invalid.message).toContain("Duplicate model ID")
+    expect(invalid.cause).toMatchObject({ _tag: "SchemaError" })
+    expect(invalid.reason).toBeUndefined()
+    expect(yield* Effect.flip(list)).toMatchObject({ _tag: "LlmError", message: "Unknown provider: test" })
+
+    yield* llm.registerProvider(ref.providerId, reply("legacy"))
+    expect(yield* list).toStrictEqual([])
+    expect((yield* llm.generate({ model: ref, prompt: "Hello." })).text).toBe("legacy")
+  })))
+})
+
 test("apps launched from the same plugin own independent provider routes", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const plugin = llmPlugin()
     const first = yield* launchLlm(plugin)
     const request = { model: ref, prompt: "Hello." }
-    yield* first.registerProvider(ref.providerId, reply("first"))
+    const models = [{ id: ref.id, name: "First" }]
+    yield* first.registerProvider(ref.providerId, reply("first"), { models })
 
     yield* Effect.scoped(Effect.gen(function*() {
       const second = yield* launchLlm(plugin)
       yield* second.registerProvider(ref.providerId, reply("second"))
+      expect(yield* first.listModels(ref.providerId)).toStrictEqual(models)
+      expect(yield* second.listModels(ref.providerId)).toStrictEqual([])
       expect((yield* first.generate(request)).text).toBe("first")
       expect((yield* second.generate(request)).text).toBe("second")
     }))
@@ -55,12 +94,14 @@ test("closing a rejected duplicate registration leaves the original provider bou
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const llm = yield* launchLlm()
     const request = { model: ref, prompt: "Hello." }
-    yield* llm.registerProvider(ref.providerId, reply("original"))
+    const models = [{ id: ref.id }]
+    yield* llm.registerProvider(ref.providerId, reply("original"), { models })
     yield* Effect.scoped(Effect.gen(function*() {
       const duplicate = yield* Effect.flip(llm.registerProvider(ref.providerId, reply("duplicate")))
       expect(duplicate).toMatchObject({ _tag: "LlmError", message: "Provider already registered: test" })
       expect((yield* llm.generate(request)).text).toBe("original")
     }))
+    expect(yield* llm.listModels(ref.providerId)).toStrictEqual(models)
     expect((yield* llm.generate(request)).text).toBe("original")
   })))
 })
@@ -69,16 +110,22 @@ test("a delayed stream resolves the current route each time it is consumed", asy
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const llm = yield* launchLlm()
     const request = { model: ref, prompt: "Hello." }
+    const list = llm.listModels(ref.providerId)
     const delayed = yield* Effect.scoped(Effect.gen(function*() {
-      yield* llm.registerProvider(ref.providerId, reply("old"))
+      const models = [{ id: ref.id, name: "Old" }]
+      yield* llm.registerProvider(ref.providerId, reply("old"), { models })
+      expect(yield* list).toStrictEqual(models)
       return llm.stream(request)
     }))
 
+    expect(yield* Effect.flip(list)).toMatchObject({ _tag: "LlmError", message: "Unknown provider: test" })
     expect(yield* Effect.flip(Stream.runDrain(delayed))).toMatchObject({
       _tag: "LlmError",
       message: "Unknown provider: test"
     })
-    yield* llm.registerProvider(ref.providerId, reply("new"))
+    const models = [{ id: Model.Id.make("another-model") }]
+    yield* llm.registerProvider(ref.providerId, reply("new"), { models })
+    expect(yield* list).toStrictEqual(models)
     expect(yield* Stream.runCollect(delayed)).toMatchObject([
       { type: "text-delta", delta: "new" },
       { type: "finish", reason: "stop" }
@@ -95,6 +142,7 @@ test("a TOML provider serves streaming chat and compaction until its plugin is d
       const compaction = yield* launched.registry.get(ContextCompaction)
       const llm = yield* launched.registry.get(Llm)
       const model = Model.make({ providerId: "company", id: "chat", reasoningEffort: "high" })
+      expect(yield* llm.listModels(model.providerId)).toStrictEqual([{ id: model.id, reasoningEfforts: ["high"] }])
       const agent = yield* agents.create({ model })
       const deltas: Array<string> = []
       const reply = yield* agent.send("Review this change. ".repeat(30)).pipe(withOutput(({ text }) => {
@@ -114,6 +162,7 @@ test("a TOML provider serves streaming chat and compaction until its plugin is d
       yield* Instance.dispose(provider)
       expect(yield* agents.get(agent.id)).toBe(agent)
       const missing = { _tag: "LlmError", message: "Unknown provider: company" }
+      expect(yield* Effect.flip(llm.listModels(model.providerId))).toMatchObject(missing)
       expect(yield* Effect.flip(agent.send("Continue."))).toMatchObject(missing)
       const brief = Model.make({ providerId: "company", id: "brief" })
       expect(yield* Effect.flip(llm.generate({ model: brief, prompt: "Summarize." }))).toMatchObject(missing)

@@ -98,6 +98,7 @@ export const runLive = Effect.fn("longTask.live")(
     })
     const service: typeof Llm.Service = {
       registerProvider: llm.registerProvider,
+      listModels: llm.listModels,
       generate: Effect.fnUntraced(function*(request) {
         const finish = yield* start("summary", request)
         const response = yield* llm.generate(request).pipe(

@@ -37,6 +37,27 @@ const start = Effect.fnUntraced(
 
 `agents.create` captures a frozen copy of the selection as `agent.model`. Each turn uses that selection even if the caller later edits its input. The scope that created the agent owns its lifetime. A terminal or headless connection can close while the host keeps the agent running.
 
+### Advertise models
+
+Pass an optional catalog when registering the provider. For example, a host can populate a model picker from the same registration.
+
+```ts
+import { Llm, type LlmProvider, Model, Provider } from "@etsc/agent-runtime"
+import { Effect } from "effect"
+
+const register = Effect.fnUntraced(function*(llm: typeof Llm.Service, provider: LlmProvider) {
+  const company = Provider.Id.make("company")
+  yield* llm.registerProvider(company, provider, {
+    models: [{ id: Model.Id.make("chat"), contextWindow: 32768, reasoningEfforts: ["high"] }]
+  })
+  return yield* llm.listModels(company)
+})
+```
+
+Registration validates the catalog and freezes a copy. Invalid entries or duplicate IDs fail with `LlmError` and leave the route available for retry. Omitting `reasoningEfforts` means the choices are unknown. An empty array means the provider accepts no explicit effort.
+
+`listModels` reads the current application's registration without calling the factory. Two-argument registrations return an empty catalog. Unknown or unloaded routes fail with `LlmError`. The provider decides whether to accept unlisted IDs. Catalog limits are descriptive and do not change request budgets yet.
+
 ## Live output
 
 Each Agent owns a scoped event feed. `yield* agent.events.subscribe` registers one reader immediately. It receives future `RuntimeEvent` values across turns, including scheduling updates, claimed inputs, text and reasoning deltas, committed turn boundaries, tool calls and assistant messages. A failed boundary write emits `turn-error`. Correlate tools by `turnId`, `step` and `callId`. The submitter's `withOutput` callback still runs. Use one output path per view to avoid duplicate rendering.

@@ -1,4 +1,4 @@
-import { Llm, LlmError, type LlmProvider, Provider } from "@etsc/agent-runtime"
+import { Llm, LlmError, type LlmProvider, Model, Provider } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Effect, Schema, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
@@ -29,5 +29,7 @@ export const plugin = (entry: { readonly config?: unknown }) =>
   Plugin.gen(function*() {
     const { route } = yield* Schema.decodeUnknownEffect(Options, { onExcessProperty: "error" })(entry.config)
     const llm = yield* Llm
-    yield* llm.registerProvider(route, provider)
+    yield* llm.registerProvider(route, provider, {
+      models: [{ id: Model.Id.make("chat"), reasoningEfforts: ["high"] }]
+    })
   }).pipe(Plugin.requires([Llm]))

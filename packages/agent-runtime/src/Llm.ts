@@ -1,7 +1,7 @@
 import { Plugin } from "@etsc/core"
-import { Effect, Schema, type Scope, Stream } from "effect"
+import { Effect, Result, Schema, type Scope, Stream } from "effect"
 import { AiError, type LanguageModel, type Prompt, type Response, Tool, Toolkit } from "effect/ai"
-import type * as Model from "./Model.ts"
+import * as Model from "./Model.ts"
 import type * as Provider from "./Provider.ts"
 import type { ToolDefinition } from "./Tools.ts"
 
@@ -75,8 +75,16 @@ const stream = (model: LanguageModel.LanguageModel, request: LlmRequest) => mode
 
 export type LlmResponse = Effect.Success<ReturnType<typeof generate>>
 
+const decodeCatalog = Schema.decodeResult(Model.Catalog)
+
 export const Llm = Plugin.service("@etsc/agent-runtime/Llm")<{
-  readonly registerProvider: (id: Provider.Id, provider: LlmProvider) => Effect.Effect<void, LlmError, Scope.Scope>
+  readonly registerProvider: (
+    id: Provider.Id,
+    provider: LlmProvider,
+    options?: { readonly models: Model.Catalog }
+  ) => Effect.Effect<void, LlmError, Scope.Scope>
+  /** Read the current registration's static catalog without invoking its provider. */
+  readonly listModels: (id: Provider.Id) => Effect.Effect<Model.Catalog, LlmError>
   readonly generate: (request: LlmRequest) => Effect.Effect<LlmResponse, LlmError>
   readonly stream: (
     request: LlmRequest
@@ -85,24 +93,42 @@ export const Llm = Plugin.service("@etsc/agent-runtime/Llm")<{
 
 export const llmPlugin = () =>
   Plugin.effect(Llm, function*() {
-    const providers = new Map<Provider.Id, LlmProvider>()
+    const providers = new Map<Provider.Id, { readonly provider: LlmProvider; readonly models: Model.Catalog }>()
+    const lookup = Effect.fnUntraced(function*(id: Provider.Id) {
+      const registration = providers.get(id)
+      if (!registration) return yield* new LlmError({ message: `Unknown provider: ${id}` })
+      return registration
+    })
     const resolveModel = Effect.fnUntraced(function*({ providerId, id, reasoningEffort }: Model.Ref) {
-      const provider = providers.get(providerId)
-      if (provider === undefined) return yield* new LlmError({ message: `Unknown provider: ${providerId}` })
+      const { provider } = yield* lookup(providerId)
       return yield* (reasoningEffort === undefined ? provider(id) : provider(id, { reasoningEffort }))
     })
     return {
-      registerProvider: (id, provider) =>
+      registerProvider: (id, provider, options = { models: [] }) =>
         Effect.acquireRelease(
           Effect.suspend(() => {
             if (providers.has(id)) {
               return Effect.fail(new LlmError({ message: `Provider already registered: ${id}` }))
             }
-            providers.set(id, provider)
+            const catalog = decodeCatalog(options.models)
+            if (Result.isFailure(catalog)) {
+              return Effect.fail(
+                new LlmError({
+                  message: `Invalid model catalog for ${id}: ${catalog.failure.message}`,
+                  cause: catalog.failure
+                })
+              )
+            }
+            for (const model of catalog.success) {
+              if (model.reasoningEfforts) Object.freeze(model.reasoningEfforts)
+              Object.freeze(model)
+            }
+            providers.set(id, { provider, models: Object.freeze(catalog.success) })
             return Effect.void
           }),
           () => Effect.sync(() => providers.delete(id))
         ),
+      listModels: (id) => Effect.map(lookup(id), ({ models }) => models),
       generate: (request) =>
         resolveModel(request.model).pipe(
           Effect.flatMap((model) => generate(model, request)),
