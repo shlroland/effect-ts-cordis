@@ -1,8 +1,9 @@
-import { OpenAiLanguageModel } from "@effect/ai-openai"
+import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
 import { AgentLoop, Llm, requestPrefix, SessionManager } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { ConfigProvider, Effect, Schema, Stream } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { deepSeek } from "./DeepSeek.ts"
 
 const request = { provider: "deepseek", model: "m-a", reasoningEffort: "low", prompt: "Hello" }
@@ -152,9 +153,102 @@ test("a conflicting turn leaves no assistant or tool records and does not affect
     expect(error).toMatchObject({ _tag: "LlmError", message: "DeepSeek override conflicts with model" })
     expect(reply.text).toBe("OK")
     expect(bodies).toEqual([expect.objectContaining({ model: request.model })])
-    expect((yield* session.records).map(({ data }) => data)).toEqual([
+    const records = yield* session.records
+    expect(JSON.stringify(records)).not.toContain("test-key")
+    expect(records.map(({ data }) => data)).toEqual([
       expect.objectContaining({ kind: "turn-started" }),
       { kind: "user", text: request.prompt },
       expect.objectContaining({ kind: "turn-ended", status: "failed" })
     ])
   }))))
+
+const configLayer = (values: Record<string, string>, preserveEmptyStrings = false) =>
+  ConfigProvider.layer(ConfigProvider.fromUnknown(values, { preserveEmptyStrings }))
+
+test("invalid DeepSeek settings fail before client creation without exposing the input", async () => {
+  const secret = "sensitive-test-value"
+  const invalid = [
+    ["DEEPSEEK_API_KEY", ["", "  ", ` ${secret}`, `${secret} `, "a b", "a\nb", "a\u0000b", "aé"]],
+    ["DEEPSEEK_MODEL", ["", "  ", ` ${secret}`, `${secret} `]],
+    ["DEEPSEEK_BASE_URL", [
+      "",
+      "  ",
+      "relative/path",
+      "ftp://example.invalid",
+      `https://user:${secret}@example.invalid`,
+      `https://example.invalid/?key=${secret}`,
+      `https://example.invalid/#${secret}`,
+      "https://example.invalid/?",
+      "https://example.invalid/#"
+    ]]
+  ] as const
+  const build = spyOn(OpenAiClient, "make")
+  try {
+    await Effect.runPromise(Effect.gen(function*() {
+      const missing = yield* deepSeek.pipe(Effect.provide(configLayer({})), Effect.flip)
+      expect(missing).toMatchObject({ _tag: "DeepSeekConfigError", field: "DEEPSEEK_API_KEY" })
+      for (const [field, values] of invalid) {
+        for (const value of values) {
+          const layer = configLayer({ DEEPSEEK_API_KEY: secret, [field]: value }, true)
+          const error = yield* deepSeek.pipe(Effect.provide(layer), Effect.flip)
+          expect(error).toMatchObject({ _tag: "DeepSeekConfigError", field })
+          expect(error.message).toContain(field)
+          expect(String(error) + JSON.stringify(error)).not.toContain(secret)
+        }
+      }
+    }))
+    expect(build).not.toHaveBeenCalled()
+  } finally {
+    build.mockRestore()
+  }
+})
+
+test("DeepSeek defaults apply only to missing settings and explicit overrides take priority", () =>
+  Effect.runPromise(Effect.gen(function*() {
+    const base = configLayer({ DEEPSEEK_API_KEY: "base-key", DEEPSEEK_MODEL: "", DEEPSEEK_BASE_URL: "" })
+    const defaults = yield* deepSeek.pipe(Effect.provide(base))
+    expect(defaults.model).toBe("deepseek-flash")
+    const overrides = ConfigProvider.fromUnknown({ DEEPSEEK_MODEL: "custom/chat-v2" })
+    const fallback = ConfigProvider.fromUnknown({ DEEPSEEK_API_KEY: "base-key", DEEPSEEK_MODEL: "old" })
+    const configured = yield* deepSeek.pipe(
+      Effect.provide(ConfigProvider.layer(ConfigProvider.orElse(overrides, fallback)))
+    )
+    expect(configured.model).toBe("custom/chat-v2")
+  })))
+
+test("routes share a client within one connection and keep separate gateways and keys isolated", async () => {
+  const build = spyOn(OpenAiClient, "make")
+  const sent: Array<string> = []
+  const send = Object.assign(async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const req = new Request(String(url), init)
+    sent.push(`${req.url} ${req.headers.get("authorization")} ${decodeRequest(await req.json()).model}`)
+    return new Response(null, { status: 400 })
+  }, { preconnect: fetch.preconnect })
+  try {
+    await Effect.runPromise(
+      Effect.scoped(Effect.gen(function*() {
+        const { launched: { registry } } = yield* boot({ profileDir: import.meta.dir })
+        const llm = yield* registry.get(Llm)
+        const first = yield* deepSeek.pipe(Effect.provide(configLayer({ DEEPSEEK_API_KEY: "first" })))
+        const second = yield* deepSeek.pipe(Effect.provide(configLayer({
+          DEEPSEEK_API_KEY: "second",
+          DEEPSEEK_BASE_URL: "http://127.0.0.1:4321/v1/"
+        })))
+        yield* llm.registerProvider("main", first.provider)
+        yield* llm.registerProvider("summary", first.provider)
+        yield* llm.registerProvider("other", second.provider)
+        for (const provider of ["main", "other", "summary"]) {
+          yield* llm.generate({ provider, model: provider + "-model", prompt: "hello" }).pipe(Effect.flip)
+        }
+      })).pipe(Effect.provideService(FetchHttpClient.Fetch, send))
+    )
+    expect(build).toHaveBeenCalledTimes(2)
+    expect(sent).toEqual([
+      "https://api.deepseek.com/responses Bearer first main-model",
+      "http://127.0.0.1:4321/v1/responses Bearer second other-model",
+      "https://api.deepseek.com/responses Bearer first summary-model"
+    ])
+  } finally {
+    build.mockRestore()
+  }
+})

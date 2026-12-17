@@ -88,10 +88,10 @@ M1.1 已在 `7145602` 完成。接下来按 M1.2 的三个独立提交推进，�
 | 环境变量            | 缺失时                     | 建议校验                                                                                                     |
 | ------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `DEEPSEEK_MODEL`    | `deepseek-flash`           | 用 `Schema.Trimmed.check(Schema.isNonEmpty())` 拒绝空白或首尾空格。保留自定义模型名                          |
-| `DEEPSEEK_API_KEY`  | 启动失败                   | 用 `Schema.Redacted` 包裹独立的 Key 校验，拒绝空值、空白和控制字符，禁止自动修剪凭据                         |
+| `DEEPSEEK_API_KEY`  | 启动失败                   | 用 `Schema.Redacted` 包裹独立的 Key 校验，只允许非空的可见 ASCII 字符，不自动修剪空白                        |
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | 用 `Schema.URLFromString` 校验绝对 HTTP(S) 地址，拒绝内嵌凭据、查询串和片段。允许网关路径、尾斜杠和本地 HTTP |
 
-优先使用宿主提供的 ConfigProvider。需要部分覆盖时，由宿主用 `ConfigProvider.layerAdd(overrides, { asPrimary: true })` 明确后备来源。测试用 `ConfigProvider.layer` 完整替换，避免读取机器环境。默认环境提供器把空字符串当作缺失，空模型名或空基址据此回落默认值。纯空格会进入校验并失败。若提供器启用 `preserveEmptyStrings`，显式空串也应失败。实施前需评审这些兼容性变化。
+优先使用宿主提供的 ConfigProvider。需要部分覆盖时，由宿主用 `ConfigProvider.layerAdd(overrides, { asPrimary: true })` 明确后备来源。测试用 `ConfigProvider.layer` 完整替换，避免读取机器环境。默认环境提供器把空字符串当作缺失，空模型名或空基址据此回落默认值。纯空格会进入校验并失败。若提供器启用 `preserveEmptyStrings`，显式空串也应失败。
 
 ### 宿主边界
 
@@ -110,8 +110,8 @@ M1.1 已在 `7145602` 完成。接下来按 M1.2 的三个独立提交推进，�
 
 ### 验收清单
 
-- [ ] 先在 [DeepSeek.test.ts](../examples/chatbot/DeepSeek.test.ts) 添加配置矩阵。验证缺失、空白、显式值优先、无效 URL、虚构敏感值不出现在错误、日志及 Session。无效配置不得注册或请求模型。
-- [ ] 提取配置和工厂，验证两条路由复用一个客户端、独立装配相互隔离、显式模型优先于默认值。复跑 M1.1。用实际 CLI 对本地服务发一轮纯文本请求，检查路径、退出码及输出。
+- [x] [配置测试](../examples/chatbot/DeepSeek.test.ts)覆盖缺失、空白、显式值优先、无效 URL 及错误和会话记录的脱敏。无效配置在构造客户端前失败。
+- [x] 提取配置和工厂，验证两条路由复用一个客户端、独立装配相互隔离、显式模型优先于默认值。M1.1 回归通过。实际 CLI 使用本地服务，正常配置向 `/v1/responses` 发送一次，空白 Key 和空白模型名退出码为 1，均未发送请求。
 - [ ] 去掉原生 Web 的两个 `orDie`。验证无 Key 的帮助命令、无效配置的启动失败和重复注册。使用本地替身复验正常启动及模型切换。
 - [ ] 保持现有 [工具集成测试](../test/agent/openai-responses.test.ts) 两次请求、一次工具执行。默认 Chatbot profile 没有注册工具，工具场景使用已有测试 profile。保持 [长任务失败样本](../test/agent/long-task-live.test.ts) 主请求 1 次、摘要 0 次，[容量探针成功样本](../test/agent/capacity-probe.test.ts) 主请求 8 次、摘要 4 次。执行 `bun run check`，不使用 `--live`。
 

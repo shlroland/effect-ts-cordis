@@ -15,6 +15,14 @@ DEEPSEEK_MODEL="deepseek-flash" \
   bun run examples/chatbot/Run.ts
 ```
 
+启动时会检查配置，错误信息包含字段名和要求，省略配置原值。修正后重启即可生效。
+
+- `DEEPSEEK_API_KEY` 必填，只接受不含空格的可见 ASCII 字符。不会自动修剪首尾空格。
+- `DEEPSEEK_MODEL` 支持自定义模型名，不能只有空白或带首尾空白。
+- `DEEPSEEK_BASE_URL` 使用 HTTP(S) 基址，允许路径和尾斜杠。不要包含登录凭据、查询参数或片段。客户端会自动追加 `/responses`。
+
+默认环境变量提供器将空字符串视为缺失。模型名和基址缺失时使用默认值，缺少 Key 时启动失败。
+
 每行输入触发一次 `AgentLoop.runTurn`。同一进程中的多轮对话共享一个内存 Session。输入 `/exit` 或发送 EOF 结束对话。系统提示由 [`profile.toml`](profile.toml) 提供。
 
 在 `runtime` 条目的 `config` 里可以设置 `personaPrefix` 和 `personaSuffix`。前缀放在基础 `systemPrompt` 之前，后缀放在注册的提示词片段之后。两者支持 `{{model}}`、`{{provider}}` 和 `{{sessionId}}`。
