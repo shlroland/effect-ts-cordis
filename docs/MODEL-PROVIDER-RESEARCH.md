@@ -42,6 +42,30 @@
 
 以上四个提交与 [C1 调研](CONTEXT-MANAGEMENT-RESEARCH.md)一致。阅读了源码和测试，未运行上游测试。混合运行时当前[依赖的 DSH](../examples/mixed-runtime/package.json)是 `0.2.3-alpha.4`，上游比较只用作设计参考。
 
+## M1.2 的跨项目对照
+
+2026-12-17 复核。沿用 M1 的四个固定提交，比较下面列出的调用路径。SDK 对象的构造次数不能说明底层 HTTP 连接是否复用。上游只阅读源码与测试，未运行四个项目。
+
+| 维度       | Pi                                              | OpenCode                                                  | DSH                                                              | Codex                                                        |
+| ---------- | ----------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------ |
+| 代表路径   | OpenAI Responses                                | AI SDK 分支                                               | DeepSeek API Key，Messages                                       | Responses                                                    |
+| 配置和凭据 | 运行时 Key 覆盖凭据存储，调用参数还可显式给 Key | 每次解析指定身份或当前连接，指定身份失败时直接报告        | 配置持有凭据引用。基址按显式配置、启动环境、默认值选择           | 先合并 Provider 定义，按策略和配置选择。请求时解析认证       |
+| 生命周期   | 每次调用创建 OpenAI 客户端                      | 服务内分别缓存 SDK 和语言模型，身份令牌可以更新           | 注册适配器，请求时授权并调用 fetch                               | 会话共享 ModelClient，每轮显式传模型与推理参数               |
+| 失败时机   | 请求准备时区分未知 Provider 和认证未配置        | 模型准备时区分授权与初始化错误，允许显式启用免 Key 的服务 | 无凭据时隐藏模型，发起请求时报告缺失。错误中只指出凭据引用和原因 | 配置阶段拦截互斥认证项，读取指定环境变量时拒绝缺失或纯空白值 |
+
+### 源码路径
+
+- Pi `8a6ac30d`。[内存覆盖](https://github.com/earendil-works/pi/blob/8a6ac30d9abd98c367f28e5058c71f4853073834/packages/coding-agent/src/core/runtime-credentials.ts#L14-L30)、[请求装配](https://github.com/earendil-works/pi/blob/8a6ac30d9abd98c367f28e5058c71f4853073834/packages/coding-agent/src/core/model-runtime.ts#L705-L739)、[每次调用构造客户端](https://github.com/earendil-works/pi/blob/8a6ac30d9abd98c367f28e5058c71f4853073834/packages/ai/src/api/openai-responses.ts#L181-L198)。这里的优先级只描述凭据覆盖，其他选项各有合并规则。
+- OpenCode `216c0dd3`。[ModelResolver](https://github.com/anomalyco/opencode/blob/216c0dd36820fe4b43cb978fe9ae2ad36192d111/packages/core/src/model-resolver.ts#L593-L647) 读取当前身份和连接，[AISDK](https://github.com/anomalyco/opencode/blob/216c0dd36820fe4b43cb978fe9ae2ad36192d111/packages/core/src/aisdk.ts#L209-L267) 将可更新的身份令牌与缓存键分开。其[原生 Provider 分支](https://github.com/anomalyco/opencode/blob/216c0dd36820fe4b43cb978fe9ae2ad36192d111/packages/core/src/model-resolver.ts#L244-L264) 有独立构造路径。
+- DSH `5cbf6b8d`。[基址解析](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/llm/llm-deepseek/src/config.ts#L335-L341)、[密钥规范化](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/credentials/credentials/src/api-key.ts#L23-L38)、[请求授权与撤销](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/llm/llm-deepseek/src/adapter.ts#L97-L155)、[模型发现测试](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/llm/llm-deepseek-api-key/tests/discovery.spec.ts#L8-L52)。这里比较上游的设计，不推断当前示例依赖版本的行为。
+- Codex `c618b100`。[路由选择](https://github.com/openai/codex/blob/c618b1008b55b01f44ffd6f6e836641906725ac6/codex-rs/core/src/config/mod.rs#L4363-L4398)、[互斥项校验](https://github.com/openai/codex/blob/c618b1008b55b01f44ffd6f6e836641906725ac6/codex-rs/model-provider-info/src/lib.rs#L365-L451)、[环境变量取值](https://github.com/openai/codex/blob/c618b1008b55b01f44ffd6f6e836641906725ac6/codex-rs/model-provider-info/src/lib.rs#L537-L557)、[会话共享状态](https://github.com/openai/codex/blob/c618b1008b55b01f44ffd6f6e836641906725ac6/codex-rs/core/src/client.rs#L362-L380)、[请求装配](https://github.com/openai/codex/blob/c618b1008b55b01f44ffd6f6e836641906725ac6/codex-rs/core/src/client.rs#L1538-L1568)。这里的 `env_key` 仅讨论配置了该字段的 Provider。
+
+### 对本仓库的影响
+
+- 沿用现有客户端闭包和按请求选择模型的方式。凭据在装配时固定，轮换需要重新装配。以后支持多账户或凭据热更新时再评估按请求授权和缓存失效。
+- 采用 DSH 的 HTTP(S) 基址校验思路，保留 Responses 协议。DSH 会修剪 Key 首尾空白，再检查可见 ASCII。我们的初稿把模型名的 Schema 也用于 Key，离线验证发现 `Schema.Trimmed.check(Schema.isNonEmpty())` 允许内部空格和换行。建议给 Key 单独的校验，继续拒绝首尾空白，补充内部空白和控制字符用例。是否进一步限定为可见 ASCII 取决于兼容网关要求。
+- 当前只有一条选定的 DeepSeek 连接，配置不合法就在装配时失败。多 Provider 目录中的可用性判断、动态凭据、额外注册表与 SDK 缓存留待出现相应需求时再评估。
+
 ## 本地验证
 
 执行 `bun test test/architecture/dependencies.test.ts test/agent/{llm,openai-responses,long-task-live,capacity-probe}.test.ts`，13 个测试通过。另用临时脚本运行以下探针。配置来自 `ConfigProvider.fromUnknown`，模型使用本地替身，未发送付费请求。

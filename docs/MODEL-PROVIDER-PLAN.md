@@ -75,6 +75,8 @@
 | SDK 拼接地址                                 | `/v1` 与 `/v1/` 均产生 `/v1/responses`。带查询参数或片段时，`/responses` 被拼到了 `?` 或 `#` 后面                        | 校验基址，路径拼接继续交给 SDK                                    |
 | [原生 Web](../examples/dsh-web/RunNative.ts) | 本地安装在缺少 Key 时执行 `--help` 仍返回 0。最小 bootDsh 实验中，两种插件失败路径均在宿主得到 ChildFailed，日志保留原因 | 配置检查留在插件内，保留提前退出。不能承诺 CLI 直接捕获供应商错误 |
 
+[四个项目的对照](MODEL-PROVIDER-RESEARCH.md#m12-的跨项目对照)说明了各自的凭据和客户端生命周期。这里的凭据在装配时固定，轮换需要重新装配。
+
 ### 接口与配置
 
 在 [DeepSeek.ts](../examples/chatbot/DeepSeek.ts) 内保留三个职责。只导出现有装配入口，暂不增加新的 Service、插件或公开参数对象。
@@ -86,7 +88,7 @@
 | 环境变量            | 缺失时                     | 建议校验                                                                                                     |
 | ------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `DEEPSEEK_MODEL`    | `deepseek-flash`           | 用 `Schema.Trimmed.check(Schema.isNonEmpty())` 拒绝空白或首尾空格。保留自定义模型名                          |
-| `DEEPSEEK_API_KEY`  | 启动失败                   | 用 `Schema.Redacted` 包裹相同的字符串约束，禁止自动修剪凭据                                                  |
+| `DEEPSEEK_API_KEY`  | 启动失败                   | 用 `Schema.Redacted` 包裹独立的 Key 校验，拒绝空值、空白和控制字符，禁止自动修剪凭据                         |
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | 用 `Schema.URLFromString` 校验绝对 HTTP(S) 地址，拒绝内嵌凭据、查询串和片段。允许网关路径、尾斜杠和本地 HTTP |
 
 优先使用宿主提供的 ConfigProvider。需要部分覆盖时，由宿主用 `ConfigProvider.layerAdd(overrides, { asPrimary: true })` 明确后备来源。测试用 `ConfigProvider.layer` 完整替换，避免读取机器环境。默认环境提供器把空字符串当作缺失，空模型名或空基址据此回落默认值。纯空格会进入校验并失败。若提供器启用 `preserveEmptyStrings`，显式空串也应失败。实施前需评审这些兼容性变化。
