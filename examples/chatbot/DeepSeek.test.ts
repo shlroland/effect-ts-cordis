@@ -5,11 +5,14 @@ import {
   Agents,
   compactionRecord,
   Llm,
+  llmPlugin,
   Model,
   plugin as runtime,
   Provider,
   requestPrefix,
-  SessionManager
+  SessionManager,
+  Tools,
+  withOutput
 } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { ContextCompaction, contextCompactionPlugin } from "@etsc/context-compaction"
@@ -28,12 +31,20 @@ const decodeRequest = Schema.decodeUnknownSync(
   Schema.Struct({ model: Schema.String, stream: Schema.optional(Schema.Boolean) })
 )
 
+type ResponseEvent = { readonly type: string } & Readonly<Record<string, unknown>>
+type LocalResponder = (request: ReturnType<typeof decodeRequest>) => Response | undefined
+const encodeEvent = (event: ResponseEvent) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
+const sse = (events: ReadonlyArray<ResponseEvent>) =>
+  new Response(events.map(encodeEvent).join(""), { headers: { "content-type": "text/event-stream" } })
+
 const localProvider = Effect.fnUntraced(function*({
   isIncomplete = () => false,
-  usage
+  usage,
+  respond
 }: {
   readonly isIncomplete?: (model: string) => boolean
   readonly usage?: OpenAiSchema.ResponseUsage | undefined
+  readonly respond?: LocalResponder
 } = {}) {
   const bodies: Array<unknown> = []
   const server = yield* Effect.acquireRelease(
@@ -44,7 +55,10 @@ const localProvider = Effect.fnUntraced(function*({
         async fetch(req) {
           const body: unknown = await req.json()
           bodies.push(body)
-          const { model, stream } = decodeRequest(body)
+          const request = decodeRequest(body)
+          const scripted = respond?.(request)
+          if (scripted !== undefined) return scripted
+          const { model, stream } = request
           const incomplete = isIncomplete(model)
           const response = {
             id: "resp",
@@ -55,17 +69,11 @@ const localProvider = Effect.fnUntraced(function*({
           }
           const result = usage === undefined ? response : { ...response, usage }
           if (stream) {
-            const events = [
+            return sse([
               { type: "response.created", response },
               { type: "response.output_text.delta", item_id: "msg", output_index: 0, content_index: 0, delta: "OK" },
               { type: incomplete ? "response.incomplete" : "response.completed", response: result }
-            ]
-            return new Response(
-              events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
-              {
-                headers: { "content-type": "text/event-stream" }
-              }
-            )
+            ])
           }
           return Response.json({
             ...result,
@@ -100,6 +108,245 @@ const setup = Effect.gen(function*() {
   })
   return { llm, registry, bodies }
 })
+
+const overflow = { code: "context_length_exceeded", message: "The request exceeds the context window" }
+const httpFailure = (status: number, code: string) => Response.json({ error: { ...overflow, code } }, { status })
+const overflowResponse = (model: string) =>
+  ({
+    id: "failed",
+    model,
+    created_at: 1,
+    status: "failed",
+    error: overflow
+  }) as const
+
+const httpErrors = [
+  [400, overflow.code, "InvalidRequestError", "context-overflow"],
+  [400, "invalid_model", "InvalidRequestError", undefined],
+  [429, "rate_limit_exceeded", "RateLimitError", undefined],
+  [500, "server_error", "InternalProviderError", undefined]
+] as const
+
+for (const [status, code, tag, reason] of httpErrors) {
+  test(`Responses HTTP ${status} ${code} keeps its cause in generate and stream`, () =>
+    Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { bodies, provider } = yield* localProvider({ respond: () => httpFailure(status, code) })
+      const { registry } = yield* App.launch(llmPlugin())
+      const llm = yield* registry.get(Llm)
+      yield* llm.registerProvider(request.model.providerId, provider)
+      for (const effect of [llm.generate(request).pipe(Effect.asVoid), llm.stream(request).pipe(Stream.runDrain)]) {
+        const failure = yield* Effect.flip(effect)
+        expect(failure._tag).toBe("LlmError")
+        expect(failure.reason).toBe(reason)
+        expect(failure.cause).toMatchObject({
+          _tag: "AiError",
+          reason: { _tag: tag, metadata: { openai: { errorCode: code } }, http: { response: { status } } }
+        })
+      }
+      expect(bodies).toHaveLength(2)
+    }))))
+}
+
+for (const shape of ["error", "nested error", "response.failed"] as const) {
+  test(`Responses SSE ${shape} preserves the context overflow code`, () =>
+    Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { bodies, provider } = yield* localProvider({
+        respond: ({ model }) =>
+          sse([
+            shape === "response.failed"
+              ? { type: "response.failed", response: overflowResponse(model) }
+              : shape === "nested error"
+              ? { type: "error", error: { ...overflow, param: null } }
+              : { type: "error", ...overflow, param: null }
+          ])
+      })
+      const { registry } = yield* App.launch(llmPlugin())
+      const llm = yield* registry.get(Llm)
+      yield* llm.registerProvider(request.model.providerId, provider)
+      const failure = yield* llm.stream(request).pipe(Stream.runDrain, Effect.flip)
+      expect(failure).toMatchObject({
+        _tag: "LlmError",
+        reason: "context-overflow",
+        message: overflow.message,
+        cause: overflow
+      })
+      expect(bodies).toHaveLength(1)
+    }))))
+}
+
+const evidence = "Prior evidence for ETSC-42. ".repeat(16)
+const followUp = "Continue working on ETSC-42."
+
+const setupRecovery = Effect.fnUntraced(function*(respond: LocalResponder) {
+  const { bodies, provider } = yield* localProvider({ respond })
+  const { model } = request
+  const { registry } = yield* App.launch(Plugin.mergeAll(
+    runtime(),
+    memorySessionPersistencePlugin(),
+    contextCompactionPlugin({
+      provider: model.providerId,
+      model: "brief",
+      summaryWindow: 4096,
+      summaryOutputReserve: 256,
+      keepRecentTurns: 0,
+      automatic: { contextWindow: 4096, outputReserve: 512 }
+    })
+  ))
+  yield* (yield* registry.get(Llm)).registerProvider(model.providerId, provider)
+  const agent = yield* (yield* registry.get(Agents)).create({ model })
+  expect(yield* agent.send(evidence)).toBe("OK")
+  return { agent, bodies, registry }
+})
+
+for (const [transport, failures] of [["HTTP", 1], ["SSE", 1], ["SSE", 2]] as const) {
+  const outcome = failures === 1 ? "recovers once" : "stops when the retry overflows"
+  test(`Responses ${transport} overflow before output ${outcome}`, () =>
+    Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const chat = request.model.id
+      let remaining = 0
+      const { agent, bodies } = yield* setupRecovery(({ model }) => {
+        if (model !== chat || remaining === 0) return
+        remaining--
+        return transport === "HTTP"
+          ? httpFailure(400, overflow.code)
+          : sse([{ type: "response.failed", response: overflowResponse(model) }])
+      })
+      remaining = failures
+      if (failures === 1) {
+        expect(yield* agent.send(followUp)).toBe("OK")
+      } else {
+        expect(yield* Effect.flip(agent.send(followUp))).toMatchObject({
+          _tag: "LlmError",
+          reason: "context-overflow"
+        })
+      }
+      expect(bodies).toHaveLength(4)
+      expect(bodies.map((body) => decodeRequest(body))).toMatchObject([
+        { model: chat, stream: true },
+        { model: chat, stream: true },
+        { model: "brief" },
+        { model: chat, stream: true }
+      ])
+      expect(bodies[2]).not.toMatchObject({ stream: true })
+      expect(JSON.stringify(bodies[2])).toContain(evidence)
+      expect(JSON.stringify(bodies[2])).not.toContain(followUp)
+      expect(JSON.stringify(bodies[3])).toContain("<history-summary>")
+      expect(JSON.stringify(bodies[3])).not.toContain(evidence)
+      expect(JSON.stringify(bodies[3])).toContain(followUp)
+      const history = yield* agent.session.history
+      expect(history.filter((record) => record.kind === "user" && record.text === followUp)).toHaveLength(1)
+      const records = yield* agent.session.records
+      expect(records.filter(({ type }) => type === compactionRecord)).toHaveLength(1)
+      expect(records.at(-1)?.data).toMatchObject({
+        kind: "turn-ended",
+        status: failures === 1 ? "completed" : "failed"
+      })
+    }))))
+}
+
+for (const [status, code, tag] of httpErrors.slice(1)) {
+  test(`AgentLoop keeps Responses HTTP ${status} ${code} without compaction or retry`, () =>
+    Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      let reject = false
+      const { agent, bodies } = yield* setupRecovery(() => reject ? httpFailure(status, code) : undefined)
+      reject = true
+      const failure = yield* Effect.flip(agent.send(followUp))
+      if (failure._tag !== "LlmError") throw failure
+      expect(failure.reason).toBeUndefined()
+      expect(failure.cause).toMatchObject({ reason: { _tag: tag } })
+      expect(bodies).toHaveLength(2)
+      const records = yield* agent.session.records
+      expect(records.filter(({ type }) => type === compactionRecord)).toHaveLength(0)
+      expect(records.at(-1)?.data).toMatchObject({ kind: "turn-ended", status: "failed" })
+    }))))
+}
+
+test("Responses SSE overflow after text keeps the partial output without retry", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    let reject = false
+    const { agent, bodies } = yield* setupRecovery(({ model }) =>
+      reject
+        ? sse([
+          { type: "response.output_text.delta", item_id: "msg", output_index: 0, content_index: 0, delta: "Partial" },
+          { type: "response.failed", response: overflowResponse(model) }
+        ])
+        : undefined
+    )
+    reject = true
+    const output: Array<string> = []
+    const failure = yield* agent.send(followUp).pipe(withOutput(({ text }) => output.push(text)), Effect.flip)
+    expect(failure).toMatchObject({ _tag: "LlmError", reason: "context-overflow" })
+    expect(bodies).toHaveLength(2)
+    expect(output).toEqual(["Partial"])
+    const records = yield* agent.session.records
+    expect(records.filter(({ type }) => type === compactionRecord)).toHaveLength(0)
+    expect(records.slice(-2).map(({ data }) => data)).toMatchObject([
+      { kind: "assistant-incomplete", text: "Partial", reason: "context-overflow" },
+      { kind: "turn-ended", status: "failed" }
+    ])
+  }))))
+
+test("Responses SSE overflow after a tool result keeps the tool records without executing it again", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    let reject = false
+    const committed = Promise.withResolvers<void>()
+    const { agent, bodies, registry } = yield* setupRecovery(({ model }) => {
+      if (!reject) return
+      const encoder = new TextEncoder()
+      const item = { id: "fc_1", type: "function_call", call_id: "call_1", name: "signal", arguments: "" }
+      return new Response(
+        new ReadableStream({
+          async start(controller) {
+            controller.enqueue(
+              encoder.encode(encodeEvent({ type: "response.output_item.added", output_index: 0, item }))
+            )
+            controller.enqueue(encoder.encode(encodeEvent({
+              type: "response.function_call_arguments.done",
+              item_id: item.id,
+              output_index: 0,
+              arguments: "{}"
+            })))
+            await committed.promise
+            controller.enqueue(
+              encoder.encode(encodeEvent({ type: "response.failed", response: overflowResponse(model) }))
+            )
+            controller.close()
+          }
+        }),
+        { headers: { "content-type": "text/event-stream" } }
+      )
+    })
+    let executions = 0
+    yield* (yield* registry.get(Tools)).register({
+      name: "signal",
+      description: "Record one tool execution.",
+      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+      run: () =>
+        Effect.sync(() => {
+          executions++
+          return "Tool done"
+        })
+    })
+    yield* (yield* agent.events.subscribe).pipe(
+      Stream.filter(({ kind }) => kind === "tool-result"),
+      Stream.take(1),
+      Stream.runForEach(() => Effect.sync(() => committed.resolve())),
+      Effect.forkScoped
+    )
+    reject = true
+    const failure = yield* Effect.flip(agent.send(followUp))
+    expect(failure).toMatchObject({ _tag: "LlmError", reason: "context-overflow" })
+    expect(bodies).toHaveLength(2)
+    expect(executions).toBe(1)
+    const records = yield* agent.session.records
+    expect(records.filter(({ type }) => type === compactionRecord)).toHaveLength(0)
+    expect(records.slice(-4).map(({ data }) => data)).toMatchObject([
+      { kind: "tool-queued", id: "call_1", name: "signal" },
+      { kind: "tool-started", id: "call_1" },
+      { kind: "tool-result", id: "call_1", result: { kind: "success", value: "Tool done" } },
+      { kind: "turn-ended", status: "failed" }
+    ])
+  }))))
 
 test("generate and stream reject changed or removed model and effort before sending", () =>
   Effect.runPromise(Effect.scoped(Effect.gen(function*() {
