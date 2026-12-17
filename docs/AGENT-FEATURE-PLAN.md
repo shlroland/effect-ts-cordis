@@ -51,7 +51,7 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 - [M2.1 调研](MODEL-CAPABILITIES-RESEARCH.md)已对照 Pi、OpenCode、DSH 和 Codex，验证宿主目录与按 ID 请求可以分开，输出预留也不会自动限制 HTTP 请求。
 - [M2.2](MODEL-PROVIDER-PLAN.md#m222-目录注册与查询) 已完成静态模型目录的校验、注册和查询。允许直接调用目录外模型。
 - [M2.3](MODEL-PROVIDER-PLAN.md#m233-单次请求输出上限) 已将目录中的窗口和输入上限接入对话与摘要。运行时检查重绑，Responses 支持显式单次输出上限。
-- [M3.1](MODEL-PROVIDER-PLAN.md#m31-responses-用量与预算) 已验证 Responses 用量解码、JSONL 恢复和后续预算行为。[M3.2](MODEL-PROVIDER-PLAN.md#m32-http-和-sse-失败语义) 已验证 HTTP 与 SSE 错误归一化和压缩重试边界。M3.3 汇总协议验收并复跑 C7。
+- [M3](MODEL-PROVIDER-PLAN.md#m33-协议验收回归) 已完成 Responses 协议验收，覆盖出站参数、流式工具调用、非流式摘要、用量恢复、错误重试和取消。C7 的 18 组回放与 M1 基线逐组一致。
 
 ## read：已要求实现的近期特性
 

@@ -20,7 +20,16 @@ for (
       const actual: Array<readonly [summaries: number, commits: number]> = []
       for (const factor of factors) {
         const row = await Effect.runPromise(reserveTask(factor, summaryWindow, logCost))
-        expect(row).toMatchObject({ success: true, evidence: true, requests: 21, usedPrefix: logCost !== undefined })
+        expect(row).toMatchObject({
+          success: true,
+          evidence: true,
+          requests: 21,
+          usedPrefix: logCost !== undefined,
+          toolsStarted: 21,
+          toolsSucceeded: 20,
+          toolsFailed: 1,
+          edits: 1
+        })
         expect(row.over).toBe(logCost === undefined ? undefined : 0)
         if (summaryWindow === 4096) {
           expect(row.merges).toBe(row.commits)

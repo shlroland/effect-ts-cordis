@@ -59,6 +59,10 @@ export const reserveTask = Effect.fn("reserveTask")(
       chunks: run.stages.filter((s) => s === "chunk").length,
       merges: run.stages.filter((s) => s === "merge").length,
       commits: run.report.commits,
+      toolsStarted: run.report.tools.started,
+      toolsSucceeded: run.report.tools.succeeded,
+      toolsFailed: run.report.tools.failed,
+      edits: run.report.edits,
       over: run.inputs.length ? run.inputs.filter((input) => input > available).length : undefined,
       evidence: run.report.checks.evidence &&
         run.prompts.slice(1).every((prompt) => JSON.stringify(prompt).includes(run.ticket)),
