@@ -23,11 +23,11 @@ import { join } from "node:path"
 
 // Written by the flat provider/model/effort API at 717bbfa. Keep the original digests.
 const sessionId = "e639cb15-7774-44d0-bc75-e3eaa08d2602"
-const model = Model.make({ providerId: "company", id: "internal/chat", reasoningEffort: "high" })
+const originalModel = Model.make({ providerId: "company", id: "internal/chat", reasoningEffort: "high" })
 const summary = Model.make({ providerId: "archive", id: "brief" })
 const storage = (root: string) => jsonlSessionPersistencePlugin({ root, compression: "none" })
 
-const replay = Effect.fnUntraced(function*(root: string, contextWindow: number) {
+const replay = Effect.fnUntraced(function*(root: string, contextWindow: number, model: Model.Ref = originalModel) {
   const fs = yield* FileSystem.FileSystem
   const original = yield* fs.readFileString(join(import.meta.dir, "fixtures/model-717bbfa.jsonl"))
   const path = join(root, sessionId + ".jsonl")
@@ -102,6 +102,7 @@ const replay = Effect.fnUntraced(function*(root: string, contextWindow: number) 
   const [step] = steps
   if (!step?.previousUsage) throw new Error("Missing usage from the pre-migration session")
   const { request, previousUsage } = step
+  expect(request.model).toEqual(model)
   const history = yield* agent.session.history
   return { agent, calls, history, meter, request, previousUsage }
 })
@@ -132,15 +133,42 @@ test("the pre-migration JSONL reuses both original fingerprints and counts cache
           inputTokens: { total: 111 }
         }
       })
+      const lowerEffort = { ...request, model: { ...originalModel, reasoningEffort: "low" } }
+      expect(yield* meter.measure(lowerEffort, previousUsage)).toEqual(yield* meter.measure(lowerEffort))
+    })).pipe(Effect.provide(layer))
+  ))
+
+test("resuming JSONL with a different model or route estimates the full input without triggering compaction", () =>
+  Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const controlRoot = yield* fs.makeTempDirectoryScoped()
+      const original = yield* replay(controlRoot, 4096)
+      const full = yield* original.meter.measure(original.request)
+      expect(full).toEqual({ source: "estimated", measured: 0, estimated: 99, total: 99 })
       for (
-        const changed of [
-          { ...model, providerId: Provider.Id.make("another") },
-          { ...model, id: Model.Id.make("internal/other") },
-          { ...model, reasoningEffort: "low" }
+        const model of [
+          { ...originalModel, id: Model.Id.make("internal/other") },
+          { ...originalModel, providerId: Provider.Id.make("another") }
         ]
       ) {
-        const next = { ...request, model: changed }
-        expect(yield* meter.measure(next, previousUsage)).toEqual(yield* meter.measure(next))
+        // The original selection triggers a summary at 1000, but the full estimate fits.
+        for (const contextWindow of [4096, 1000]) {
+          const root = yield* fs.makeTempDirectoryScoped()
+          const { calls, history, meter, request, previousUsage } = yield* replay(root, contextWindow, model)
+          expect(calls).toEqual(["chat"])
+          expect(request).toEqual({ ...original.request, model })
+          expect(previousUsage).toEqual(original.previousUsage)
+          const prefix = yield* requestPrefix(request, previousUsage.usage.messageCount)
+          const current = yield* requestPrefix(request)
+          if (!prefix || !current) throw new Error("Missing request fingerprint")
+          expect(prefix.digest).not.toBe(previousUsage.usage.digest)
+          expect(yield* meter.measure(request, previousUsage)).toEqual(full)
+          expect(history.at(-1)).toMatchObject({
+            kind: "assistant",
+            usage: { ...current, inputTokens: { total: 111 } }
+          })
+        }
       }
     })).pipe(Effect.provide(layer))
   ))

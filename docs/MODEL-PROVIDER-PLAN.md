@@ -2,14 +2,14 @@
 
 目标是让宿主选定的模型和推理档位贯穿预算检查、前缀校验和 HTTP 请求。Chatbot、混合运行时和长任务继续使用 Effect AI 的 Responses 客户端。
 
-M1.1 至 M1.3.3 已完成。模型引用和兼容性决策见 [ADR 0009](adr/0009-model-reference.md)。下一步 M1.3.4 在恢复 JSONL 会话时切换模型或路由，验证旧用量何时失效。
+M1.1 至 M1.3.4 已完成。模型引用和兼容性决策见 [ADR 0009](adr/0009-model-reference.md)。下一步 M1.3.5 对比 M1 开发前后的 C7 离线长任务。
 
-| 步骤                | 依赖         | 改动范围                                                                                                                          | 合并前评审                     |
-| ------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| M1.1 明确请求选择   | 当前开发基线 | `examples/chatbot/{DeepSeek,DeepSeek.test}.ts`、`test/agent/openai-responses.test.ts`                                             | 确认隐式换模型的调用将收到错误 |
-| M1.2 收拢连接配置   | M1.1         | `examples/chatbot/`、`examples/mixed-runtime/WebRuntime.ts` 和相关测试                                                            | 确认非法配置的启动错误和默认值 |
-| M1.2.4 统一模型引用 | M1.2.3       | `packages/agent-runtime`、宿主入口及相关测试                                                                                      | 验证品牌类型和持久化兼容性     |
-| M1.3 验证注册与恢复 | M1.2.4       | `test/agent/{llm,openai-responses,context-usage,long-task-live,capacity-probe}.test.ts`、`test/architecture/dependencies.test.ts` | 沿用现有接口与交互             |
+| 步骤                | 依赖         | 改动范围                                                                                                                                       | 合并前评审                     |
+| ------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| M1.1 明确请求选择   | 当前开发基线 | `examples/chatbot/{DeepSeek,DeepSeek.test}.ts`、`test/agent/openai-responses.test.ts`                                                          | 确认隐式换模型的调用将收到错误 |
+| M1.2 收拢连接配置   | M1.1         | `examples/chatbot/`、`examples/mixed-runtime/WebRuntime.ts` 和相关测试                                                                         | 确认非法配置的启动错误和默认值 |
+| M1.2.4 统一模型引用 | M1.2.3       | `packages/agent-runtime`、宿主入口及相关测试                                                                                                   | 验证品牌类型和持久化兼容性     |
+| M1.3 验证注册与恢复 | M1.2.4       | `test/agent/{llm,openai-responses,context-usage,model-compat,long-task-live,capacity-probe}.test.ts`、`test/architecture/dependencies.test.ts` | 沿用现有接口与交互             |
 
 ## 包和注册关系
 
@@ -157,8 +157,10 @@ M1.3.1 的本地插件位于 [test/agent/fixtures/local-provider](../test/agent/
 - [x] M1.3.3 [Responses 本地服务](../test/agent/openai-responses.test.ts)在工具执行后暂停第二次响应。以 AgentLoop 收到 `Do` 为同步点，分别验证正常完成、注销路由和取消请求。每组均发出 2 次 HTTP 请求、执行 1 次工具，已输出文本没有重放。
   - 关闭注册 Scope 后，新请求在本地返回 `Unknown provider: deepseek`。原请求继续收到 `ne`，最终回复为 `Done`。本例的 HTTP 客户端由宿主持有，注册 Scope 只管理路由。
   - 关闭承载本轮执行的请求 Scope 后，服务端在测试清理前收到 `request.signal` 的 `abort` 事件。会话保存部分回复 `Do`，并将本轮标为 `interrupted`。
-- [ ] M1.3.4 从[同一份 JSONL](../test/agent/fixtures/model-717bbfa.jsonl)分别恢复三个会话副本，保持消息、工具和推理档位不变。通过 `agents.create` 选择原模型、只改模型名或只改路由。对照实际续聊请求，确认只有原选择复用旧用量，另两组按完整输入重新估算。
-- [ ] M1.3.5 在开发基线和改动后分别运行 [C7 离线长任务](INPUT-RESERVE.md) `bun examples/long-task/ReserveTask.ts`。检查工单号、编辑次数和任务结果。对比每组主模型和摘要调用次数，任何增加都需定位后再合入。执行 `bun run check`。这些验证不使用付费接口。
+- [x] M1.3.4 [会话恢复测试](../test/agent/model-compat.test.ts)从[同一份 JSONL](../test/agent/fixtures/model-717bbfa.jsonl)创建独立副本，通过 `agents.create` 选择原模型、只改模型名或只改路由。三组的消息、工具和推理档位相同。切换后仍能读出旧用量，但前缀指纹不匹配，计量器改用完整输入估算。新回复按本次模型选择记录用量指纹。
+  - 4096 窗口下，原选择复用 900 个输入 Token，再估算新增的 12 个。切换模型名或路由后，两组都估算为 99 个。
+  - 1000 窗口下，只有原选择触发摘要，压缩后估算为 58 个。两个切换组仍为 99 个，均只调用一次对话模型。旧用量来自离线样本，不能据此推断切换模型能节省 Token。
+- [ ] M1.3.5 在 M1.1 实现前的 `1f648c3` 和当前版本分别运行 [C7 离线长任务](INPUT-RESERVE.md) `bun examples/long-task/ReserveTask.ts`。检查工单号、编辑次数和任务结果。按摘要窗口、日志成本和预留倍率对齐 18 组结果，对比每组主模型和摘要调用次数，任何增加都需定位后再合入。执行 `bun run check`。这些验证不使用付费接口。
 
 ## M2 的类型和模型目录
 
