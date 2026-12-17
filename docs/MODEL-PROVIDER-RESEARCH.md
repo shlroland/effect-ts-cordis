@@ -74,6 +74,8 @@
 - **OpenCode**。[SessionCreateInput](https://github.com/anomalyco/opencode/blob/216c0dd36820fe4b43cb978fe9ae2ad36192d111/packages/client/src/promise/generated/types.ts#L4018-L4032) 的 model.providerID 和 model.id 都是字符串。内部用 [Provider.ID](https://github.com/anomalyco/opencode/blob/216c0dd36820fe4b43cb978fe9ae2ad36192d111/packages/schema/src/provider.ts#L9-L27) 和 [Model.ID](https://github.com/anomalyco/opencode/blob/216c0dd36820fe4b43cb978fe9ae2ad36192d111/packages/schema/src/model.ts#L11-L45) 区分标识类型。内置 Provider 常量有属性补全。品牌类型防止两类 ID 互换，无法表达某个模型属于哪家供应商。[会话执行器](https://github.com/anomalyco/opencode/blob/216c0dd36820fe4b43cb978fe9ae2ad36192d111/packages/core/src/session/runner/model.ts#L96-L112) 在运行时按两个 ID 查找显式选择的模型。
 - **本仓库建议**。保留动态注册和字符串入口。上层若已有静态模型目录，可用按路由区分的联合类型检查选择，再传给 `agents.create`。用两条虚构路由复验，空 provider 有两项候选，选中 company 后 model 只提示该路由的两个模型，跨路由组合报 TS2322。暂不引入全局声明合并。后续模型目录需要区分可发现的模型与允许直接请求的模型。
 
+在 `7389446` 上用 TypeScript 6.0.3 的 Compiler API 读取根 tsconfig，原始程序的语义错误为 0。仅在内存里将 `LlmRequest.provider` 和 `LlmRequest.model` 分别改为 `Schema.brand` 派生的 ProviderId 与 ModelId，再执行相同检查，29 个文件出现 212 条错误。原因之一是 [RunTurnOptions](../packages/agent-runtime/src/AgentLoop.ts#L31) 继承这两个字段，进而影响 [CreateAgentOptions](../packages/agent-runtime/src/Agents.ts#L12) 和各宿主调用。这个实验衡量直接收紧公开输入的影响，未测试只给内部解析结果加品牌的方案。
+
 ## 本地验证
 
 执行 `bun test test/architecture/dependencies.test.ts test/agent/{llm,openai-responses,long-task-live,capacity-probe}.test.ts`，13 个测试通过。另用临时脚本运行以下探针。配置来自 `ConfigProvider.fromUnknown`，模型使用本地替身，未发送付费请求。

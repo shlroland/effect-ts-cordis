@@ -2,12 +2,12 @@
 
 目标是让宿主选定的模型和推理档位贯穿预算检查、前缀校验和 HTTP 请求。Chatbot、混合运行时和长任务继续使用 Effect AI 的 Responses 客户端。
 
-按下表依次提交，开发基线为 `5cc4965`。编号用于规划，尚未开 PR。
+M1.1 已在 `7145602` 完成。接下来按 M1.2 的三个独立提交推进，每次带上对应测试。M1.3 验证跨模块行为。
 
 | 步骤                | 依赖         | 改动范围                                                                                                                          | 合并前评审                     |
 | ------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
 | M1.1 明确请求选择   | 当前开发基线 | `examples/chatbot/{DeepSeek,DeepSeek.test}.ts`、`test/agent/openai-responses.test.ts`                                             | 确认隐式换模型的调用将收到错误 |
-| M1.2 收拢连接配置   | M1.1         | `examples/chatbot/{DeepSeek,DeepSeek.test}.ts`、`examples/chatbot/README.md`、`examples/mixed-runtime/WebRuntime.ts` 和相关测试   | 确认非法配置的启动错误和默认值 |
+| M1.2 收拢连接配置   | M1.1         | `examples/chatbot/`、`examples/mixed-runtime/WebRuntime.ts` 和相关测试                                                            | 确认非法配置的启动错误和默认值 |
 | M1.3 验证注册与恢复 | M1.2         | `test/agent/{llm,openai-responses,context-usage,long-task-live,capacity-probe}.test.ts`、`test/architecture/dependencies.test.ts` | 沿用现有接口与交互             |
 
 ## 包和注册关系
@@ -100,7 +100,15 @@
 - [Live](../examples/long-task/Live.ts) 和 [CapacityProbe](../examples/long-task/CapacityProbe.ts) 保留 `task`、`probe` 与主模型、摘要各自的传输计数。只补验证，不改变报告格式。
 - [DshChat](../examples/mixed-runtime/DshChat.ts) 和官方 Web 走 DSH 的 Messages 协议，使用不同的地址规则。保持原样。
 
-### 实施与验收顺序
+### 提交顺序
+
+| 顺序                   | 提交范围                                                                                                     | 合入条件                                                                                         |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| M1.2.1 配置与工厂      | `DeepSeek.ts`、`DeepSeek.test.ts` 和 README。先复现无效配置仍能发请求，再实现分字段校验并提取 `makeProvider` | 无效配置不创建客户端，不发送请求，不泄露原值。正常配置保持 M1.1 行为和客户端复用                 |
+| M1.2.2 自定义 Provider | 在 `examples/chatbot/` 提取通用终端入口。接收已启动的应用和显式模型选择，保留默认 `runChatbot(profile)`      | 使用空 ConfigProvider 和本地模型完成一次终端对话。原 DeepSeek 入口仍能通过本地 HTTP 服务收发消息 |
+| M1.2.3 Web 启动与回归  | 修改 `WebRuntime.ts` 的配置和注册错误处理。复验终端、Web、长任务与容量探针                                   | 保留无 Key 的帮助命令。配置错误报告字段且不会就绪，调用计数与基线一致。通过全仓检查后进入 M1.3   |
+
+### 验收清单
 
 - [ ] 先在 [DeepSeek.test.ts](../examples/chatbot/DeepSeek.test.ts) 添加配置矩阵。验证缺失、空白、显式值优先、无效 URL、虚构敏感值不出现在错误、日志及 Session。无效配置不得注册或请求模型。
 - [ ] 提取配置和工厂，验证两条路由复用一个客户端、独立装配相互隔离、显式模型优先于默认值。复跑 M1.1。用实际 CLI 对本地服务发一轮纯文本请求，检查路径、退出码及输出。
@@ -120,15 +128,22 @@
 
 **建议的示例改动，待实施。** [Run.ts](../examples/chatbot/Run.ts#L9-L24) 现在先读 DeepSeek 配置并注册固定路由。将终端交互提取为接收已启动应用和模型选择的函数。现有 `runChatbot(profile)` 继续作为 DeepSeek 默认入口。自定义宿主完成注册或加载 profile 后可直接复用终端交互，无需访问 DeepSeek 配置。不要在两种入口中重复注册，也不按插件加载顺序猜测默认模型。
 
-2026-12-17 在 `fffbba0` 上用临时本地插件和空 ConfigProvider 验证了 TOML 装配、Agent.send 流式回复、Llm.generate 非流式回复、重复路由拒绝和自定义档位错误。原型通过类型检查。未使用外部模型。M1.3 可将不依赖 DeepSeek 的插件路径纳入回归。
+2026-12-17 在 `fffbba0` 上用临时本地插件和空 ConfigProvider 验证了 TOML 装配、Agent.send 流式回复、Llm.generate 非流式回复、重复路由拒绝和自定义档位错误。原型通过类型检查。未使用外部模型。M1.3 将不依赖 DeepSeek 的插件路径纳入回归。
 
 ## M1.3 验证运行时边界
 
 - [ ] M1.2 通过后，记录同名冲突、注销、新请求和恢复会话的基线。变更范围限定在表中测试。
+- [ ] 通过 TOML 加载本地 Provider 插件，使用空 ConfigProvider 跑通对话和摘要两条路径，验证卸载后新请求无法命中旧路由。
 - [ ] 固化[注册生命周期实验](MODEL-PROVIDER-RESEARCH.md)。覆盖不同 App 隔离、重名失败保留原绑定、注销后重新注册、延迟消费流。检查 runtime 未直接引入具体 SDK。
 - [ ] 暂停本地 HTTP 流，分别关闭注册 Scope 和请求 Scope。前者应阻止新调用，后者应中断在途请求。核对已输出内容和已执行工具没有被重放。
 - [ ] 恢复同一个 JSONL 会话，保持消息和工具不变，分别更换模型和路由，确认两种更换都放弃旧用量。
 - [ ] 在开发基线和改动后分别运行 [C7 离线长任务](INPUT-RESERVE.md) `bun examples/long-task/ReserveTask.ts`。检查工单号、编辑次数和任务结果。对比每组主模型和摘要调用次数，任何增加都需定位后再合入。执行 `bun run check`。这些验证不使用付费接口。
+
+## M2 的类型和模型目录
+
+M1 保留 `agents.create({ provider, model })` 的字符串输入。固定目录的应用可以在本地用可辨识联合类型检查组合，再把选择传给 runtime。动态插件仍在当前应用的注册表内解析。暂不引入全局声明合并。
+
+M2 先区分“目录中可列出的模型”和“给定路由能否解析指定模型”，再基于同一份元数据处理对话和摘要的窗口、输出限制与推理档位。若内部需要防止两种 ID 传反，在目录解析边界评估品牌类型。品牌类型本身不能推导模型归属，见[类型补全实验](MODEL-PROVIDER-RESEARCH.md#provider-和模型名的类型提示)。
 
 ## 完成条件
 
