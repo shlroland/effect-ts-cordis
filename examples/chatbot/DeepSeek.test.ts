@@ -1,7 +1,9 @@
-import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
+import { OpenAiClient, OpenAiLanguageModel, type OpenAiSchema } from "@effect/ai-openai"
 import {
+  AgentEvents,
   AgentLoop,
   Agents,
+  compactionRecord,
   Llm,
   Model,
   plugin as runtime,
@@ -12,9 +14,12 @@ import {
 import { boot } from "@etsc/app-boot"
 import { ContextCompaction, contextCompactionPlugin } from "@etsc/context-compaction"
 import { App, Plugin } from "@etsc/core"
+import { layer } from "@etsc/loader"
 import { memorySessionPersistencePlugin } from "@etsc/session-persistence"
+import { jsonlSessionPersistencePlugin } from "@etsc/session-persistence-jsonl"
+import { type TokenMeasurement, TokenMeter } from "@etsc/token-meter"
 import { expect, spyOn, test } from "bun:test"
-import { ConfigProvider, Effect, Schema, Stream } from "effect"
+import { ConfigProvider, Effect, FileSystem, Schema, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { deepSeek } from "./DeepSeek.ts"
 
@@ -23,7 +28,13 @@ const decodeRequest = Schema.decodeUnknownSync(
   Schema.Struct({ model: Schema.String, stream: Schema.optional(Schema.Boolean) })
 )
 
-const localProvider = Effect.fnUntraced(function*(isIncomplete: (model: string) => boolean = () => false) {
+const localProvider = Effect.fnUntraced(function*({
+  isIncomplete = () => false,
+  usage
+}: {
+  readonly isIncomplete?: (model: string) => boolean
+  readonly usage?: OpenAiSchema.ResponseUsage | undefined
+} = {}) {
   const bodies: Array<unknown> = []
   const server = yield* Effect.acquireRelease(
     Effect.sync(() =>
@@ -42,11 +53,12 @@ const localProvider = Effect.fnUntraced(function*(isIncomplete: (model: string) 
             status: incomplete ? "incomplete" : "completed",
             ...(incomplete ? { incomplete_details: { reason: "max_output_tokens" } } : {})
           }
+          const result = usage === undefined ? response : { ...response, usage }
           if (stream) {
             const events = [
               { type: "response.created", response },
               { type: "response.output_text.delta", item_id: "msg", output_index: 0, content_index: 0, delta: "OK" },
-              { type: incomplete ? "response.incomplete" : "response.completed", response }
+              { type: incomplete ? "response.incomplete" : "response.completed", response: result }
             ]
             return new Response(
               events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
@@ -56,7 +68,7 @@ const localProvider = Effect.fnUntraced(function*(isIncomplete: (model: string) 
             )
           }
           return Response.json({
-            ...response,
+            ...result,
             object: "response",
             output: [{
               type: "message",
@@ -160,7 +172,7 @@ test("explicit output limits reject SDK conflicts before sending and preserve th
 test("Responses sends independent chat and summary limits and keeps history when the summary is truncated", () =>
   Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     let incomplete: string | undefined = "brief"
-    const { bodies, provider } = yield* localProvider((model) => model === incomplete)
+    const { bodies, provider } = yield* localProvider({ isIncomplete: (model) => model === incomplete })
     const { registry } = yield* App.launch(Plugin.mergeAll(
       runtime(),
       memorySessionPersistencePlugin(),
@@ -217,6 +229,121 @@ test("Responses sends independent chat and summary limits and keeps history when
     expect(bodies[3]).toMatchObject({ model: model.id, stream: true, max_output_tokens: 512 })
     expect(bodies).toHaveLength(4)
   }))))
+
+const reportedUsage = {
+  input_tokens: 128,
+  input_tokens_details: { cached_tokens: 96 },
+  output_tokens: 40,
+  output_tokens_details: { reasoning_tokens: 24 },
+  total_tokens: 168
+} satisfies OpenAiSchema.ResponseUsage
+
+const normalizedUsage = {
+  inputTokens: { total: 128, uncached: 32, cacheRead: 96 },
+  outputTokens: { total: 40, text: 16, reasoning: 24 }
+}
+
+for (const usage of [reportedUsage, undefined]) {
+  const scenario = usage === undefined ? "omitted" : "reported"
+  test(`non-streaming Responses preserves ${scenario} usage`, () =>
+    Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { provider } = yield* localProvider({ usage })
+      const { registry } = yield* App.launch(Plugin.mergeAll(runtime(), memorySessionPersistencePlugin()))
+      const llm = yield* registry.get(Llm)
+      yield* llm.registerProvider(request.model.providerId, provider)
+      const reply = yield* llm.generate(request)
+      expect(reply.text).toBe("OK")
+      expect(reply.finishReason).toBe("stop")
+      if (usage === undefined) {
+        expect(Object.values(reply.usage.inputTokens).every((count) => count === undefined)).toBe(true)
+        expect(Object.values(reply.usage.outputTokens).every((count) => count === undefined)).toBe(true)
+      } else {
+        expect(reply.usage).toMatchObject(normalizedUsage)
+        expect(reply.usage.inputTokens.cacheWrite).toBeUndefined()
+      }
+    }))))
+
+  test(`streaming Responses with ${scenario} usage drives the next budget check after reopening JSONL`, () =>
+    Effect.runPromise(
+      Effect.scoped(Effect.gen(function*() {
+        const root = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const { bodies, provider } = yield* localProvider({ usage })
+        const { model } = request
+        const open = Effect.gen(function*() {
+          const app = yield* App.launch(Plugin.mergeAll(
+            runtime(),
+            jsonlSessionPersistencePlugin({ root, compression: "none" }),
+            contextCompactionPlugin({
+              provider: model.providerId,
+              model: "brief",
+              summaryWindow: 4096,
+              summaryOutputReserve: 256,
+              keepRecentTurns: 0,
+              automatic: { contextWindow: 232, outputReserve: 8, safetyMargin: 0 }
+            })
+          ))
+          yield* (yield* app.registry.get(Llm)).registerProvider(model.providerId, provider)
+          return app
+        })
+        const original = "Evidence ".repeat(84)
+        const sessionId = yield* Effect.scoped(Effect.gen(function*() {
+          const { registry } = yield* open
+          const agent = yield* (yield* registry.get(Agents)).create({ model })
+          expect(yield* agent.send(original)).toBe("OK")
+          return agent.session.id
+        }))
+
+        const { registry, events } = yield* open
+        const agent = yield* (yield* registry.get(Agents)).create({ sessionId, model })
+        const assistant = (yield* agent.session.history).at(-1)
+        if (assistant?.kind !== "assistant") throw new Error("Missing restored assistant")
+        if (usage === undefined) {
+          expect(assistant.usage).toBeUndefined()
+        } else {
+          expect(assistant.usage).toMatchObject(normalizedUsage)
+        }
+        const meter = yield* registry.get(TokenMeter)
+        const measurements: Array<{ admitted: TokenMeasurement; local: TokenMeasurement }> = []
+        yield* events.on(
+          AgentEvents.PreStep,
+          Effect.fnUntraced(function*(step) {
+            const prefix = step.previousUsage
+            expect(prefix?.usage).toEqual(assistant.usage)
+            measurements.push({
+              admitted: yield* meter.measure(step.request, prefix).pipe(Effect.orDie),
+              local: yield* meter.measure(step.request).pipe(Effect.orDie)
+            })
+          })
+        )
+        expect(yield* agent.send("Follow up ".repeat(12))).toBe("OK")
+
+        const dispatched = bodies.map((body) => {
+          const { model, stream } = decodeRequest(body)
+          return [model, stream === true]
+        })
+        const commits = (yield* agent.session.records).filter(({ type }) => type === compactionRecord)
+        expect(measurements).toHaveLength(1)
+        const [checked] = measurements
+        if (usage === undefined) {
+          expect(dispatched).toEqual([[model.id, true], ["brief", false], [model.id, true]])
+          expect(commits).toHaveLength(1)
+          expect(JSON.stringify(bodies[1])).toContain(original)
+          expect(JSON.stringify(bodies[2])).toContain("<history-summary>")
+          expect(checked?.admitted).toEqual(checked?.local)
+          expect(checked?.admitted.source).toBe("estimated")
+        } else {
+          expect(dispatched).toEqual([[model.id, true], [model.id, true]])
+          expect(commits).toHaveLength(0)
+          expect(JSON.stringify(bodies[1])).toContain(original)
+          expect(JSON.stringify(bodies[1])).not.toContain("inputTokens")
+          expect(checked).toEqual({
+            admitted: { source: "hybrid", measured: 128, estimated: 36, total: 164 },
+            local: { source: "estimated", measured: 0, estimated: 226, total: 226 }
+          })
+        }
+      })).pipe(Effect.provide(layer))
+    ))
+}
 
 test("explicit model and effort changes reach Responses with distinct usage fingerprints", () =>
   Effect.runPromise(Effect.scoped(Effect.gen(function*() {
