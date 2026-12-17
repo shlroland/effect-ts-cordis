@@ -89,7 +89,7 @@
 | 向现有示例分别提供缺失、空字符串和全空格的 Key                                   | 缺失和空字符串返回 ConfigError，全空格能通过初始化                                   |
 | 提供格式错误的地址、空模型名、不支持的推理档位                                   | 地址能通过初始化，空模型名回退到默认值，不支持的档位在解析模型时返回 LlmError        |
 
-[现有注册测试](../test/agent/llm.test.ts#L8-L51)覆盖作用域释放，[Responses 本地服务测试](../test/agent/openai-responses.test.ts#L65-L113)覆盖完整工具调用链。临时探针还没有成为仓库的回归测试。实际客户端在插件卸载时能否继续完成流式请求，需要在 M1.2 用可暂停的本地 HTTP 服务验证。
+后续进展见 [M1.3 实施计划](MODEL-PROVIDER-PLAN.md)。前三项探针已纳入[注册回归测试](../test/agent/llm.test.ts)。延迟消费的流还没有发出请求，无法据此判断注销对在途请求的影响。M1.3.3 将在 [Responses 本地服务](../test/agent/openai-responses.test.ts)暂停已经开始的响应，分别验证注销路由和取消请求。
 
 ## 实施建议
 

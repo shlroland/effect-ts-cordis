@@ -1,15 +1,91 @@
-import { Agents, Llm, Model, Provider, SystemPrompt, Tools, withOutput } from "@etsc/agent-runtime"
+import {
+  Agents,
+  Llm,
+  llmPlugin,
+  type LlmProvider,
+  Model,
+  Provider,
+  SystemPrompt,
+  Tools,
+  withOutput
+} from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { ContextCompaction } from "@etsc/context-compaction"
-import { Instance } from "@etsc/core"
+import { App, Instance } from "@etsc/core"
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect, Stream } from "effect"
 import { AiError, LanguageModel, Prompt } from "effect/ai"
 import { join } from "node:path"
+import { modelStream } from "./model-stream.ts"
 
 const ref = Model.make({ providerId: "test", id: "test-model" })
 const localProfile = join(import.meta.dir, "fixtures/local-provider")
 const emptyConfig = ConfigProvider.layer(ConfigProvider.fromUnknown({}))
+
+const reply = (text: string): LlmProvider => () =>
+  LanguageModel.make({
+    generateText: () => Effect.succeed([{ type: "text", text }]),
+    streamText: () => modelStream(Effect.succeed([{ type: "text-delta", id: "reply", delta: text }]))
+  })
+
+const launchLlm = Effect.fnUntraced(function*(plugin: ReturnType<typeof llmPlugin> = llmPlugin()) {
+  const { registry } = yield* App.launch(plugin)
+  return yield* registry.get(Llm)
+})
+
+test("apps launched from the same plugin own independent provider routes", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const plugin = llmPlugin()
+    const first = yield* launchLlm(plugin)
+    const request = { model: ref, prompt: "Hello." }
+    yield* first.registerProvider(ref.providerId, reply("first"))
+
+    yield* Effect.scoped(Effect.gen(function*() {
+      const second = yield* launchLlm(plugin)
+      yield* second.registerProvider(ref.providerId, reply("second"))
+      expect((yield* first.generate(request)).text).toBe("first")
+      expect((yield* second.generate(request)).text).toBe("second")
+    }))
+
+    expect((yield* first.generate(request)).text).toBe("first")
+  })))
+})
+
+test("closing a rejected duplicate registration leaves the original provider bound", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const llm = yield* launchLlm()
+    const request = { model: ref, prompt: "Hello." }
+    yield* llm.registerProvider(ref.providerId, reply("original"))
+    yield* Effect.scoped(Effect.gen(function*() {
+      const duplicate = yield* Effect.flip(llm.registerProvider(ref.providerId, reply("duplicate")))
+      expect(duplicate).toMatchObject({ _tag: "LlmError", message: "Provider already registered: test" })
+      expect((yield* llm.generate(request)).text).toBe("original")
+    }))
+    expect((yield* llm.generate(request)).text).toBe("original")
+  })))
+})
+
+test("a delayed stream resolves the current route each time it is consumed", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const llm = yield* launchLlm()
+    const request = { model: ref, prompt: "Hello." }
+    const delayed = yield* Effect.scoped(Effect.gen(function*() {
+      yield* llm.registerProvider(ref.providerId, reply("old"))
+      return llm.stream(request)
+    }))
+
+    expect(yield* Effect.flip(Stream.runDrain(delayed))).toMatchObject({
+      _tag: "LlmError",
+      message: "Unknown provider: test"
+    })
+    yield* llm.registerProvider(ref.providerId, reply("new"))
+    expect(yield* Stream.runCollect(delayed)).toMatchObject([
+      { type: "text-delta", delta: "new" },
+      { type: "finish", reason: "stop" }
+    ])
+    expect((yield* llm.generate(request)).text).toBe("new")
+  })))
+})
 
 test("a TOML provider serves streaming chat and compaction until its plugin is disposed", async () => {
   await Effect.runPromise(
@@ -91,12 +167,6 @@ test("the native profile assembles a prompt and returns model tool calls to its 
         expect(name).toBe(ref.id)
         return Effect.succeed(model)
       })
-      const duplicate = yield* llm.registerProvider(ref.providerId, () => Effect.die("Duplicate replaced the provider"))
-        .pipe(
-          Effect.flip
-        )
-      expect(duplicate).toMatchObject({ _tag: "LlmError", message: "Provider already registered: test" })
-
       const instructions = yield* systemPrompt.assemble({ provider: ref.providerId, model: ref.id })
       const response = yield* llm.generate({
         model: ref,

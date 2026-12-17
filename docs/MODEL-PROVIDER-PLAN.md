@@ -2,7 +2,7 @@
 
 目标是让宿主选定的模型和推理档位贯穿预算检查、前缀校验和 HTTP 请求。Chatbot、混合运行时和长任务继续使用 Effect AI 的 Responses 客户端。
 
-M1.1 至 M1.3.1 已完成。模型引用和兼容性决策见 [ADR 0009](adr/0009-model-reference.md)。下一步 M1.3.2 验证不同应用的路由隔离、同名注册和延迟消费流。
+M1.1 至 M1.3.2 已完成。模型引用和兼容性决策见 [ADR 0009](adr/0009-model-reference.md)。下一步 M1.3.3 用本地 HTTP 流验证注销和取消对在途请求的影响。
 
 | 步骤                | 依赖         | 改动范围                                                                                                                          | 合并前评审                     |
 | ------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
@@ -152,8 +152,9 @@ M1.3.1 的本地插件位于 [test/agent/fixtures/local-provider](../test/agent/
 [本地插件](../test/agent/fixtures/local-provider/Provider.ts)从 [profile.toml](../test/agent/fixtures/local-provider/profile.toml) 读取路由 `company`。宿主用 `Model.make({ providerId: "company", id: "chat", reasoningEffort: "high" })` 创建对话模型引用。压缩插件单独选择 `brief`，它拒绝任何推理档位，因此对话档位泄漏到摘要请求会使测试失败。插件实例名 `local-models` 只用于定位要卸载的实例。
 
 - [x] M1.3.1 [插件回归](../test/agent/llm.test.ts)使用空 ConfigProvider，通过 TOML 启动应用。检查流式对话、非流式摘要提交和无效模型或档位的错误。卸载后原 Agent 仍在，`agent.send` 和 `llm.generate` 的新请求都返回 `Unknown provider: company`。
-- [ ] M1.3.2 固化[注册生命周期实验](MODEL-PROVIDER-RESEARCH.md)。覆盖不同 App 隔离、重名失败保留原绑定、注销后重新注册、延迟消费流。检查 runtime 未直接引入具体 SDK。
-- [ ] M1.3.3 暂停本地 HTTP 流，分别关闭注册 Scope 和请求 Scope。前者应阻止新调用，后者应中断在途请求。核对已输出内容和已执行工具没有被重放。
+- [x] M1.3.2 [注册测试](../test/agent/llm.test.ts)验证两个 App 复用同一插件定义时各自持有同名路由，关闭其中一个不会影响另一个。重复注册失败后关闭申请方作用域，原绑定仍有效。`llm.stream(request)` 每次消费时查找路由。注销后消费返回 `Unknown provider`，重新注册后再次消费同一条 Stream 会命中新工厂。
+  - [架构测试](../test/architecture/dependencies.test.ts)检查 runtime 的 dependencies、peerDependencies 和 optionalDependencies。目前唯一的外部运行时依赖是 `effect`。新增外部包需要显式更新允许列表。源码检查覆盖未声明的 SDK 类型导入和字面量动态导入，允许 `effect/ai`。
+- [ ] M1.3.3 复用 [Responses 本地服务](../test/agent/openai-responses.test.ts)，收到首段文本或工具执行信号后暂停响应，分两次验证。仅关闭注册 Scope 时，新调用应在发出 HTTP 请求前失败，已开始的流应能继续。关闭请求 Scope 时，服务端应观察到连接取消。按请求数、输出片段和工具执行次数检查是否发生重放。
 - [ ] M1.3.4 恢复同一个 JSONL 会话，保持消息和工具不变，分别更换模型和路由，确认两种更换都放弃旧用量。
 - [ ] M1.3.5 在开发基线和改动后分别运行 [C7 离线长任务](INPUT-RESERVE.md) `bun examples/long-task/ReserveTask.ts`。检查工单号、编辑次数和任务结果。对比每组主模型和摘要调用次数，任何增加都需定位后再合入。执行 `bun run check`。这些验证不使用付费接口。
 

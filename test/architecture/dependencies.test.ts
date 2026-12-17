@@ -105,6 +105,13 @@ test("workspace dependencies are acyclic and keep core and agent-runtime below t
   expect(graphProblems(manifests)).toEqual([])
 })
 
+test("agent-runtime relies on Effect AI and leaves provider SDKs to adapters", () => {
+  const runtime = packages.find(({ manifest }) => manifest.name === "@etsc/agent-runtime")
+  if (!runtime) throw new Error("missing @etsc/agent-runtime")
+  const external = [...dependencies(runtime.manifest)].filter((name) => !runtimeDependencies.includes(name))
+  expect(external).toEqual(["effect"])
+})
+
 test("published libraries import only local files and declared dependencies", () => {
   const sources = new Bun.Glob("src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}")
   const problems: Array<string> = []
@@ -152,6 +159,9 @@ test("source checks include type imports, re-exports and literal module loads", 
     type T = import("undeclared/types").T
     const module = await import("@scope/pkg/subpath")
     require("other")
+    import type { OpenAiClient } from "@effect/ai-openai"
+    const sdk = await import("openai/resources")
+    import "effect/ai"
     import "effect/Schema"
     import "node:path"
     import "./local.ts"
@@ -163,6 +173,8 @@ test("source checks include type imports, re-exports and literal module loads", 
     `${file}:3 ../../agent-headless/src/Snapshot.ts — path leaves package`,
     `${file}:4 undeclared/types — missing undeclared in ${dir}/package.json`,
     `${file}:5 @scope/pkg/subpath — missing @scope/pkg in ${dir}/package.json`,
-    `${file}:6 other — missing other in ${dir}/package.json`
+    `${file}:6 other — missing other in ${dir}/package.json`,
+    `${file}:7 @effect/ai-openai — missing @effect/ai-openai in ${dir}/package.json`,
+    `${file}:8 openai/resources — missing openai in ${dir}/package.json`
   ])
 })
