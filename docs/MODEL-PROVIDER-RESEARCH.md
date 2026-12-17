@@ -66,6 +66,14 @@
 - 采用 DSH 的 HTTP(S) 基址校验思路，保留 Responses 协议。DSH 会修剪 Key 首尾空白，再检查可见 ASCII。我们的初稿把模型名的 Schema 也用于 Key，离线验证发现 `Schema.Trimmed.check(Schema.isNonEmpty())` 允许内部空格和换行。建议给 Key 单独的校验，继续拒绝首尾空白，补充内部空白和控制字符用例。是否进一步限定为可见 ASCII 取决于兼容网关要求。
 - 当前只有一条选定的 DeepSeek 连接，配置不合法就在装配时失败。多 Provider 目录中的可用性判断、动态凭据、额外注册表与 SDK 缓存留待出现相应需求时再评估。
 
+### Provider 和模型名的类型提示
+
+2026-12-17 用 TypeScript 6.0.3 语言服务检查了已安装的 `@deepseek-ai/dsh-agent@0.2.3-alpha.4` 和 OpenCode `216c0dd3` 的 Promise 客户端。两者在空字符串处都没有返回具体名称候选，也没有拒绝虚构的 `company/demo-chat` 组合。这里只验证 TypeScript 类型，不涉及编辑器插件的额外提示。
+
+- **DSH**。上游 [AgentOptions](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/core/agent/src/runtime-types.ts#L32-L39) 的 provider、model 都是可选字符串。[目录查询与精确解析](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/llm/llm/src/index.ts#L733-L771) 分开处理。按目录选择的入口可以限制可选项，直接请求则由适配器解释该模型 ID，未列出不等于不可用。
+- **OpenCode**。[SessionCreateInput](https://github.com/anomalyco/opencode/blob/216c0dd36820fe4b43cb978fe9ae2ad36192d111/packages/client/src/promise/generated/types.ts#L4018-L4032) 的 model.providerID 和 model.id 都是字符串。内部用 [Provider.ID](https://github.com/anomalyco/opencode/blob/216c0dd36820fe4b43cb978fe9ae2ad36192d111/packages/schema/src/provider.ts#L9-L27) 和 [Model.ID](https://github.com/anomalyco/opencode/blob/216c0dd36820fe4b43cb978fe9ae2ad36192d111/packages/schema/src/model.ts#L11-L45) 区分标识类型。内置 Provider 常量有属性补全。品牌类型防止两类 ID 互换，无法表达某个模型属于哪家供应商。[会话执行器](https://github.com/anomalyco/opencode/blob/216c0dd36820fe4b43cb978fe9ae2ad36192d111/packages/core/src/session/runner/model.ts#L96-L112) 在运行时按两个 ID 查找显式选择的模型。
+- **本仓库建议**。保留动态注册和字符串入口。上层若已有静态模型目录，可用按路由区分的联合类型检查选择，再传给 `agents.create`。用两条虚构路由复验，空 provider 有两项候选，选中 company 后 model 只提示该路由的两个模型，跨路由组合报 TS2322。暂不引入全局声明合并。后续模型目录需要区分可发现的模型与允许直接请求的模型。
+
 ## 本地验证
 
 执行 `bun test test/architecture/dependencies.test.ts test/agent/{llm,openai-responses,long-task-live,capacity-probe}.test.ts`，13 个测试通过。另用临时脚本运行以下探针。配置来自 `ConfigProvider.fromUnknown`，模型使用本地替身，未发送付费请求。
