@@ -49,7 +49,8 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 
 - [M1](MODEL-PROVIDER-PLAN.md) 已完成。根据[调研](MODEL-PROVIDER-RESEARCH.md)和 [Effect AI 扩展实验](EFFECT-AI-EXTENSIONS.md)复用现有 Responses 适配器。宿主与插件可以注册自定义 Provider，对话和摘要各自使用[模型引用](adr/0009-model-reference.md)。已验证请求选择、用量指纹、路由生命周期、取消和旧会话恢复。M1 前后 18 组 C7 离线任务结果和调用次数逐组一致。独立发包待定。
 - [M2.1 调研](MODEL-CAPABILITIES-RESEARCH.md)已对照 Pi、OpenCode、DSH 和 Codex，验证宿主目录与按 ID 请求可以分开，输出预留也不会自动限制 HTTP 请求。
-- [M2.2](MODEL-PROVIDER-PLAN.md#m222-目录注册与查询) 已完成静态模型目录的校验、注册和查询。允许直接调用目录外模型。下一步分别处理对话与摘要预算和出站限制。
+- [M2.2](MODEL-PROVIDER-PLAN.md#m222-目录注册与查询) 已完成静态模型目录的校验、注册和查询。允许直接调用目录外模型。
+- [M2.3.1](MODEL-PROVIDER-PLAN.md#m231-输入预算计算) 已支持在计算输入预算时显式传入模型信息。下一步在对话和摘要检查时分别读取当前路由的目录，再处理出站限制。
 - M3 用本地 HTTP 替身验证流式与非流式请求、用量、取消及错误归一化。回放 C7 长任务，检查接入前后预算判定和摘要行为。
 
 ## read：已要求实现的近期特性

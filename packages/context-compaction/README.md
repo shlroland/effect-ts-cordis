@@ -94,6 +94,10 @@ Version 2 records identify the turn, step and prior turn coverage. The runtime v
 
 Use `yield* inputLimits(budget)` to inspect the available input, margin, proactive threshold and compaction target used by the plugin. The request budget requires `contextWindow` and `outputReserve`. `safetyMargin` defaults to 5% of the conversation window. Proactive compaction starts above 90% of available input capacity and aims below 75%. Summary requests separately reserve 5% of their model window.
 
+To evaluate a catalog entry, call `yield* inputLimits(budget, { unit: meter.unit, model })` with the `Model.Info` for that request. In token mode the smaller of the host and model windows determines the default margin. The calculator subtracts the host output reserve and margin, then caps the result at `maxInputTokens` when declared. Both compaction thresholds use that final result. A budget with no room for input fails with `SessionError`.
+
+An undefined model or a byte meter keeps the host budget. The calculator never substitutes `maxOutputTokens` for the host reserve. The plugin still uses host budgets until automatic catalog lookup is connected.
+
 The default estimator divides UTF-8 bytes by four and rounds up. It can underestimate dense code, logs and multilingual text. Keep the safety margin and verify limits against provider usage. A custom estimator must account for both selected models. This version handles native textual history and JSON tool results; DSH message records are rejected.
 
 Output reserves describe provider configuration. They do not change provider output limits through the current `Llm` interface. Configure matching limits on the registered providers. The plugin also checks summary length after generation and rejects a truncated or oversized response.

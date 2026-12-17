@@ -1,3 +1,4 @@
+import { Model } from "@etsc/agent-runtime"
 import { inputLimits } from "@etsc/context-compaction"
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
@@ -16,6 +17,57 @@ test("capacity rounds safety up and the compaction target down, including small 
       Effect.flip(inputLimits({ contextWindow: 8, outputReserve: 1, safetyMargin }))
     )
     expect(result._tag).toBe("SessionError")
+  }
+})
+
+test("chat and summary budgets use their own smaller window before computing the default margin", async () => {
+  const chat = Model.Info.make({ id: Model.Id.make("chat"), contextWindow: 4096, maxInputTokens: 4000 })
+  const brief = Model.Info.make({ id: Model.Id.make("brief"), contextWindow: 8192 })
+  const [main, summary] = await Effect.runPromise(Effect.all([
+    inputLimits({ contextWindow: 16384, outputReserve: 512 }, { unit: "tokens", model: chat }),
+    inputLimits({ contextWindow: 2048, outputReserve: 256 }, { unit: "tokens", model: brief })
+  ]))
+  expect(main).toEqual({ available: 3379, margin: 205, threshold: 3041.1, target: 2534 })
+  expect(summary).toMatchObject({ available: 1689, margin: 103, target: 1266 })
+  expect(summary.threshold).toBeCloseTo(1520.1)
+})
+
+test("the input cap applies after reserves and sets both compaction thresholds", async () => {
+  const budget = { contextWindow: 8192, outputReserve: 512, safetyMargin: 100 }
+  const id = Model.Id.make("chat")
+  const calculate = (model: Model.Info) => Effect.runPromise(inputLimits(budget, { unit: "tokens", model }))
+  expect(await calculate({ id, maxInputTokens: 1000 }))
+    .toEqual({ available: 1000, margin: 100, threshold: 900, target: 750 })
+  expect(await calculate({ id, contextWindow: 1612, maxInputTokens: 1200, maxOutputTokens: 32 }))
+    .toEqual({ available: 1000, margin: 100, threshold: 900, target: 750 })
+})
+
+test("missing metadata, output limits alone and byte budgets preserve the host calculation", async () => {
+  const budget = { contextWindow: 4096, outputReserve: 512 }
+  const host = await Effect.runPromise(inputLimits(budget))
+  const id = Model.Id.make("chat")
+  for (const model of [undefined, { id }, { id, maxOutputTokens: 4096 }]) {
+    expect(await Effect.runPromise(inputLimits(budget, { unit: "tokens", model }))).toEqual(host)
+  }
+  const model = { id, contextWindow: 128, maxInputTokens: 16 }
+  expect(await Effect.runPromise(inputLimits(budget, { unit: "bytes", model }))).toEqual(host)
+})
+
+test("a smaller model window cannot hide an invalid host budget or erase the safety margin", async () => {
+  const model = { id: Model.Id.make("chat"), contextWindow: 1000 }
+  const check = (contextWindow: number, safetyMargin: number) =>
+    inputLimits({ contextWindow, outputReserve: 900, safetyMargin }, { unit: "tokens", model })
+  expect((await Effect.runPromise(check(4096, 99))).available).toBe(1)
+  expect((await Effect.runPromise(Effect.flip(check(4096, 100)))).message).toBe("No input budget remains")
+  expect((await Effect.runPromise(Effect.flip(check(Infinity, 0)))).message).toBe("Invalid request budget")
+})
+
+test("direct callers cannot pass invalid token limits even if a smaller host limit would mask them", async () => {
+  const budget = { contextWindow: 4096, outputReserve: 512 }
+  for (const limits of [{ contextWindow: Infinity }, { maxInputTokens: NaN }, { maxInputTokens: 0 }]) {
+    const model = { id: Model.Id.make("chat"), ...limits }
+    const failure = await Effect.runPromise(Effect.flip(inputLimits(budget, { unit: "tokens", model })))
+    expect(failure).toMatchObject({ _tag: "SessionError", message: "Invalid model metadata" })
   }
 })
 
