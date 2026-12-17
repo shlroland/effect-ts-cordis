@@ -2,13 +2,14 @@
 
 目标是让宿主选定的模型和推理档位贯穿预算检查、前缀校验和 HTTP 请求。Chatbot、混合运行时和长任务继续使用 Effect AI 的 Responses 客户端。
 
-M1.1 和 M1.2 已完成。下一步 M1.3 先验证注册与插件卸载，再验证在途请求取消、会话恢复和长任务。
+M1.1 至 M1.2.3 已完成。M1.2.4 先统一模型引用，再进入 M1.3 的注册与恢复验证。
 
 | 步骤                | 依赖         | 改动范围                                                                                                                          | 合并前评审                     |
 | ------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
 | M1.1 明确请求选择   | 当前开发基线 | `examples/chatbot/{DeepSeek,DeepSeek.test}.ts`、`test/agent/openai-responses.test.ts`                                             | 确认隐式换模型的调用将收到错误 |
 | M1.2 收拢连接配置   | M1.1         | `examples/chatbot/`、`examples/mixed-runtime/WebRuntime.ts` 和相关测试                                                            | 确认非法配置的启动错误和默认值 |
-| M1.3 验证注册与恢复 | M1.2         | `test/agent/{llm,openai-responses,context-usage,long-task-live,capacity-probe}.test.ts`、`test/architecture/dependencies.test.ts` | 沿用现有接口与交互             |
+| M1.2.4 统一模型引用 | M1.2.3       | `packages/agent-runtime`、宿主入口及相关测试                                                                                      | 验证品牌类型和持久化兼容性     |
+| M1.3 验证注册与恢复 | M1.2.4       | `test/agent/{llm,openai-responses,context-usage,long-task-live,capacity-probe}.test.ts`、`test/architecture/dependencies.test.ts` | 沿用现有接口与交互             |
 
 ## 包和注册关系
 
@@ -21,7 +22,7 @@ M1.1 和 M1.2 已完成。下一步 M1.3 先验证注册与插件卸载，再验
 - 宿主装配时解析连接地址、凭据和默认模型。连接使用一个 `OpenAiClient`，凭据仅在客户端构造时使用。
 - [LlmRequest](../packages/agent-runtime/src/Llm.ts#L45-L58) 中的 `provider`、`model`、`reasoningEffort` 决定本次请求。路由名可以是 `deepseek`、`task` 或 `probe`。不同部署使用不同路由名。暂不支持同名路由在恢复会话时切换到另一种计量方式。
 - [AgentLoop](../packages/agent-runtime/src/AgentLoop.ts#L212-L219) 在消费流之前计算[用量指纹](../packages/agent-runtime/src/ProviderUsage.ts#L26-L44)。[Llm](../packages/agent-runtime/src/Llm.ts#L88-L122) 随后按路由名解析工厂。工厂只能把已选参数转换为 SDK 表示。DeepSeek 将缺省和 `off` 映射为 `none`。指纹继续保留请求原值，语义等价的不同写法可能少复用一次前缀。
-- 配置和请求都沿用现有入口。固定模型可由 `Model.make` 提供 Layer，但 [Effect AI 实验](EFFECT-AI-EXTENSIONS.md) 已验证，仅切换到 Model 仍允许实际请求与 ModelName 不一致。动态宿主保留 `Llm.registerProvider` 的重名检查和 Scope 释放。暂不增加注册表、模型缓存、透明降级或公开适配器包。
+- 配置和请求都沿用现有入口。固定模型可由 Effect AI 的 `Model.make` 提供 Layer，但 [Effect AI 实验](EFFECT-AI-EXTENSIONS.md) 已验证，仅切换到 Model 仍允许实际请求与 ModelName 不一致。动态宿主保留 `Llm.registerProvider` 的重名检查和 Scope 释放。暂不增加注册表、模型缓存、透明降级或公开适配器包。
 
 ## M1.1 在发送前检查模型冲突
 
@@ -102,11 +103,11 @@ M1.1 和 M1.2 已完成。下一步 M1.3 先验证注册与插件卸载，再验
 
 ### 提交顺序
 
-| 顺序                   | 提交范围                                                                                                        | 合入条件                                                                                         |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| M1.2.1 配置与工厂      | `DeepSeek.ts`、`DeepSeek.test.ts` 和 README。先复现无效配置仍能发请求，再实现分字段校验并提取 `makeProvider`    | 无效配置不创建客户端，不发送请求，不泄露原值。正常配置保持 M1.1 行为和客户端复用                 |
-| M1.2.2 自定义 Provider | 在 `examples/chatbot/` 提取通用终端入口。接收已有的 `Agents` 服务和显式模型选择，保留默认 `runChatbot(profile)` | 使用空 ConfigProvider 和本地模型完成两轮终端对话。原 DeepSeek 入口仍能通过本地 HTTP 服务收发消息 |
-| M1.2.3 Web 启动与回归  | 修改 `WebRuntime.ts` 的配置和注册错误处理。复验终端、Web、长任务与容量探针                                      | 保留无 Key 的帮助命令。配置错误报告字段且不会就绪，调用计数与基线一致。通过全仓检查后进入 M1.3   |
+| 顺序                   | 提交范围                                                                                                        | 合入条件                                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| M1.2.1 配置与工厂      | `DeepSeek.ts`、`DeepSeek.test.ts` 和 README。先复现无效配置仍能发请求，再实现分字段校验并提取 `makeProvider`    | 无效配置不创建客户端，不发送请求，不泄露原值。正常配置保持 M1.1 行为和客户端复用                  |
+| M1.2.2 自定义 Provider | 在 `examples/chatbot/` 提取通用终端入口。接收已有的 `Agents` 服务和显式模型选择，保留默认 `runChatbot(profile)` | 使用空 ConfigProvider 和本地模型完成两轮终端对话。原 DeepSeek 入口仍能通过本地 HTTP 服务收发消息  |
+| M1.2.3 Web 启动与回归  | 修改 `WebRuntime.ts` 的配置和注册错误处理。复验终端、Web、长任务与容量探针                                      | 保留无 Key 的帮助命令。配置错误报告字段且不会就绪，调用计数与基线一致。通过全仓检查后统一模型引用 |
 
 ### 验收清单
 
@@ -131,9 +132,20 @@ M1.1 和 M1.2 已完成。下一步 M1.3 先验证注册与插件卸载，再验
 
 2026-12-17 在 `fffbba0` 上用临时本地插件和空 ConfigProvider 验证了 TOML 装配、Agent.send 流式回复、Llm.generate 非流式回复、重复路由拒绝和自定义档位错误。原型通过类型检查。未使用外部模型。M1.3 将不依赖 DeepSeek 的插件路径纳入回归。
 
+## M1.2.4 统一模型引用
+
+- [x] M1.2.4.1 从 `@etsc/agent-runtime` 导出 [Provider.Id](../packages/agent-runtime/src/Provider.ts)、[Model.Id 和 Model.Ref](../packages/agent-runtime/src/Model.ts)。[测试](../test/agent/model.test.ts)覆盖两种 ID 互斥、配置解码和 JSON 往返。现有调用方仍使用平铺字段。
+- [ ] M1.2.4.2 让注册表使用 `Provider.Id`，让 Llm、AgentLoop 和 Agents 传递 `Model.Ref`。
+- [ ] M1.2.4.3 迁移 Chatbot、Headless 和 Web 等宿主，将终端交互提取为 `Terminal.run(agent)`。
+- [ ] M1.2.4.4 验证会话记录、用量指纹和上下文压缩的兼容性，更新 ADR。
+
+已有品牌 ID 时用 `Model.Ref.make({ providerId, id })`。TypeScript 会拒绝把两种 ID 传反。手写配置可用 `Model.make({ providerId: "company", id: "internal-model" })`。从外部读取未知值时用 `Schema.decodeUnknownEffect(Model.Ref)`，让解码错误保留在 Effect 错误通道。
+
+品牌只区分 ID 的用途。两个普通字符串传反、路由尚未注册或模型不属于指定供应商，都无法靠品牌识别。可选的 `reasoningEffort` 保留供应商原值，省略时不填默认值。
+
 ## M1.3 验证运行时边界
 
-- [ ] M1.2 通过后，记录同名冲突、注销、新请求和恢复会话的基线。变更范围限定在表中测试。
+- [ ] M1.2.4 通过后，记录同名冲突、注销、新请求和恢复会话的基线。变更范围限定在表中测试。
 - [ ] 通过 TOML 加载本地 Provider 插件，使用空 ConfigProvider 跑通对话和摘要两条路径，验证卸载后新请求无法命中旧路由。
 - [ ] 固化[注册生命周期实验](MODEL-PROVIDER-RESEARCH.md)。覆盖不同 App 隔离、重名失败保留原绑定、注销后重新注册、延迟消费流。检查 runtime 未直接引入具体 SDK。
 - [ ] 暂停本地 HTTP 流，分别关闭注册 Scope 和请求 Scope。前者应阻止新调用，后者应中断在途请求。核对已输出内容和已执行工具没有被重放。
@@ -142,9 +154,9 @@ M1.1 和 M1.2 已完成。下一步 M1.3 先验证注册与插件卸载，再验
 
 ## M2 的类型和模型目录
 
-M1 保留 `agents.create({ provider, model })` 的字符串输入。固定目录的应用可以在本地用可辨识联合类型检查组合，再把选择传给 runtime。动态插件仍在当前应用的注册表内解析。暂不引入全局声明合并。
+固定目录的应用可以在本地用可辨识联合类型检查组合，再构造 `Model.Ref`。动态插件仍在当前应用的注册表内解析。暂不引入全局声明合并。
 
-M2 先区分“目录中可列出的模型”和“给定路由能否解析指定模型”，再基于同一份元数据处理对话和摘要的窗口、输出限制与推理档位。若内部需要防止两种 ID 传反，在目录解析边界评估品牌类型。品牌类型本身不能推导模型归属，见[类型补全实验](MODEL-PROVIDER-RESEARCH.md#provider-和模型名的类型提示)。
+M2 先区分“目录中可列出的模型”和“给定路由能否解析指定模型”，再基于同一份元数据处理对话和摘要的窗口、输出限制与推理档位。品牌类型本身不能推导模型归属，见[类型补全实验](MODEL-PROVIDER-RESEARCH.md#provider-和模型名的类型提示)。
 
 ## 完成条件
 
