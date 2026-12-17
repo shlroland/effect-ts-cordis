@@ -56,13 +56,14 @@ bun run examples/chatbot/Run.ts <session-id>
 
 ## 使用自己的 Provider
 
-在已经启动的应用中，从 [Terminal.ts](Terminal.ts) 导入 `chatWithAgent`。宿主提供 `Agents` 服务和模型选择。以下片段假设 `provider` 是你创建的 `LlmProvider`。
+在已经启动的应用中，从 [Terminal.ts](Terminal.ts) 导入 `chatWithAgent`。宿主提供 `Agents` 服务和模型选择。从 `@etsc/agent-runtime` 导入 `Agents`、`Llm` 和 `Model`。以下片段假设 `provider` 是你创建的 `LlmProvider`。
 
 ```ts
 const llm = yield * launched.registry.get(Llm)
 const agents = yield * launched.registry.get(Agents)
-yield * llm.registerProvider("internal", provider)
-yield * chatWithAgent(agents, { provider: "internal", model: "demo" })
+const model = Model.make({ providerId: "internal", id: "demo" })
+yield * llm.registerProvider(model.providerId, provider)
+yield * chatWithAgent(agents, { model })
 ```
 
 如果 profile 插件已注册 `internal`，可以直接调用 `chatWithAgent`。它不会读取 DeepSeek 配置。退出终端时只释放本次对话的 Agent，应用和注册由宿主管理。

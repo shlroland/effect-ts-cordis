@@ -2,7 +2,7 @@ import { createAssistantMessage, createToolResultMessage, createUserMessage, Too
 import { SessionId } from "@deepseek-ai/dsh-session"
 import { SessionProjectionRegistry } from "@deepseek-ai/dsh-session-projection"
 import { SessionStore } from "@deepseek-ai/dsh-session-store"
-import { AgentLoop, Llm, SessionManager, Tools, TurnId } from "@etsc/agent-runtime"
+import { AgentLoop, Llm, Model, SessionManager, Tools, TurnId } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Cordis, Instance, Plugin } from "@etsc/core"
 import * as Uuid from "@etsc/shared/Uuid"
@@ -136,9 +136,10 @@ export function verifyMixedRuntime(format: "toml" | "dsh") {
             return Stream.make({ type: "text-delta", id: "reply", delta: "New reply" })
           }))
       })
-      yield* llm.registerProvider("example", () => Effect.succeed(model))
+      const ref = Model.make({ providerId: "example", id: "example" })
+      yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
       assert.equal(
-        yield* loop.runTurn({ provider: "example", model: "example", session: continuation, text: "New input" }),
+        yield* loop.runTurn({ model: ref, session: continuation, text: "New input" }),
         "New reply"
       )
       assert.deepEqual(yield* session.records, original)

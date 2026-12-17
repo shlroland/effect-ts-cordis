@@ -13,14 +13,14 @@ M1.1 至 M1.2.3 已完成。M1.2.4 先统一模型引用，再进入 M1.3 的注
 
 ## 包和注册关系
 
-现在的 [DeepSeek 工厂](../examples/chatbot/DeepSeek.ts) 属于私有示例包 `@etsc/chatbot-example`。调研时拟定的独立包名是 `@etsc/provider-deepseek`，M1 暂不拆包。它实现 [@etsc/agent-runtime 定义的 LlmProvider](../packages/agent-runtime/src/Llm.ts#L54-L57)，用 `@effect/ai-openai` 构造 Effect AI 的 `LanguageModel`。runtime 无需导入供应商 SDK。
+现在的 [DeepSeek 工厂](../examples/chatbot/DeepSeek.ts) 属于私有示例包 `@etsc/chatbot-example`。调研时拟定的独立包名是 `@etsc/provider-deepseek`，M1 暂不拆包。它实现 [@etsc/agent-runtime 定义的 LlmProvider](../packages/agent-runtime/src/Llm.ts#L53-L56)，用 `@effect/ai-openai` 构造 Effect AI 的 `LanguageModel`。runtime 无需导入供应商 SDK。
 
-[宿主](../examples/chatbot/Run.ts) 取得已有的 `Llm` 服务，调用 `llm.registerProvider("deepseek", provider)`。`deepseek` 是本次注册的路由名。注册后，`Llm.generate` 和 `Llm.stream` 根据请求的 provider 找到工厂，传入模型和推理档位。注册作用域结束时，`Llm` 移除该路由。
+[宿主](../examples/chatbot/Run.ts) 取得已有的 `Llm` 服务，由 `Model.make({ providerId: "deepseek", id: model })` 构造引用，再调用 `llm.registerProvider(ref.providerId, provider)`。`deepseek` 是本次注册的路由名。注册后，`Llm.generate` 和 `Llm.stream` 根据 `request.model.providerId` 找到工厂，传入模型和推理档位。注册作用域结束时，`Llm` 移除该路由。
 
 ## 选择由谁负责
 
 - 宿主装配时解析连接地址、凭据和默认模型。连接使用一个 `OpenAiClient`，凭据仅在客户端构造时使用。
-- [LlmRequest](../packages/agent-runtime/src/Llm.ts#L45-L58) 中的 `provider`、`model`、`reasoningEffort` 决定本次请求。路由名可以是 `deepseek`、`task` 或 `probe`。不同部署使用不同路由名。暂不支持同名路由在恢复会话时切换到另一种计量方式。
+- [LlmRequest](../packages/agent-runtime/src/Llm.ts#L45-L58) 中的 `model` 是一个 `Model.Ref`，包含 `providerId`、`id` 和可选的 `reasoningEffort`。路由名可以是 `deepseek`、`task` 或 `probe`。不同部署使用不同路由名。暂不支持同名路由在恢复会话时切换到另一种计量方式。
 - [AgentLoop](../packages/agent-runtime/src/AgentLoop.ts#L212-L219) 在消费流之前计算[用量指纹](../packages/agent-runtime/src/ProviderUsage.ts#L26-L44)。[Llm](../packages/agent-runtime/src/Llm.ts#L88-L122) 随后按路由名解析工厂。工厂只能把已选参数转换为 SDK 表示。DeepSeek 将缺省和 `off` 映射为 `none`。指纹继续保留请求原值，语义等价的不同写法可能少复用一次前缀。
 - 配置和请求都沿用现有入口。固定模型可由 Effect AI 的 `Model.make` 提供 Layer，但 [Effect AI 实验](EFFECT-AI-EXTENSIONS.md) 已验证，仅切换到 Model 仍允许实际请求与 ModelName 不一致。动态宿主保留 `Llm.registerProvider` 的重名检查和 Scope 释放。暂不增加注册表、模型缓存、透明降级或公开适配器包。
 
@@ -121,10 +121,10 @@ M1.1 至 M1.2.3 已完成。M1.2.4 先统一模型引用，再进入 M1.3 的注
 
 上层应用可以直接使用 [LlmProvider](../packages/agent-runtime/src/Llm.ts#L45-L58)。它接收模型名和可选推理档位，返回创建 Effect AI `LanguageModel` 的 Effect。兼容现有 SDK 的服务可以复用相应工厂，自定义协议可以实现 `LanguageModel.make`。连接地址、凭据、客户端和协议转换由实现方持有。请求只携带路由名和模型选择等运行时信息。
 
-| 使用方式     | 谁负责注册                                                                                                                                      | 谁负责选择模型                                                     |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| 应用嵌入     | 宿主取得 `Llm`，在应用作用域调用 `llm.registerProvider("internal", provider)`，参见 [Headless 示例](../examples/agent-headless/Task.ts#L24-L45) | 宿主调用 `agents.create({ provider: "internal", model: "chat" })`  |
-| profile 插件 | 包导出 `plugin(entry)`，用 `Plugin.gen` 和 `Plugin.requires([Llm])` 获取已有服务，解码自己的配置并注册。插件卸载时释放路由                      | 宿主显式指定已注册的路由和模型。profile 的插件包名与路由名可以不同 |
+| 使用方式     | 谁负责注册                                                                                                                                          | 谁负责选择模型                                                     |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| 应用嵌入     | 宿主取得 `Llm`，在应用作用域调用 `llm.registerProvider(ref.providerId, provider)`，参见 [Headless 示例](../examples/agent-headless/Task.ts#L24-L45) | 宿主调用 `agents.create({ model: ref })`                           |
+| profile 插件 | 包导出 `plugin(entry)`，用 `Plugin.gen` 和 `Plugin.requires([Llm])` 获取已有服务，解码自己的配置并注册。插件卸载时释放路由                          | 宿主显式指定已注册的路由和模型。profile 的插件包名与路由名可以不同 |
 
 同一路由只注册一次。将客户端资源绑定到注册方的作用域，先取得资源再注册。注销会阻止新的解析，在途请求的中断仍由请求方管理。供应商要拒绝不支持的选择，避免实际请求和用量指纹不一致。通用 `Llm` 无法自行检查任意 SDK 发出的 HTTP 内容。支持对话和摘要时分别验证 streamText 和 generateText，工具执行继续交给 AgentLoop。
 
@@ -134,12 +134,14 @@ M1.1 至 M1.2.3 已完成。M1.2.4 先统一模型引用，再进入 M1.3 的注
 
 ## M1.2.4 统一模型引用
 
-- [x] M1.2.4.1 从 `@etsc/agent-runtime` 导出 [Provider.Id](../packages/agent-runtime/src/Provider.ts)、[Model.Id 和 Model.Ref](../packages/agent-runtime/src/Model.ts)。[测试](../test/agent/model.test.ts)覆盖两种 ID 互斥、配置解码和 JSON 往返。现有调用方仍使用平铺字段。
-- [ ] M1.2.4.2 让注册表使用 `Provider.Id`，让 Llm、AgentLoop 和 Agents 传递 `Model.Ref`。
-- [ ] M1.2.4.3 迁移 Chatbot、Headless 和 Web 等宿主，将终端交互提取为 `Terminal.run(agent)`。
+- [x] M1.2.4.1 从 `@etsc/agent-runtime` 导出 [Provider.Id](../packages/agent-runtime/src/Provider.ts)、[Model.Id 和 Model.Ref](../packages/agent-runtime/src/Model.ts)。[测试](../test/agent/model.test.ts)覆盖两种 ID 互斥、配置解码和 JSON 往返。
+- [x] M1.2.4.2 注册表使用 `Provider.Id`。Agents、AgentLoop 和 Llm 传递 `Model.Ref`。工厂接收 `Model.Id` 和可选的推理档位。同步更新仓库内直接依赖这些接口的调用点，保持每次提交可编译。
+- [ ] M1.2.4.3 梳理 Chatbot、Headless 和 Web 的模型选择与作用域，将终端交互提取为 `Terminal.run(agent)`。
 - [ ] M1.2.4.4 验证会话记录、用量指纹和上下文压缩的兼容性，更新 ADR。
 
 已有品牌 ID 时用 `Model.Ref.make({ providerId, id })`。TypeScript 会拒绝把两种 ID 传反。手写配置可用 `Model.make({ providerId: "company", id: "internal-model" })`。从外部读取未知值时用 `Schema.decodeUnknownEffect(Model.Ref)`，让解码错误保留在 Effect 错误通道。
+
+[模型请求](../packages/agent-runtime/src/AgentLoop.ts)在刷新时复用本轮的模型引用。系统提示模板仍读取 `provider` 和 `model` 两个字符串。压缩插件从原有配置构造独立的摘要模型引用。[用量指纹](../packages/agent-runtime/src/ProviderUsage.ts)沿用旧字段名和序列化顺序，[回归测试](../test/agent/token-meter.test.ts)固定了 `717bbfa` 上缺省档位和 `high` 两个请求的摘要值。
 
 品牌只区分 ID 的用途。两个普通字符串传反、路由尚未注册或模型不属于指定供应商，都无法靠品牌识别。可选的 `reasoningEffort` 保留供应商原值，省略时不填默认值。
 

@@ -1,4 +1,4 @@
-import { Agents, Llm } from "@etsc/agent-runtime"
+import { Agents, Llm, Model } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Effect } from "effect"
 import { deepSeek } from "./DeepSeek.ts"
@@ -12,9 +12,10 @@ const chat = Effect.fnUntraced(function*(profile: Parameters<typeof boot>[0]) {
   const { launched } = yield* boot(profile)
   const llm = yield* launched.registry.get(Llm)
   const agents = yield* launched.registry.get(Agents)
-  yield* llm.registerProvider("deepseek", provider)
+  const ref = Model.make({ providerId: "deepseek", id: model })
+  yield* llm.registerProvider(ref.providerId, provider)
   const sessionId = process.argv[2]
-  yield* chatWithAgent(agents, { provider: "deepseek", model, ...(sessionId === undefined ? {} : { sessionId }) })
+  yield* chatWithAgent(agents, { model: ref, ...(sessionId === undefined ? {} : { sessionId }) })
 })
 
 export const runChatbot = (profile: Parameters<typeof boot>[0]) => Effect.runPromise(Effect.scoped(chat(profile)))

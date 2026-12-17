@@ -1,5 +1,5 @@
 import type { AgentEvent } from "@etsc/agent-headless"
-import { Agents, Llm, Tools } from "@etsc/agent-runtime"
+import { Agents, Llm, Model, Tools } from "@etsc/agent-runtime"
 import type { App } from "@etsc/core"
 import { Console, Effect, Schema, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
@@ -39,9 +39,10 @@ export const createAgent = Effect.fnUntraced(function*(app: App.Launched) {
       )
     }
   })
-  yield* llm.registerProvider("local", () => Effect.succeed(model))
+  const ref = Model.make({ providerId: "local", id: "demo" })
+  yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
   const agents = yield* app.registry.get(Agents)
-  return yield* agents.create({ provider: "local", model: "demo" })
+  return yield* agents.create({ model: ref })
 })
 
 export type Render = (event: AgentEvent) => Effect.Effect<void>

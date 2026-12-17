@@ -1,6 +1,8 @@
 import { Plugin } from "@etsc/core"
 import { Effect, Schema, type Scope, Stream } from "effect"
 import { AiError, type LanguageModel, type Prompt, type Response, Tool, Toolkit } from "effect/ai"
+import type * as Model from "./Model.ts"
+import type * as Provider from "./Provider.ts"
 import type { ToolDefinition } from "./Tools.ts"
 
 export const ModelLimitReason = Schema.Literals(["output-limit", "context-overflow"])
@@ -43,17 +45,14 @@ function streamFinishError(reason: Response.FinishReason): LlmError | undefined 
 }
 
 export interface LlmRequest {
-  readonly provider: string
-  readonly model: string
-  /** Provider-defined effort for this request. Omit to use the provider's default. */
-  readonly reasoningEffort?: string
+  readonly model: Model.Ref
   readonly prompt: Prompt.RawInput
   readonly tools?: ReadonlyArray<ToolDefinition>
 }
 
 export type LlmProvider = (
-  model: string,
-  options?: Pick<LlmRequest, "reasoningEffort">
+  model: Model.Id,
+  options?: Pick<Model.Ref, "reasoningEffort">
 ) => Effect.Effect<LanguageModel.LanguageModel, LlmError | AiError.AiError>
 
 function requestOptions(request: LlmRequest) {
@@ -77,7 +76,7 @@ const stream = (model: LanguageModel.LanguageModel, request: LlmRequest) => mode
 export type LlmResponse = Effect.Success<ReturnType<typeof generate>>
 
 export const Llm = Plugin.service("@etsc/agent-runtime/Llm")<{
-  readonly registerProvider: (name: string, provider: LlmProvider) => Effect.Effect<void, LlmError, Scope.Scope>
+  readonly registerProvider: (id: Provider.Id, provider: LlmProvider) => Effect.Effect<void, LlmError, Scope.Scope>
   readonly generate: (request: LlmRequest) => Effect.Effect<LlmResponse, LlmError>
   readonly stream: (
     request: LlmRequest
@@ -86,33 +85,31 @@ export const Llm = Plugin.service("@etsc/agent-runtime/Llm")<{
 
 export const llmPlugin = () =>
   Plugin.effect(Llm, function*() {
-    const providers = new Map<string, LlmProvider>()
-    const resolveModel = Effect.fnUntraced(function*(request: LlmRequest) {
-      const provider = providers.get(request.provider)
-      if (provider === undefined) return yield* new LlmError({ message: `Unknown provider: ${request.provider}` })
-      return yield* (request.reasoningEffort === undefined
-        ? provider(request.model)
-        : provider(request.model, { reasoningEffort: request.reasoningEffort }))
+    const providers = new Map<Provider.Id, LlmProvider>()
+    const resolveModel = Effect.fnUntraced(function*({ providerId, id, reasoningEffort }: Model.Ref) {
+      const provider = providers.get(providerId)
+      if (provider === undefined) return yield* new LlmError({ message: `Unknown provider: ${providerId}` })
+      return yield* (reasoningEffort === undefined ? provider(id) : provider(id, { reasoningEffort }))
     })
     return {
-      registerProvider: (name, provider) =>
+      registerProvider: (id, provider) =>
         Effect.acquireRelease(
           Effect.suspend(() => {
-            if (providers.has(name)) {
-              return Effect.fail(new LlmError({ message: `Provider already registered: ${name}` }))
+            if (providers.has(id)) {
+              return Effect.fail(new LlmError({ message: `Provider already registered: ${id}` }))
             }
-            providers.set(name, provider)
+            providers.set(id, provider)
             return Effect.void
           }),
-          () => Effect.sync(() => providers.delete(name))
+          () => Effect.sync(() => providers.delete(id))
         ),
       generate: (request) =>
-        resolveModel(request).pipe(
+        resolveModel(request.model).pipe(
           Effect.flatMap((model) => generate(model, request)),
           Effect.mapError((error) => normalizeLlmError(error))
         ),
       stream: (request) =>
-        Stream.unwrap(Effect.map(resolveModel(request), (model) => stream(model, request))).pipe(
+        Stream.unwrap(Effect.map(resolveModel(request.model), (model) => stream(model, request))).pipe(
           Stream.mapError((error) => normalizeLlmError(error)),
           Stream.mapEffect((part) => {
             if (part.type === "error") return normalizeLlmError(part.error, "Model stream reported an error")

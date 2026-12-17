@@ -7,6 +7,7 @@ import { AgentEvents, type ModelRequestError, type ModelStep, type StepDecision 
 import { type PromptSources, renderPrompt } from "./AgentPrompt.ts"
 import { ContextMessages, contextMessagesPlugin } from "./ContextMessages.ts"
 import { Llm, LlmError, type LlmRequest, ModelLimitReason } from "./Llm.ts"
+import type * as Model from "./Model.ts"
 import { type ProviderUsage, providerUsage, requestPrefix } from "./ProviderUsage.ts"
 import type { RuntimeEvent } from "./RuntimeEvent.ts"
 import {
@@ -28,7 +29,8 @@ export class AgentLoopError extends Schema.TaggedError<AgentLoopError>()("AgentL
 
 const isStepDecision = Schema.is(Schema.Struct({ action: Schema.Literals(["continue", "end"]) }))
 
-export interface RunTurnOptions extends Pick<LlmRequest, "provider" | "model" | "reasoningEffort"> {
+export interface RunTurnOptions {
+  readonly model: Model.Ref
   readonly session: Session
   readonly text: string
   /** Optional hard limit including the final text reply. Omit for unlimited steps. */
@@ -73,14 +75,14 @@ export const agentLoopPlugin = () =>
     const events = yield* Events.Events
 
     const runStep = Effect.fnUntraced(function*(
-      { session, provider, model, reasoningEffort, maxSteps, publisher }: RunTurnOptions,
+      { session, model, maxSteps, publisher }: RunTurnOptions,
       turnId: TurnId,
       step: number,
       inputs: ReadonlyArray<string>
     ) {
       const onOutput = yield* TurnOutput
       const write = makeStepWriter(session, publisher, turnId, step)
-      const context = { sessionId: session.id, provider, model }
+      const context = { sessionId: session.id, provider: model.providerId, model: model.id }
       const instructions = systemPrompt.render ?
         yield* systemPrompt.render(context) :
         { text: yield* systemPrompt.assemble(context), sections: [] }
@@ -112,9 +114,7 @@ export const agentLoopPlugin = () =>
             ...(first?.role === "system" ? { system: { message: first, sections: instructions.sections } } : {})
           }
           const request: LlmRequest = {
-            provider,
             model,
-            ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
             prompt,
             tools: stepTools.definitions
           }

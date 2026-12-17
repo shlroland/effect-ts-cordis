@@ -4,6 +4,7 @@ import {
   agentsPlugin,
   Llm,
   llmPlugin,
+  Model,
   sessionManagerPlugin,
   systemPromptPlugin,
   toolsPlugin
@@ -35,7 +36,8 @@ const program = Effect.scoped(Effect.gen(function*() {
     })
   ))
   const llm = yield* app.registry.get(Llm)
-  yield* llm.registerProvider("demo", (model) =>
+  const ref = Model.make({ providerId: "demo", id: "chat" })
+  yield* llm.registerProvider(ref.providerId, (model) =>
     LanguageModel.make({
       generateText: () =>
         Effect.succeed([
@@ -55,13 +57,13 @@ const program = Effect.scoped(Effect.gen(function*() {
         })
     }))
   const agents = yield* app.registry.get(Agents)
-  const agent = yield* agents.create({ provider: "demo", model: "chat" })
+  const agent = yield* agents.create({ model: ref })
   const { session } = agent
   for (const text of ["Implement compaction and preserve original history. ".repeat(20), "Keep the latest turn."]) {
     yield* agent.send(text)
   }
   const compaction = yield* app.registry.get(ContextCompaction)
-  const outcome = yield* compaction.compact(session, { provider: "demo", model: "chat", prompt: "" }, budget)
+  const outcome = yield* compaction.compact(session, { model: ref, prompt: "" }, budget)
   yield* Effect.log(outcome.kind, yield* session.contextHistory)
   yield* agent.send("Continue.")
 }))

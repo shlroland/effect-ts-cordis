@@ -1,4 +1,4 @@
-import { AgentLoop, contextMessagesPlugin, Llm, SessionManager, Tools } from "@etsc/agent-runtime"
+import { AgentLoop, contextMessagesPlugin, Llm, Model, SessionManager, Tools } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { App, Plugin } from "@etsc/core"
 import { Workspace, workspaceInstructionsPlugin, workspacePlugin } from "@etsc/workspace-tools"
@@ -124,8 +124,9 @@ config = { rgPath = ${JSON.stringify(rgPath)} }
             return [{ type: "text-delta", id: "reply", delta: "Ready." }]
           }))
       })
-      yield* llm.registerProvider("test", () => Effect.succeed(model))
-      expect(yield* loop.runTurn({ session, provider: "test", model: "test", text: "Inspect the project." })).toBe(
+      const ref = Model.make({ providerId: "test", id: "test" })
+      yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+      expect(yield* loop.runTurn({ session, model: ref, text: "Inspect the project." })).toBe(
         "Ready."
       )
 

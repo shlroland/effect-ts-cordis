@@ -4,6 +4,7 @@ import {
   type AgentLoopEvents,
   Agents,
   Llm,
+  Model,
   type OutputDelta,
   SessionManager,
   SystemPrompt,
@@ -23,7 +24,7 @@ import { join } from "node:path"
 import { modelStream } from "./model-stream.ts"
 
 const profileDir = join(import.meta.dir, "profile")
-const selection = { provider: "test", model: "test-model" }
+const selection = { model: Model.make({ providerId: "test", id: "test-model" }) }
 
 test("AgentLoop sends the TOML persona around the registered system prompt sections", async () => {
   await Effect.runPromise(
@@ -70,7 +71,7 @@ name = "@etsc/session-persistence"
             return [{ type: "text-delta", id: "reply", delta: "Ready." }]
           }))
       })
-      yield* llm.registerProvider(selection.provider, () => Effect.succeed(model))
+      yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
 
       expect(yield* loop.runTurn({ ...selection, session, text: "Hello." })).toBe("Ready.")
       expect(yield* systemPrompt.assemble().pipe(Effect.flip)).toMatchObject({
@@ -108,7 +109,7 @@ test("AgentLoop builds its next prompt from the retained history after a revert"
           return [{ type: "text-delta", id: "reply", delta: `Reply ${requests}` }]
         }))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     yield* loop.runTurn({ ...selection, session, text: "Keep this." })
     const turnId = TurnId.make(randomUUID())
     yield* loop.runTurn({ ...selection, session, turnId, text: "Old turn." })
@@ -159,7 +160,7 @@ test("AgentLoop returns tool results with their call IDs and replays them on the
           return [{ type: "text-delta", id: "reply", delta: "The result is HELLO." }]
         }))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     expect(yield* loop.runTurn({ ...selection, session, text: "Uppercase hello." })).toBe("The result is HELLO.")
     expect(yield* loop.runTurn({ ...selection, session, text: "What was the result?" })).toBe("The result is HELLO.")
     expect(requests).toBe(3)
@@ -239,7 +240,7 @@ test("AgentLoop rejects a tool replaced during approval and offers its replaceme
           return [{ type: "text-delta", id: "reply", delta: "Done." }]
         }))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     const turn = yield* loop.runTurn({ ...selection, session, text: "Use echo." }).pipe(Effect.forkChild)
     yield* Deferred.await(checking)
     yield* Scope.close(owner, Exit.void)
@@ -300,7 +301,7 @@ for (const ending of ["cancelled", "failed"] as const) {
               return [{ type: "text-delta", id: "reply", delta: "Recovered." }]
             }))
       })
-      yield* llm.registerProvider("test", () => Effect.succeed(model))
+      yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
       yield* tools.register({
         name: "later",
         description: "Runs after the wait tool",
@@ -355,7 +356,7 @@ test("cancelling a turn records its partial reply and a late cancellation leaves
             return [{ type: "text-delta", id: "reply", delta: "Continued." }]
           }))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     const agent = yield* agents.create(selection)
     const turn = yield* agent.submit("Start.").pipe(
       withOutput((delta) => {
@@ -424,7 +425,7 @@ test("finish-step continues past 16, respects explicit limits and leaves scope w
       generateText: () => Effect.die("Expected a streaming request"),
       streamText: () => modelStream(Effect.sync(() => [{ type: "text-delta", id: "reply", delta: String(++requests) }]))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     const options = { ...selection, session, text: "Go" }
     yield* Effect.scoped(Effect.gen(function*() {
       yield* events.on(
@@ -460,7 +461,7 @@ test("finish-step can end after committed tools and skips failed steps", async (
       generateText: () => Effect.die("Expected a streaming request"),
       streamText: () => modelStream(Effect.succeed([{ type: "tool-call", id: "one", name: "count", params: {} }]))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     let completed = 0
     yield* Events.typed<AgentLoopEvents>(launched.events).on(
       "etsc/agent/finish-step",
@@ -498,7 +499,7 @@ test("finish-step keeps steering open and combines continuation with pending inp
           return [{ type: "text-delta", id: "reply", delta: String(requests) }]
         }))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     yield* Events.typed<AgentLoopEvents>(launched.events).on(
       "etsc/agent/finish-step",
       ({ step }) => Effect.succeed(step <= 2 ? { action: "continue" } : undefined)
@@ -531,7 +532,7 @@ test("the final model step cannot start a tool whose result would need another s
       generateText: () => Effect.die("Expected a streaming request"),
       streamText: () => modelStream(Effect.succeed([{ type: "tool-call", id: "excess", name: "count", params: {} }]))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     const failure = yield* Effect.flip(loop.runTurn({ ...selection, session, text: "Count.", maxSteps: 1 }))
     expect(failure).toMatchObject({ _tag: "AgentLoopError", message: "Turn reached its 1-step limit" })
     expect(executions).toBe(0)
@@ -605,7 +606,7 @@ test("parallel-safe tools overlap within the limit and exclusive calls preserve 
             return [{ type: "text-delta", id: "reply", delta: "Done." }]
           }))
       })
-      yield* llm.registerProvider("test", () => Effect.succeed(model))
+      yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
       const turn = yield* loop.runTurn({ ...selection, session, text: "Run all." }).pipe(Effect.forkChild)
       yield* Queue.takeN(entered, 4)
       expect(exclusiveFinished).toBe(false)

@@ -81,7 +81,8 @@ summaryOutputReserve = 2048`)
     const tools = yield* launched.registry.get(Tools)
     if (layout !== "dsh") {
       const meter = yield* launched.registry.get(TokenMeter)
-      assert.equal(yield* meter.estimate("中文"), 6)
+      assert.equal(meter.unit, "tokens")
+      assert.equal(yield* meter.estimate("中文"), 2)
       if (layout === "toml") yield* launched.registry.get(ContextCompaction)
     }
     yield* tools.register({
@@ -103,8 +104,9 @@ summaryOutputReserve = 2048`)
         return Stream.make({ type: "text-delta", id: "reply", delta: "Packaged reply" })
       }
     })
-    yield* llm.registerProvider("probe", () => Effect.succeed(model))
-    const agent = yield* agents.create({ provider: "probe", model: "probe" })
+    const ref = Runtime.Model.make({ providerId: "probe", id: "probe" })
+    yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+    const agent = yield* agents.create({ model: ref })
     const connection = yield* attach(
       agent,
       layout === "toml" ? { approval: yield* launched.registry.get(Approval) } : {}

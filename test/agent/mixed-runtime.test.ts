@@ -1,4 +1,4 @@
-import { AgentLoop, Llm, SessionManager, Tools } from "@etsc/agent-runtime"
+import { AgentLoop, Llm, Model, SessionManager, Tools } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Cordis } from "@etsc/core"
 import { test } from "bun:test"
@@ -65,8 +65,9 @@ test("the DSH pipeline cannot dispatch a replacement registered after a native s
             return [{ type: "text-delta", id: "reply", delta: "Done." }]
           }))
       })
-      yield* llm.registerProvider("test", () => Effect.succeed(model))
-      assert.equal(yield* loop.runTurn({ provider: "test", model: "test-model", session, text: "Use echo." }), "Done.")
+      const ref = Model.make({ providerId: "test", id: "test-model" })
+      yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+      assert.equal(yield* loop.runTurn({ model: ref, session, text: "Use echo." }), "Done.")
       assert.deepEqual(executions, ["replacement: new"])
       const results = (yield* session.history).filter((event) => event.kind === "tool-result")
       assert.deepEqual(results.map(({ id, result }) => [id, result.kind]), [["old", "failure"], ["new", "success"]])

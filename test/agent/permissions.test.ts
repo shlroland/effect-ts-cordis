@@ -13,6 +13,7 @@ import {
   decodeSessionEvent,
   Llm,
   memorySessionPersistencePlugin,
+  Model,
   plugin as runtime,
   ToolError,
   Tools,
@@ -181,8 +182,9 @@ test("agent cancellation closes pending approvals, only approved calls start, an
             : [{ type: "tool-call", id: String(++id), name: "probe", params: {} }]
         ))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
-    const agent = yield* (yield* app.registry.get(Agents)).create({ provider: "test", model: "test" })
+    const ref = Model.make({ providerId: "test", id: "test" })
+    yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+    const agent = yield* (yield* app.registry.get(Agents)).create({ model: ref })
     for (const decision of ["allow-once", "reject", "cancel"] as const) {
       const turn = yield* agent.send("probe").pipe(Effect.forkChild)
       const request = yield* next

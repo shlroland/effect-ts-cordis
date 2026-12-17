@@ -1,4 +1,12 @@
-import { HistorySegmentId, type LlmRequest, requestPrefix, type SessionEvent, toPrompt } from "@etsc/agent-runtime"
+import {
+  HistorySegmentId,
+  type LlmRequest,
+  Model,
+  Provider,
+  requestPrefix,
+  type SessionEvent,
+  toPrompt
+} from "@etsc/agent-runtime"
 import { App } from "@etsc/core"
 import { TokenMeter, TokenMeterError, type TokenMeterOptions, tokenMeterPlugin } from "@etsc/token-meter"
 import { expect, test } from "bun:test"
@@ -11,7 +19,19 @@ const launch = Effect.fnUntraced(function*(options?: TokenMeterOptions) {
   return yield* app.registry.get(TokenMeter)
 })
 
-const request = { provider: "test", model: "local", prompt: "hi" }
+const request = { model: Model.make({ providerId: "test", id: "local" }), prompt: "hi" }
+
+test("model references preserve usage digests recorded before the model ref migration", async () => {
+  const high = { ...request, model: { ...request.model, reasoningEffort: "high" } }
+  expect(await Effect.runPromise(requestPrefix(request))).toEqual({
+    messageCount: 1,
+    digest: "5e139a75a8bc74262bfa20ddaa359bfd47566ca1bf8698527117bd405c83a270"
+  })
+  expect(await Effect.runPromise(requestPrefix(high))).toEqual({
+    messageCount: 1,
+    digest: "f2a3cf02618267eda21dcd75217cd24ca142e564e1197852e7b8f2dbc6524771"
+  })
+})
 
 test("standalone meter counts UTF-8 and normalizes equivalent prompts without reporting provider usage", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
@@ -151,9 +171,9 @@ test("changes to request configuration, covered messages or segment invalidate m
     const baseline = yield* baselineFor(original)
     for (
       const changed of [
-        { ...original, provider: "other" },
-        { ...original, model: "other" },
-        { ...original, reasoningEffort: "high" },
+        { ...original, model: { ...original.model, providerId: Provider.Id.make("other") } },
+        { ...original, model: { ...original.model, id: Model.Id.make("other") } },
+        { ...original, model: { ...original.model, reasoningEffort: "high" } },
         { ...original, tools: [{ ...tool, inputSchema: { type: "string" } }] },
         { ...original, prompt: Prompt.prependSystem(toPrompt([user]), "New rules") },
         {
@@ -223,7 +243,10 @@ test("breakdown reconciles visible parts and overhead without retaining payloads
     for (const text of ["secret-", "hidden", "中文", user.text, tool.description]) {
       expect(JSON.stringify(report)).not.toContain(text)
     }
-    const changed = yield* meter.breakdown({ ...input, model: "other" }, baseline)
+    const changed = yield* meter.breakdown(
+      { ...input, model: { ...input.model, id: Model.Id.make("other") } },
+      baseline
+    )
     expect(changed.items.every((item) => item.coverage === "estimated")).toBe(true)
   })))
 })

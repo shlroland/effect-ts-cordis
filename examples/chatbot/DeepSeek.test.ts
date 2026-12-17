@@ -1,12 +1,12 @@
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
-import { AgentLoop, Llm, requestPrefix, SessionManager } from "@etsc/agent-runtime"
+import { AgentLoop, Llm, Model, Provider, requestPrefix, SessionManager } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, spyOn, test } from "bun:test"
 import { ConfigProvider, Effect, Schema, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { deepSeek } from "./DeepSeek.ts"
 
-const request = { provider: "deepseek", model: "m-a", reasoningEffort: "low", prompt: "Hello" }
+const request = { model: Model.make({ providerId: "deepseek", id: "m-a", reasoningEffort: "low" }), prompt: "Hello" }
 const decodeRequest = Schema.decodeUnknownSync(
   Schema.Struct({ model: Schema.String, stream: Schema.optional(Schema.Boolean) })
 )
@@ -58,7 +58,7 @@ const setup = Effect.gen(function*() {
     ConfigProvider.ConfigProvider,
     ConfigProvider.fromUnknown({ DEEPSEEK_BASE_URL: server.url.origin, DEEPSEEK_API_KEY: "test-key" })
   ))
-  yield* llm.registerProvider(request.provider, provider)
+  yield* llm.registerProvider(request.model.providerId, provider)
   return { llm, registry, bodies }
 })
 
@@ -88,7 +88,7 @@ test("generate and stream reject changed or removed model and effort before send
 test("allowed overrides reach Responses with the selected model and effort", () =>
   Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { llm, bodies } = yield* setup
-    const same = { model: request.model, reasoning: { effort: "low", summary: "auto" } } as const
+    const same = { model: request.model.id, reasoning: { effort: "low", summary: "auto" } } as const
     const reply = yield* llm.generate(request).pipe(OpenAiLanguageModel.withConfigOverride(same))
     expect(reply.text).toBe("OK")
     const parts = yield* llm.stream(request).pipe(
@@ -99,7 +99,7 @@ test("allowed overrides reach Responses with the selected model and effort", () 
     expect(bodies).toEqual([
       expect.objectContaining(same),
       expect.objectContaining({
-        model: request.model,
+        model: request.model.id,
         stream: true,
         reasoning: { effort: "low" },
         max_output_tokens: 42
@@ -111,11 +111,16 @@ test("explicit model and effort changes reach Responses with distinct usage fing
   Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { llm, bodies } = yield* setup
     const digests = new Set<string>()
-    for (const input of [request, { ...request, model: "m-b" }, { ...request, reasoningEffort: "high" }]) {
+    for (
+      const input of [request, { ...request, model: { ...request.model, id: Model.Id.make("m-b") } }, {
+        ...request,
+        model: { ...request.model, reasoningEffort: "high" }
+      }]
+    ) {
       const prefix = yield* requestPrefix(input)
       if (prefix) digests.add(prefix.digest)
       yield* llm.generate(input)
-      expect(bodies.at(-1)).toMatchObject({ model: input.model, reasoning: { effort: input.reasoningEffort } })
+      expect(bodies.at(-1)).toMatchObject({ model: input.model.id, reasoning: { effort: input.model.reasoningEffort } })
     }
     expect(digests.size).toBe(3)
     expect(bodies).toHaveLength(3)
@@ -124,16 +129,17 @@ test("explicit model and effort changes reach Responses with distinct usage fing
 test("DeepSeek normalizes disabled reasoning and rejects unsupported efforts", () =>
   Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { llm, bodies } = yield* setup
-    const { provider, model, prompt } = request
-    yield* llm.generate({ provider, model, prompt })
+    const { providerId, id } = request.model
+    const model = { providerId, id }
+    yield* llm.generate({ ...request, model })
     for (const reasoningEffort of ["off", "none", "low", "high", "max"]) {
-      yield* llm.generate({ ...request, reasoningEffort })
+      yield* llm.generate({ ...request, model: { ...model, reasoningEffort } })
     }
-    const error = yield* llm.generate({ ...request, reasoningEffort: "medium" }).pipe(Effect.flip)
+    const error = yield* llm.generate({ ...request, model: { ...model, reasoningEffort: "medium" } }).pipe(Effect.flip)
     expect(error.message).toBe("Unsupported DeepSeek reasoning effort: medium")
     expect(bodies).toEqual(
       ["none", "none", "none", "low", "high", "max"].map((effort) =>
-        expect.objectContaining({ model, reasoning: { effort } })
+        expect.objectContaining({ model: id, reasoning: { effort } })
       )
     )
   }))))
@@ -152,7 +158,7 @@ test("a conflicting turn leaves no assistant or tool records and does not affect
     ], { concurrency: "unbounded" })
     expect(error).toMatchObject({ _tag: "LlmError", message: "DeepSeek override conflicts with model" })
     expect(reply.text).toBe("OK")
-    expect(bodies).toEqual([expect.objectContaining({ model: request.model })])
+    expect(bodies).toEqual([expect.objectContaining({ model: request.model.id })])
     const records = yield* session.records
     expect(JSON.stringify(records)).not.toContain("test-key")
     expect(records.map(({ data }) => data)).toEqual([
@@ -234,11 +240,12 @@ test("routes share a client within one connection and keep separate gateways and
           DEEPSEEK_API_KEY: "second",
           DEEPSEEK_BASE_URL: "http://127.0.0.1:4321/v1/"
         })))
-        yield* llm.registerProvider("main", first.provider)
-        yield* llm.registerProvider("summary", first.provider)
-        yield* llm.registerProvider("other", second.provider)
+        yield* llm.registerProvider(Provider.Id.make("main"), first.provider)
+        yield* llm.registerProvider(Provider.Id.make("summary"), first.provider)
+        yield* llm.registerProvider(Provider.Id.make("other"), second.provider)
         for (const provider of ["main", "other", "summary"]) {
-          yield* llm.generate({ provider, model: provider + "-model", prompt: "hello" }).pipe(Effect.flip)
+          yield* llm.generate({ model: Model.make({ providerId: provider, id: provider + "-model" }), prompt: "hello" })
+            .pipe(Effect.flip)
         }
       })).pipe(Effect.provideService(FetchHttpClient.Fetch, send))
     )

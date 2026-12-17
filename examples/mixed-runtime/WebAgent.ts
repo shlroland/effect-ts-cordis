@@ -4,7 +4,14 @@ import type * as DshScope from "@deepseek-ai/dsh-scope"
 import type { Session as DshSession, SessionSeq, SessionStore, UserMessage } from "@deepseek-ai/dsh-session"
 import type { SessionData, SessionDataService } from "@deepseek-ai/dsh-session-data"
 import type { ProjectionHandle } from "@deepseek-ai/dsh-session-projection"
-import { type AgentLoop, type OutputDelta, type Session, type SessionManager, withOutput } from "@etsc/agent-runtime"
+import {
+  type AgentLoop,
+  Model,
+  type OutputDelta,
+  type Session,
+  type SessionManager,
+  withOutput
+} from "@etsc/agent-runtime"
 import { Effect } from "effect"
 
 type Owner = Parameters<DshAgent.AgentFactory["createAgent"]>[0]
@@ -160,9 +167,11 @@ function makeWebAgent(
               reasoningEffort = info.reasoning?.defaultEffort
             }
             yield* loop.runTurn({
-              provider: "deepseek",
-              model: route?.model ?? model,
-              ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+              model: Model.make({
+                providerId: "deepseek",
+                id: route?.model ?? model,
+                ...(reasoningEffort === undefined ? {} : { reasoningEffort })
+              }),
               session: { ...native, append },
               text,
               maxSteps: 1

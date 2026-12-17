@@ -7,6 +7,7 @@ import {
   type CompactionOutcome,
   Llm,
   type LlmRequest,
+  Model,
   type ModelStep,
   projectSessionHistory,
   scanCompactionHistory,
@@ -99,9 +100,9 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         Effect.mapError(asSessionError)
       )
     const unit = meter.unit === "bytes" ? "UTF-8 bytes" : "tokens"
+    const summaryModel = Model.make({ providerId: options.provider, id: options.model })
     const summaryRequest = (text: string, target: number): LlmRequest => ({
-      provider: options.provider,
-      model: options.model,
+      model: summaryModel,
       prompt: Prompt.fromMessages([
         Prompt.systemMessage({ content: `${instruction} Keep the entire reply within ${target} ${unit}.` }),
         Prompt.userMessage({ content: [Prompt.textPart({ text })] })

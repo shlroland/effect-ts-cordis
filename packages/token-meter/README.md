@@ -5,6 +5,7 @@
 ## Measure a request
 
 ```ts
+import { Model } from "@etsc/agent-runtime"
 import { App } from "@etsc/core"
 import { TokenMeter, tokenMeterPlugin } from "@etsc/token-meter"
 import { Effect } from "effect"
@@ -12,7 +13,8 @@ import { Effect } from "effect"
 const example = Effect.scoped(Effect.gen(function*() {
   const app = yield* App.launch(tokenMeterPlugin())
   const meter = yield* app.registry.get(TokenMeter)
-  return yield* meter.measure({ provider: "local", model: "demo", prompt: "Hello" })
+  const model = Model.make({ providerId: "local", id: "demo" })
+  return yield* meter.measure({ model, prompt: "Hello" })
 }))
 ```
 

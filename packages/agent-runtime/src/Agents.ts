@@ -10,7 +10,7 @@ export { AgentError, type AgentState, type AgentSubmission } from "./AgentLoopDr
 
 const isScopeClosed = (scope: Scope.Scope): boolean => scope.state._tag === "Closed"
 
-export type CreateAgentOptions = Omit<RunTurnOptions, "session" | "text" | "turnId" | "takeSteering" | "publisher"> & {
+export type CreateAgentOptions = Pick<RunTurnOptions, "model" | "maxSteps"> & {
   readonly sessionId?: Session["id"]
   /** Maximum buffered live events per subscriber. Defaults to 256. */
   readonly eventCapacity?: number

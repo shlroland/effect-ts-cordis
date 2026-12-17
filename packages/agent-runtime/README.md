@@ -16,6 +16,25 @@ Register an LLM provider with `Llm.registerProvider()` before sending a message.
 
 For custom compositions, declare `@etsc/agent-runtime/tools`, `/llm`, `/system-prompt`, `/session`, `/agent-loop`, and `/agents` individually in TOML or in a DSH YAML profile launched by ETSC. The subpaths expose the same service definitions as the package root.
 
+## Select a model
+
+Use the same `Model.Ref` for `Agents.create`, `AgentLoop.runTurn`, `Llm.generate` and `Llm.stream`. This replaces the separate `provider`, `model` and `reasoningEffort` request fields.
+
+```ts
+import { Agents, Llm, type LlmProvider, Model } from "@etsc/agent-runtime"
+import { Effect } from "effect"
+
+const start = Effect.fnUntraced(
+  function*(llm: typeof Llm.Service, agents: typeof Agents.Service, provider: LlmProvider) {
+    const model = Model.make({ providerId: "company", id: "internal-model", reasoningEffort: "high" })
+    yield* llm.registerProvider(model.providerId, provider)
+    return yield* agents.create({ model })
+  }
+)
+```
+
+`Model.make` accepts plain strings. Use `Model.Ref.make` with existing `Provider.Id` and `Model.Id` values so TypeScript can catch swapped IDs. The runtime resolves the route and passes the model ID and optional reasoning effort to its provider. Omit the effort to use the provider default.
+
 ## Live output
 
 Each Agent owns a scoped event feed. `yield* agent.events.subscribe` registers one reader immediately. It receives future `RuntimeEvent` values across turns, including scheduling updates, claimed inputs, text and reasoning deltas, committed turn boundaries, tool calls and assistant messages. A failed boundary write emits `turn-error`. Correlate tools by `turnId`, `step` and `callId`. The submitter's `withOutput` callback still runs. Use one output path per view to avoid duplicate rendering.

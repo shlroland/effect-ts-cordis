@@ -1,4 +1,12 @@
-import { Model, Provider } from "@etsc/agent-runtime"
+import {
+  type CreateAgentOptions,
+  type Llm,
+  type LlmProvider,
+  type LlmRequest,
+  Model,
+  Provider,
+  type RunTurnOptions
+} from "@etsc/agent-runtime"
 import { expect, expectTypeOf, test } from "bun:test"
 import { Schema } from "effect"
 
@@ -13,6 +21,11 @@ test("model references keep provider and model IDs distinct", () => {
   expectTypeOf(providerId).not.toExtend<Model.Id>()
   expectTypeOf<string>().not.toExtend<Provider.Id>()
   expectTypeOf<string>().not.toExtend<Model.Id>()
+  expectTypeOf<Parameters<typeof Llm.Service.registerProvider>[0]>().toEqualTypeOf<Provider.Id>()
+  expectTypeOf<Parameters<LlmProvider>[0]>().toEqualTypeOf<Model.Id>()
+  expectTypeOf<CreateAgentOptions["model"]>().toEqualTypeOf<Model.Ref>()
+  expectTypeOf<RunTurnOptions["model"]>().toEqualTypeOf<Model.Ref>()
+  expectTypeOf<LlmRequest["model"]>().toEqualTypeOf<Model.Ref>()
   expect(ref).toStrictEqual({ providerId, id })
 })
 

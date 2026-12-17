@@ -1,9 +1,11 @@
-import { Llm, SystemPrompt, Tools } from "@etsc/agent-runtime"
+import { Llm, Model, Provider, SystemPrompt, Tools } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
 import { Effect, Stream } from "effect"
 import { AiError, LanguageModel, Prompt } from "effect/ai"
 import { join } from "node:path"
+
+const ref = Model.make({ providerId: "test", id: "test-model" })
 
 test("the native profile assembles a prompt and returns model tool calls to its caller", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
@@ -28,19 +30,19 @@ test("the native profile assembles a prompt and returns model tool calls to its 
           }),
         streamText: () => Stream.empty
       })
-      yield* llm.registerProvider("test", (name) => {
-        expect(name).toBe("test-model")
+      yield* llm.registerProvider(ref.providerId, (name) => {
+        expect(name).toBe(ref.id)
         return Effect.succeed(model)
       })
-      const duplicate = yield* llm.registerProvider("test", () => Effect.die("Duplicate replaced the provider")).pipe(
-        Effect.flip
-      )
+      const duplicate = yield* llm.registerProvider(ref.providerId, () => Effect.die("Duplicate replaced the provider"))
+        .pipe(
+          Effect.flip
+        )
       expect(duplicate).toMatchObject({ _tag: "LlmError", message: "Provider already registered: test" })
 
-      const selection = { provider: "test", model: "test-model" }
-      const instructions = yield* systemPrompt.assemble(selection)
+      const instructions = yield* systemPrompt.assemble({ provider: ref.providerId, model: ref.id })
       const response = yield* llm.generate({
-        ...selection,
+        model: ref,
         prompt: Prompt.prependSystem(Prompt.make("Uppercase hello."), instructions),
         tools: yield* tools.list
       })
@@ -49,7 +51,7 @@ test("the native profile assembles a prompt and returns model tool calls to its 
     }))
 
     expect(yield* systemPrompt.assemble()).toBe(base)
-    const error = yield* llm.generate({ provider: "test", model: "test-model", prompt: "hello" }).pipe(Effect.flip)
+    const error = yield* llm.generate({ model: ref, prompt: "hello" }).pipe(Effect.flip)
     expect(error).toMatchObject({ _tag: "LlmError", message: "Unknown provider: test" })
   })))
 })
@@ -73,9 +75,9 @@ test("Llm normalizes provider failures and streamed error parts with the origina
       generateText: () => Effect.fail(overflow),
       streamText: () => Stream.make({ type: "error", error: streamError })
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
-    yield* llm.registerProvider("invalid", () => Effect.fail(invalid))
-    const request = { provider: "test", model: "test-model", prompt: "Continue." }
+    yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+    yield* llm.registerProvider(Provider.Id.make("invalid"), () => Effect.fail(invalid))
+    const request = { model: ref, prompt: "Continue." }
 
     const generated = yield* Effect.flip(llm.generate(request))
     expect(generated).toMatchObject({ _tag: "LlmError", reason: "context-overflow", message: overflow.message })
@@ -85,7 +87,10 @@ test("Llm normalizes provider failures and streamed error parts with the origina
     expect(streamed).toMatchObject({ _tag: "LlmError", reason: "context-overflow", message: streamError.message })
     expect(streamed.cause).toBe(streamError)
 
-    const resolution = yield* llm.stream({ ...request, provider: "invalid" }).pipe(Stream.runDrain, Effect.flip)
+    const resolution = yield* llm.stream({
+      ...request,
+      model: { ...request.model, providerId: Provider.Id.make("invalid") }
+    }).pipe(Stream.runDrain, Effect.flip)
     expect(resolution.reason).toBeUndefined()
     expect(resolution.cause).toBe(invalid)
   })))

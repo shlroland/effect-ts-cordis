@@ -2,6 +2,7 @@ import {
   AgentLoop,
   type AgentLoopEvents,
   Llm,
+  Model,
   plugin as agentRuntimePlugin,
   type Session,
   SessionManager,
@@ -48,9 +49,10 @@ const setup = Effect.fnUntraced(function*(options: { maxTotalBytes?: number } = 
       }))
   })
   const llm = yield* registry.get(Llm)
-  yield* llm.registerProvider("test", () => Effect.succeed(model))
+  const ref = Model.make({ providerId: "test", id: "test" })
+  yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
   const run = (target: Session = session, turnId = TurnId.make(randomUUID())) =>
-    loop.runTurn({ session: target, provider: "test", model: "test", text: "Inspect", turnId })
+    loop.runTurn({ session: target, model: ref, text: "Inspect", turnId })
   return { fs, root, app, manager, session, requests, batches, run, events: Events.typed<AgentLoopEvents>(events) }
 })
 
@@ -183,9 +185,10 @@ test("reopening a persisted session reuses visible instructions and detects chan
           generateText: () => Effect.die("Expected streaming"),
           streamText: () => modelStream(Effect.succeed([{ type: "text-delta", id: "reply", delta: "Done" }]))
         })
-        yield* llm.registerProvider("test", () => Effect.succeed(model))
+        const ref = Model.make({ providerId: "test", id: "test" })
+        yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
         const loop = yield* registry.get(AgentLoop)
-        yield* loop.runTurn({ session, provider: "test", model: "test", text: "Continue" })
+        yield* loop.runTurn({ session, model: ref, text: "Continue" })
         return { id: session.id, messages: yield* contexts(session) }
       }, Effect.scoped)
       const first = yield* open(undefined)

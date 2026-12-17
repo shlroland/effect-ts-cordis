@@ -30,10 +30,11 @@ export const requestPrefix = (request: LlmRequest, count?: number) =>
     const messages = Prompt.make(request.prompt).content
     const messageCount = count ?? messages.length
     if (!isCount(messageCount) || messageCount > messages.length) return
+    // Preserve the field names and order hashed in existing session logs.
     const input = JSON.stringify({
-      provider: request.provider,
-      model: request.model,
-      reasoningEffort: request.reasoningEffort,
+      provider: request.model.providerId,
+      model: request.model.id,
+      reasoningEffort: request.model.reasoningEffort,
       tools: request.tools ?? [],
       messages: messages.slice(0, messageCount)
     })

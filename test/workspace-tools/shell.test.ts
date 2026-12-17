@@ -1,6 +1,7 @@
 import {
   AgentLoop,
   Llm,
+  Model,
   plugin as agentRuntimePlugin,
   SessionManager,
   ToolError,
@@ -174,9 +175,10 @@ test("an agent can read earlier output using the log path in the shell tool resu
             return [{ type: "text-delta", id: "reply", delta: "first line" }]
           }))
       })
-      yield* llm.registerProvider("test", () => Effect.succeed(model))
+      const ref = Model.make({ providerId: "test", id: "test" })
+      yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
 
-      expect(yield* loop.runTurn({ session, provider: "test", model: "test", text: "What was the first line?" })).toBe(
+      expect(yield* loop.runTurn({ session, model: ref, text: "What was the first line?" })).toBe(
         "first line"
       )
       expect(requests).toBe(3)

@@ -7,6 +7,7 @@ import {
   Llm,
   llmPlugin,
   type LlmProvider,
+  Model,
   nativeEventRecord,
   sessionManagerPlugin,
   type SessionRecord,
@@ -227,10 +228,10 @@ export const openTask = Effect.fnUntraced(function*(project: Project, provider: 
     }).pipe(Plugin.provide(measurement))
   ))
   yield* project.register(yield* app.registry.get(Tools), options.reverseReads === true && !sessionId)
-  yield* (yield* app.registry.get(Llm)).registerProvider("task", provider)
+  const ref = Model.make({ providerId: "task", id: model })
+  yield* (yield* app.registry.get(Llm)).registerProvider(ref.providerId, provider)
   const agent = yield* (yield* app.registry.get(Agents)).create({
-    provider: "task",
-    model,
+    model: ref,
     ...(sessionId ? { sessionId } : {}),
     ...(maxSteps === undefined ? {} : { maxSteps })
   })

@@ -6,6 +6,8 @@ import {
   Llm,
   llmPlugin,
   type LlmRequest,
+  Model,
+  Provider,
   requestPrefix,
   type Session,
   SessionManager,
@@ -73,7 +75,8 @@ const options = {
   keepRecentTurns: 1
 } satisfies CompactionOptions
 const byteMeter = { unit: "bytes", estimate: (text: string) => Buffer.byteLength(text) } as const
-const selection = { provider: "main", model: "test" }
+const selection = { model: Model.make({ providerId: "main", id: "test" }) }
+const summaryId = Provider.Id.make(options.provider)
 const setup = Effect.fnUntraced(function*(overrides: Partial<CompactionOptions> = {}) {
   const launched = yield* App.launch(Plugin.mergeAll(
     memorySessionPersistencePlugin(),
@@ -133,7 +136,7 @@ test("a shared meter controls the automatic request budget without a second regi
     const loop = yield* launched.registry.get(AgentLoop)
     const replies: Array<Prompt.Prompt> = []
     const main = yield* summaryModel("Done", (prompt) => replies.push(prompt))
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     expect((yield* meter.measure({ ...selection, prompt: "expensive" })).total).toBe(3000)
     expect(yield* loop.runTurn({ ...selection, session, text: "normal" })).toBe("Done")
     expect(yield* Effect.flip(loop.runTurn({ ...selection, session, text: "expensive" }))).toMatchObject({
@@ -156,12 +159,12 @@ test("a custom estimator failure during summary validation preserves history and
     const before = yield* session.records
     yield* Effect.scoped(Effect.gen(function*() {
       const bad = yield* summaryModel("Bad summary")
-      yield* llm.registerProvider("summary", () => Effect.succeed(bad))
+      yield* llm.registerProvider(summaryId, () => Effect.succeed(bad))
       expect(yield* Effect.flip(compact.compact(session, request, budget))).toMatchObject({ _tag: "SessionError" })
     }))
     expect(yield* session.records).toEqual(before)
     const good = yield* summaryModel("Good summary")
-    yield* llm.registerProvider("summary", () => Effect.succeed(good))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(good))
     expect(yield* compact.compact(session, request, budget)).toMatchObject({
       kind: "committed",
       commit: { summary: "Good summary" }
@@ -174,7 +177,7 @@ test("manual compaction merges old summaries, retains raw history, drives model 
     const { session, compact, llm, loop } = yield* setup()
     const seen: Array<string> = []
     const model = yield* summaryModel("Retained goal and decisions", (p) => seen.push(JSON.stringify(p)))
-    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(model))
     yield* session.enqueueContext({ source: "notice", text: "Remember this", metadata: { id: "local-only" } })
     yield* session.commitContext([{ kind: "context", source: "local", text: "Project rule" }], { drain: true })
     yield* addTurn(session, "A".repeat(500))
@@ -200,7 +203,7 @@ test("manual compaction merges old summaries, retains raw history, drives model 
           return [{ type: "text", text: "Done" }]
         })
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(next))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(next))
     const last = TurnId.make(randomUUID())
     yield* loop.runTurn({ ...selection, session, text: "Continue", turnId: last })
     yield* session.revertBefore(last)
@@ -223,7 +226,7 @@ test("summary requests omit provider metadata even when only partial usage was r
           { type: "finish", reason: "stop", usage: { inputTokens: { total: -1 }, outputTokens: { reasoning: 0 } } }
         ])
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     yield* loop.runTurn({ ...selection, session, text: "A".repeat(500) })
     expect((yield* session.history).at(-1)).toMatchObject({
       usage: { inputTokens: {}, outputTokens: { reasoning: 0 } }
@@ -234,7 +237,7 @@ test("summary requests omit provider metadata even when only partial usage was r
       expect(input).not.toContain("outputTokens")
       expect(input).not.toContain("digest")
     })
-    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(summary))
     expect((yield* compact.compact(session, request, budget)).kind).toBe("committed")
   })))
 })
@@ -252,7 +255,7 @@ test("oversized history uses bounded fragments and commits only one summary", as
       ).join("\n")
       expect(Buffer.byteLength(text)).toBeLessThanOrEqual(3500)
     })
-    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(model))
     yield* addTurn(session, "Large historical result. ".repeat(600))
     yield* addTurn(session, "Keep")
     expect((yield* compact.compact(session, request, budget)).kind).toBe("committed")
@@ -294,7 +297,7 @@ test("a short cumulative summary reaches the merge intact without a separate com
           ]
         })
     })
-    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(model))
     yield* addTurn(session, "A".repeat(300))
     expect((yield* compact.compact(session, request, budget)).kind).toBe("committed")
     yield* addTurn(session, "B".repeat(2200))
@@ -338,7 +341,7 @@ test("busy and stale compaction do not publish partial summaries", async () => {
           }]
         })
     })
-    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(model))
     const fiber = yield* compact.compact(session, request, budget).pipe(Effect.result, Effect.forkChild)
     yield* Deferred.await(entered)
     yield* session.append({ kind: "user", text: "Concurrent append" })
@@ -355,7 +358,7 @@ test("overflow recovery retries the same step once without duplicating the input
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { session, llm, loop } = yield* setup({ automatic: budget })
     const model = yield* summaryModel("Previous work")
-    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(model))
     yield* addTurn(session, "A".repeat(500))
     yield* addTurn(session, "B")
     let calls = 0
@@ -380,7 +383,7 @@ test("overflow recovery retries the same step once without duplicating the input
           }]
         })
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe(
       "Recovered"
     )
@@ -405,7 +408,7 @@ test("cancellation releases the turn permit and leaves the original context", as
     const model = yield* makeModel({
       generateText: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
     })
-    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(model))
     const fiber = yield* compact.compact(session, request, budget).pipe(Effect.forkChild)
     yield* Deferred.await(entered)
     yield* Fiber.interrupt(fiber)
@@ -435,7 +438,7 @@ for (const scenario of ["empty", "length", "call-limit", "no-shrink"] as const) 
             }
           ])
       })
-      yield* llm.registerProvider("summary", () => Effect.succeed(model))
+      yield* llm.registerProvider(summaryId, () => Effect.succeed(model))
       expect(yield* compact.compact(session, request, budget).pipe(Effect.flip)).toMatchObject({ _tag: "SessionError" })
       expect(yield* session.records).toEqual(before)
     })))
@@ -474,7 +477,7 @@ for (const scenario of ["overflow-again", "output-limit", "streamed-overflow"] a
       yield* addTurn(session, "Keep")
       let summaries = 0
       const model = yield* summaryModel("Old work", () => summaries++)
-      yield* llm.registerProvider("summary", () => Effect.succeed(model))
+      yield* llm.registerProvider(summaryId, () => Effect.succeed(model))
       let requests = 0
       const overflow = new AiError.AiError({
         module: "test",
@@ -498,7 +501,7 @@ for (const scenario of ["overflow-again", "output-limit", "streamed-overflow"] a
           undefined :
           () => Stream.make({ type: "text-delta", id: "x", delta: "Visible" }, { type: "error", error: overflow })
       })
-      yield* llm.registerProvider("main", () => Effect.succeed(main))
+      yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
       const run = loop.runTurn({ ...selection, session, text: "Continue" })
       const output: Array<string> = []
       const failure = yield* (scenario === "streamed-overflow"
@@ -522,7 +525,7 @@ test("overflow after tool execution retries only the model step", async () => {
     yield* addTurn(session, "A".repeat(500))
     yield* addTurn(session, "Keep")
     const model = yield* summaryModel("Old work")
-    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(model))
     let executions = 0
     yield* tools.register({
       name: "count",
@@ -547,7 +550,7 @@ test("overflow after tool execution retries only the model step", async () => {
           return [{ type: "text", text: "Done" }]
         })
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     expect(yield* loop.runTurn({ ...selection, session, text: "Count once" })).toBe(
       "Done"
     )
@@ -563,7 +566,7 @@ test("proactive compaction consumes the step's recovery allowance", async () => 
     yield* addTurn(session, "A".repeat(4000))
     yield* addTurn(session, "Keep")
     const model = yield* summaryModel("Old work")
-    yield* llm.registerProvider("summary", () => Effect.succeed(model))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(model))
     let requests = 0
     const main = yield* makeModel({
       generateText: () =>
@@ -576,7 +579,7 @@ test("proactive compaction consumes the step's recovery allowance", async () => 
           })
         })
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     yield* loop.runTurn({ ...selection, session, text: "Continue" }).pipe(Effect.flip)
     expect(requests).toBe(1)
     expect((yield* session.records).filter((r) => r.type === "plugin:etsc/context-compaction")).toHaveLength(1)
@@ -595,8 +598,8 @@ test("session, turn and compaction IDs use the injected UUID service", async () 
       expect(session.id).toBe(sessionId)
       expect((yield* session.historyState).currentSegmentId).toBe(segmentId)
       const summary = yield* summaryModel("Old work")
-      yield* llm.registerProvider("summary", () => Effect.succeed(summary))
-      yield* llm.registerProvider("main", () => Effect.succeed(summary))
+      yield* llm.registerProvider(summaryId, () => Effect.succeed(summary))
+      yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(summary))
       yield* addTurn(session, "A".repeat(500))
       yield* loop.runTurn({ ...selection, session, text: "Keep" })
       expect((yield* session.records).findLast((record) => record.type === "plugin:etsc/session-event")?.data)
@@ -623,7 +626,7 @@ test("overflow after admitting a streamed tool call never retries that step", as
     yield* addTurn(session, "Keep")
     let summaries = 0
     const summary = yield* summaryModel("Old work", () => summaries++)
-    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(summary))
     const executed = yield* Deferred.make<void>()
     let executions = 0
     yield* tools.register({
@@ -652,7 +655,7 @@ test("overflow after admitting a streamed tool call never retries that step", as
         )
       }
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     yield* loop.runTurn({ ...selection, session, text: "Count" }).pipe(Effect.flip)
     expect(executions).toBe(1)
     expect(requests).toBe(1)
@@ -668,7 +671,7 @@ test("low reported usage avoids premature compaction until rollback changes the 
     })
     let summaries = 0
     const summary = yield* summaryModel("Old goal", () => summaries++)
-    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(summary))
     const prompts: Array<string> = []
     const main = yield* makeModel({
       generateText: ({ prompt }) =>
@@ -680,7 +683,7 @@ test("low reported usage avoids premature compaction until rollback changes the 
           ]
         })
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     const turnId = TurnId.make(randomUUID())
     const next = { ...selection, session, text: "B".repeat(4400) }
     yield* loop.runTurn({ ...selection, session, text: "A".repeat(7200) })
@@ -732,7 +735,7 @@ for (const timing of ["before", "after"] as const) {
       })
       let summaries = 0
       const summary = yield* summaryModel("Old goal", () => summaries++)
-      yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+      yield* llm.registerProvider(summaryId, () => Effect.succeed(summary))
       let requests = 0
       const main = yield* makeModel({
         generateText: () => Effect.die("Expected streaming"),
@@ -761,7 +764,7 @@ for (const timing of ["before", "after"] as const) {
           )
         }
       })
-      yield* llm.registerProvider("main", () => Effect.succeed(main))
+      yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
       expect(yield* loop.runTurn({ ...selection, session: tracked, text: "Sample once" })).toBe("Done")
       expect({ executions, requests, summaries }).toEqual({ executions: 1, requests: 2, summaries: 1 })
       expect(increments).toHaveLength(1)
@@ -786,7 +789,7 @@ test("skipping compaction preserves the measured prefix when rechecking the hard
           ]
         })
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     yield* loop.runTurn({ ...selection, session, text: "First" })
     expect(yield* Effect.flip(loop.runTurn({ ...selection, session, text: "Next" }))).toMatchObject({
       reason: "context-overflow",
@@ -802,7 +805,7 @@ test("a failed stream's finish report cannot become the retry's usage", async ()
     yield* addTurn(session, "A".repeat(500))
     yield* addTurn(session, "Keep")
     const summary = yield* summaryModel("Old goal")
-    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(summary))
     const overflow = new AiError.AiError({
       module: "test",
       method: "streamText",
@@ -822,7 +825,7 @@ test("a failed stream's finish report cannot become the retry's usage", async ()
             { type: "finish", reason: "stop", usage: { inputTokens: {}, outputTokens: {} } }
           )
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Recovered")
     expect(requests).toBe(2)
     expect((yield* session.history).at(-1)).not.toHaveProperty("usage")
@@ -861,7 +864,7 @@ test("pruning survives a refresh and a later step but rollback invalidates the s
           return [{ type: "text", text: "Done" }]
         })
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     yield* events.on(
       AgentEvents.PreStep,
       Effect.fnUntraced(function*(step) {
@@ -917,7 +920,7 @@ test("provider overflow retries only the model with a smaller projection and fre
           }]
         })
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     expect(yield* loop.runTurn({ ...selection, session, text: "Run once" })).toBe("Done")
     expect(prompts).toHaveLength(4)
     expect(values(prompts[2]!)).toEqual(["A".repeat(2000), "B"])
@@ -947,7 +950,7 @@ test("summary sizing and refresh retain previews when pruning alone cannot recla
     yield* toolTurn(session, "latest")
     let summaries = 0
     const summary = yield* summaryModel("Prior work", () => summaries++)
-    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(summary))
     const main = yield* makeModel({
       generateText: ({ prompt }) =>
         Effect.sync(() => {
@@ -956,7 +959,7 @@ test("summary sizing and refresh retain previews when pruning alone cannot recla
           return [{ type: "text", text: "Done" }]
         })
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Done")
     expect(summaries).toBe(1)
     expect(JSON.stringify(yield* session.contextHistory)).toContain("Z".repeat(25000))
@@ -985,7 +988,7 @@ test("cancelling a request after pruning leaves original records and the next tu
           return [{ type: "text", text: "Done" }]
         })
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     const running = yield* loop.runTurn({ ...selection, session, text: "Cancel" }).pipe(Effect.forkChild)
     yield* Deferred.await(entered)
     yield* Fiber.interrupt(running)
@@ -1013,7 +1016,7 @@ test("if previews cannot fit the retained request, no model or tool runs", async
           return [{ type: "text", text: "unexpected" }]
         })
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     let projected: (() => string) | undefined
     yield* events.on(AgentEvents.PreStep, (step) =>
       Effect.sync(() => {
@@ -1047,7 +1050,7 @@ test("a custom estimator that assigns no savings leaves the request and history 
           return [{ type: "text", text: "Done" }]
         })
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Done")
     expect(JSON.stringify(yield* session.history)).not.toContain("omitted")
   })))
@@ -1071,7 +1074,7 @@ test("intra-turn recovery retries only the model, pins inputs and feeds the next
     })
     const inputs: Array<string> = []
     const summary = yield* summaryModel("Saved progress", (prompt) => inputs.push(JSON.stringify(prompt)))
-    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(summary))
     const prompts: Array<Prompt.Prompt> = []
     const main = yield* makeModel({
       generateText: ({ prompt }) =>
@@ -1088,7 +1091,7 @@ test("intra-turn recovery retries only the model, pins inputs and feeds the next
           return [{ type: "text", text: "Done" }]
         })
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     yield* session.enqueueContext({ source: "rule", text: "Pinned rule" })
     const steering = ["Follow-up"]
     expect(
@@ -1144,7 +1147,7 @@ for (const failure of ["cancel", "timeout", "stale", "empty", "oversize"] as con
         generateText: () =>
           Effect.sync(() => [{ type: "tool-call", name: "sample", id: String(++requests), params: {} }])
       })
-      yield* llm.registerProvider("main", () => Effect.succeed(main))
+      yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
       const entered = yield* Deferred.make<void>()
       const summary = yield* makeModel({
         generateText: () =>
@@ -1164,7 +1167,7 @@ for (const failure of ["cancel", "timeout", "stale", "empty", "oversize"] as con
             }]
           })
       })
-      yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+      yield* llm.registerProvider(summaryId, () => Effect.succeed(summary))
       const run = loop.runTurn({ ...selection, session, text: "Start", maxSteps: 4 })
       if (failure === "cancel") {
         const fiber = yield* run.pipe(Effect.forkChild)
@@ -1207,7 +1210,7 @@ for (const version of [1, 2] as const) {
       })
       const inputs: Array<string> = []
       const summary = yield* summaryModel("Earlier", (prompt) => inputs.push(JSON.stringify(prompt)))
-      yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+      yield* llm.registerProvider(summaryId, () => Effect.succeed(summary))
       const prompts: Array<Prompt.Prompt> = []
       const main = yield* makeModel({
         generateText: ({ prompt }) =>
@@ -1218,7 +1221,7 @@ for (const version of [1, 2] as const) {
               : [{ type: "text", text: "Done" }]
           })
       })
-      yield* llm.registerProvider("main", () => Effect.succeed(main))
+      yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
       expect(yield* loop.runTurn({ ...selection, session, text: "Task" })).toBe("Done")
       expect(inputs).toHaveLength(1)
       expect(inputs[0]).toContain("old".repeat(110))
@@ -1255,7 +1258,7 @@ for (const unit of ["bytes", "tokens"] as const) {
             }]
           })
       })
-      yield* llm.registerProvider("summary", () => Effect.succeed(model))
+      yield* llm.registerProvider(summaryId, () => Effect.succeed(model))
       expect((yield* Effect.flip(compact.compact(session, request, budget))).message).toContain("201 exceeds")
       expect(yield* session.records).toEqual(before)
       response = exact
@@ -1299,7 +1302,7 @@ test("a failed mixed-language chunk or merge publishes nothing and the same hist
           }]
         })
     })
-    yield* llm.registerProvider("summary", () => Effect.succeed(summary))
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(summary))
     for (const failure of ["chunk", "merge", "length"] as const) {
       fault = failure
       attempts.length = 0
@@ -1325,7 +1328,7 @@ test("a failed mixed-language chunk or merge publishes nothing and the same hist
       expect(JSON.stringify(prompt)).toContain("已修复 JOB-1234")
       expect(JSON.stringify(prompt)).not.toContain("日志 build-0.log")
     })
-    yield* llm.registerProvider("main", () => Effect.succeed(main))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
     expect(yield* loop.runTurn({ ...selection, session, text: "继续" })).toBe("Done")
   })))
 })
@@ -1336,7 +1339,7 @@ test("the default meter admits exactly the input capacity and rejects a single e
       const { session, llm, loop } = yield* setup({ automatic: { contextWindow: 1000, outputReserve: 50 } })
       let calls = 0
       const model = yield* summaryModel("Accepted", () => calls++)
-      yield* llm.registerProvider("main", () => Effect.succeed(model))
+      yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
       // 50 reserved output + 50 safety margin leave 900 tokens, or 3,600 projected bytes.
       const text = "界".repeat(1197) + "ab" + extra
       const run = loop.runTurn({ ...selection, session, text })

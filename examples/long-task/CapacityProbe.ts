@@ -3,6 +3,7 @@ import {
   LlmError,
   llmPlugin,
   type LlmRequest,
+  Model,
   type Session,
   SessionManager,
   sessionManagerPlugin,
@@ -87,11 +88,11 @@ export const capacityBudget = (send = globalThis.fetch) => budget(send, limits)
 export const runProbe = Effect.fn("capacity.probe")(
   function*(guard: ReturnType<typeof capacityBudget>) {
     const { model, provider } = yield* deepSeek
-    const selection = { provider: "probe", model }
+    const selection = { model: Model.make({ providerId: "probe", id: model }) }
     const { registry } = yield* App.launch(Plugin.mergeAll(llmPlugin(), tokenMeterPlugin()))
     const llm = yield* registry.get(Llm)
     const meter = yield* registry.get(TokenMeter)
-    yield* llm.registerProvider(selection.provider, provider)
+    yield* llm.registerProvider(selection.model.providerId, provider)
     const capacity = yield* inputLimits(windowBudget)
     const samples: Array<Sample> = []
     const failed: Array<Kind> = []
@@ -126,7 +127,8 @@ export const runProbe = Effect.fn("capacity.probe")(
             return meter
           }),
           contextCompactionWithMeter({
-            ...selection,
+            provider: selection.model.providerId,
+            model,
             keepRecentTurns: 1,
             summaryWindow: windowBudget.contextWindow,
             summaryOutputReserve: windowBudget.outputReserve,

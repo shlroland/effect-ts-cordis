@@ -6,14 +6,22 @@ import {
   PermissionEvents,
   permissionsPlugin
 } from "@etsc/agent-permissions"
-import { Agents, Llm, memorySessionPersistencePlugin, plugin as runtime, Tools, TurnId } from "@etsc/agent-runtime"
+import {
+  Agents,
+  Llm,
+  memorySessionPersistencePlugin,
+  Model,
+  plugin as runtime,
+  Tools,
+  TurnId
+} from "@etsc/agent-runtime"
 import { App, Plugin } from "@etsc/core"
 import { expect, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Queue, Schema, Scope, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 import { modelStream } from "./model-stream.ts"
 
-const selection = { provider: "test", model: "test" }
+const selection = { model: Model.make({ providerId: "test", id: "test" }) }
 const setup = Effect.fnUntraced(function*(resources: ReadonlyArray<string> = ["a"], timeoutMs: number = 60_000) {
   const app = yield* App.launch(Plugin.mergeAll(
     memorySessionPersistencePlugin(),
@@ -52,7 +60,7 @@ const setup = Effect.fnUntraced(function*(resources: ReadonlyArray<string> = ["a
           }))
       ))
   })
-  yield* llm.registerProvider("test", () => Effect.succeed(model))
+  yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
   const requests = yield* Queue.unbounded<ApprovalRequest>()
   yield* app.events.on(PermissionEvents.ApprovalRequested, (request) => Queue.offer(requests, request))
   return { agents, approval, executed, next: Queue.take(requests) }

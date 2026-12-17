@@ -1,4 +1,4 @@
-import { Agents, Llm } from "@etsc/agent-runtime"
+import { Agents, Llm, Model } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { ConfigProvider, Effect } from "effect"
 import { LanguageModel } from "effect/ai"
@@ -10,7 +10,8 @@ const chat = Effect.gen(function*() {
   const { launched: { registry } } = yield* boot({ profileDir: join(import.meta.dir, "../profile") })
   const llm = yield* registry.get(Llm)
   const agents = yield* registry.get(Agents)
-  yield* llm.registerProvider("internal", (model) =>
+  const ref = Model.make({ providerId: "internal", id: "demo" })
+  yield* llm.registerProvider(ref.providerId, (model) =>
     LanguageModel.make({
       generateText: () => Effect.die("Expected streaming"),
       streamText: ({ prompt }) => {
@@ -18,7 +19,7 @@ const chat = Effect.gen(function*() {
         return modelStream(Effect.succeed([{ type: "text-delta", id: "reply", delta: `${model} turn ${turns}` }]))
       }
     }))
-  yield* chatWithAgent(agents, { provider: "internal", model: "demo" })
+  yield* chatWithAgent(agents, { model: ref })
   if ((yield* agents.list).length > 0) throw new Error("Terminal left its agent running")
 })
 

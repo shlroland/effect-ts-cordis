@@ -2,6 +2,7 @@ import {
   Agents,
   decodeSessionEvent,
   Llm,
+  Model,
   type Session,
   type ToolCall,
   ToolError,
@@ -19,7 +20,7 @@ import { withMixedRuntimeProfile } from "../../examples/mixed-runtime/Profile.ts
 import { modelStream } from "./model-stream.ts"
 
 const toolName = "approval_probe"
-const selection = { provider: "test", model: "test-model" }
+const selection = { model: Model.make({ providerId: "test", id: "test-model" }) }
 const turnEvents = (session: Session) =>
   Effect.map(session.records, (records) =>
     records.flatMap(({ data }) => {
@@ -97,7 +98,7 @@ for (const host of ["native", "mixed"] as const) {
               return [{ type: "tool-call", id: text.text, name: toolName, params: {} }]
             }))
         })
-        yield* llm.registerProvider(selection.provider, () => Effect.succeed(model))
+        yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
         const agent = yield* (yield* launched.registry.get(Agents)).create(selection)
 
         for (const outcome of ["approved", "rejected", "cancelled"] as const) {

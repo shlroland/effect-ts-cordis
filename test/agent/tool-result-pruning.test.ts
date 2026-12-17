@@ -1,4 +1,4 @@
-import { type SessionEvent, toPrompt } from "@etsc/agent-runtime"
+import { Model, type SessionEvent, toPrompt } from "@etsc/agent-runtime"
 import { App } from "@etsc/core"
 import { TokenMeter, tokenMeterPlugin } from "@etsc/token-meter"
 import { expect, test } from "bun:test"
@@ -57,11 +57,11 @@ test("selection checks pairing and positions, prioritizes older groups then larg
     const app = yield* App.launch(tokenMeterPlugin())
     const meter = yield* app.registry.get(TokenMeter)
     const prompt = toPrompt([...group(100, 400, -1), ...group(900), ...group(1000, 2000)])
-    const report = yield* meter.breakdown({ prompt, provider: "test", model: "test" })
+    const report = yield* meter.breakdown({ prompt, model: Model.make({ providerId: "test", id: "test" }) })
     const selected = candidates(prompt, report.items)
     expect(selected.map(({ part, messageIndex }) => [messageIndex, part.id])).toEqual([[1, "1"], [1, "0"], [3, "0"]])
     const orphaned = Prompt.fromMessages(prompt.content.slice(1))
-    const other = yield* meter.breakdown({ prompt: orphaned, provider: "test", model: "test" })
+    const other = yield* meter.breakdown({ prompt: orphaned, model: Model.make({ providerId: "test", id: "test" }) })
     expect(candidates(orphaned, other.items).map(({ messageIndex }) => messageIndex)).toEqual([2])
     expect(candidates(orphaned, report.items)).toEqual([])
   }))))

@@ -4,6 +4,7 @@ import {
   ContextMessages,
   Llm,
   memorySessionPersistencePlugin,
+  Model,
   plugin as runtime,
   requestPrefix,
   SessionManager,
@@ -19,7 +20,7 @@ import { LanguageModel, Prompt } from "effect/ai"
 import { randomUUID } from "node:crypto"
 import { modelStream } from "./model-stream.ts"
 
-const selection = { provider: "test", model: "local" }
+const selection = { model: Model.make({ providerId: "test", id: "local" }) }
 const setup = Effect.fnUntraced(function*() {
   const { registry, events } = yield* App.launch(Plugin.mergeAll(
     memorySessionPersistencePlugin(),
@@ -31,7 +32,7 @@ const setup = Effect.fnUntraced(function*() {
     generateText: () => Effect.die("Expected streaming"),
     streamText: () => modelStream(Effect.succeed([{ type: "text-delta", id: "answer", delta: "Done" }]))
   })
-  yield* llm.registerProvider(selection.provider, () => Effect.succeed(model))
+  yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
   return {
     session: yield* (yield* registry.get(SessionManager)).create,
     loop: yield* registry.get(AgentLoop),

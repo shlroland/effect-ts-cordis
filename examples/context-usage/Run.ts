@@ -4,6 +4,7 @@ import {
   compactionRecord,
   Llm,
   memorySessionPersistencePlugin,
+  Model,
   plugin as runtime,
   SessionError,
   SessionManager,
@@ -88,7 +89,8 @@ export const sample = Effect.fn("sample")(
         })
     })
     const llm = yield* registry.get(Llm)
-    yield* llm.registerProvider("demo", () =>
+    const ref = Model.make({ providerId: "demo", id: "chat" })
+    yield* llm.registerProvider(ref.providerId, () =>
       LanguageModel.make({
         generateText: () =>
           Effect.sync(() => {
@@ -107,7 +109,7 @@ export const sample = Effect.fn("sample")(
       }))
     const session = yield* (yield* registry.get(SessionManager)).create
     const loop = yield* registry.get(AgentLoop)
-    const outcome = yield* loop.runTurn({ session, provider: "demo", model: "chat", text: `Sample ${count} times` })
+    const outcome = yield* loop.runTurn({ session, model: ref, text: `Sample ${count} times` })
       .pipe(
         Effect.catchIf(
           (error) => "reason" in error && error.reason === "context-overflow",

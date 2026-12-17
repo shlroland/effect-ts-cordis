@@ -73,7 +73,7 @@ export const chatWithAgent = Effect.fnUntraced(
   function*(agents: typeof Agents.Service, selection: CreateAgentOptions) {
     const agent = yield* agents.create(selection)
     yield* chatInTerminal(
-      `Chatting with ${selection.model} (session ${agent.session.id})`,
+      `Chatting with ${selection.model.id} (session ${agent.session.id})`,
       (text, onOutput) => agent.send(text).pipe(withOutput(onOutput))
     )
   },

@@ -7,6 +7,7 @@ export type Id = typeof Id.Type
 export const Ref = Schema.Struct({
   providerId: Provider.Id,
   id: Id,
+  /** Provider-defined effort. Omit to use the provider's default. */
   reasoningEffort: Schema.optionalKey(Schema.String)
 })
 export type Ref = typeof Ref.Type

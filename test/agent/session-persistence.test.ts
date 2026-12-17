@@ -1,5 +1,5 @@
 import { attach } from "@etsc/agent-headless"
-import { Agents, Llm, SessionManager, Tools, TurnId, withOutput } from "@etsc/agent-runtime"
+import { Agents, Llm, Model, SessionManager, Tools, TurnId, withOutput } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { layer } from "@etsc/loader"
 import { SessionId, SessionPersistence } from "@etsc/session-persistence"
@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { modelStream } from "./model-stream.ts"
 
+const ref = Model.make({ providerId: "test", id: "test" })
 const installAnchor = join(import.meta.dir, "profile", "package.json")
 
 const makeProfile = Effect.fnUntraced(
@@ -73,8 +74,8 @@ test("a completed assistant round-trips usage in the same JSONL record and keeps
               { type: "finish", reason: "stop", usage }
             )
         })
-        yield* llm.registerProvider("test", () => Effect.succeed(model))
-        const agent = yield* (yield* launched.registry.get(Agents)).create({ provider: "test", model: "test" })
+        yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+        const agent = yield* (yield* launched.registry.get(Agents)).create({ model: ref })
         expect(yield* agent.send("Begin")).toBe("Done")
         const records = yield* agent.session.records
         expect(records).toHaveLength(4)
@@ -99,10 +100,9 @@ test("a completed assistant round-trips usage in the same JSONL record and keeps
           return modelStream(Effect.succeed([{ type: "text-delta", id: "reply", delta: "Continued" }]))
         }
       })
-      yield* llm.registerProvider("test", () => Effect.succeed(model))
+      yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
       const agent = yield* (yield* launched.registry.get(Agents)).create({
-        provider: "test",
-        model: "test",
+        model: ref,
         sessionId: saved.id
       })
       expect(yield* agent.session.records).toEqual(saved.records)
@@ -167,8 +167,8 @@ test("failed model responses survive reopening without replaying partial output 
             )
           }
         })
-        yield* llm.registerProvider("test", () => Effect.succeed(model))
-        const agent = yield* agents.create({ provider: "test", model: "test" })
+        yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+        const agent = yield* agents.create({ model: ref })
         const shown: Array<string> = []
         const collect = withOutput((delta) => shown.push(delta.text))
         expect(yield* agent.send("Stream error").pipe(collect, Effect.flip)).toMatchObject({
@@ -210,8 +210,8 @@ test("failed model responses survive reopening without replaying partial output 
               return [{ type: "text-delta", id: "reply", delta: "Recovered" }]
             }))
         })
-        yield* llm.registerProvider("test", () => Effect.succeed(model))
-        const agent = yield* agents.create({ provider: "test", model: "test", sessionId: id })
+        yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+        const agent = yield* agents.create({ model: ref, sessionId: id })
         const history = yield* agent.session.history
         expect(history.filter(({ kind }) => kind === "assistant-incomplete")).toEqual([
           {
@@ -291,8 +291,8 @@ for (const compression of ["none", "zstd"] as const) {
                 return [{ type: "text-delta", id: "reply", delta: "Done" }]
               }))
           })
-          yield* llm.registerProvider("test", () => Effect.succeed(model))
-          const agent = yield* agents.create({ provider: "test", model: "test", sessionId: saved.id })
+          yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+          const agent = yield* agents.create({ model: ref, sessionId: saved.id })
           expect(yield* agent.session.records).toEqual(saved.records)
           expect(yield* fs.readFile(filename)).toEqual(valid)
           expect(yield* agent.send("C")).toBe("Done")
@@ -352,7 +352,7 @@ await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
         const manager = yield* launched.registry.get(SessionManager)
         const session = yield* manager.resume(id)
         const agents = yield* launched.registry.get(Agents)
-        const agent = yield* agents.create({ provider: "test", model: "test", sessionId: id })
+        const agent = yield* agents.create({ model: ref, sessionId: id })
         const { initial } = yield* attach(agent)
         const records = yield* session.records
         expect(initial).toMatchObject({
@@ -435,7 +435,7 @@ test("a profile enables compaction for agent.send and the next process sends the
             process.execPath,
             "-e",
             `
-import { Agents, Llm } from "@etsc/agent-runtime"
+import { Agents, Llm, Model } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Effect, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
@@ -455,7 +455,8 @@ await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
   const llm = yield* launched.registry.get(Llm)
   let summaries = 0
   let requests = 0
-  yield* llm.registerProvider("test", (model) => LanguageModel.make({
+  const ref = Model.make({ providerId: "test", id: "chat" })
+  yield* llm.registerProvider(ref.providerId, (model) => LanguageModel.make({
     generateText: ({ prompt }) => Effect.sync(() => {
       assert.equal(model, "summary")
       assert.equal(resume, null)
@@ -483,8 +484,7 @@ await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
   }))
   const agents = yield* launched.registry.get(Agents)
   const agent = yield* agents.create({
-    provider: "test",
-    model: "chat",
+    model: ref,
     ...(resume === null ? {} : { sessionId: resume })
   })
   if (resume === null) {
@@ -544,8 +544,9 @@ test("TOML pruning affects only the prompt while headless and reopened JSONL kee
               return [{ type: "text-delta", id: "reply", delta: "Done" }]
             }))
         })
-        yield* llm.registerProvider("test", () => Effect.succeed(model))
-        const agent = yield* (yield* launched.registry.get(Agents)).create({ provider: "test", model: "chat" })
+        const chat = Model.make({ providerId: "test", id: "chat" })
+        yield* llm.registerProvider(chat.providerId, () => Effect.succeed(model))
+        const agent = yield* (yield* launched.registry.get(Agents)).create({ model: chat })
         expect(yield* agent.send("Sample")).toBe("Done")
         expect(executions).toBe(2)
         const { initial } = yield* attach(agent)

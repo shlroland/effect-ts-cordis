@@ -4,6 +4,7 @@ import {
   ContextMessages,
   Llm,
   memorySessionPersistencePlugin,
+  Model,
   plugin as agentRuntimePlugin,
   SessionManager,
   ToolError,
@@ -234,12 +235,12 @@ test("a user-only skill is committed once per explicit input, including steering
               return [{ type: "text-delta", id: "answer", delta: "Done" }]
             }))
         })
-        yield* llm.registerProvider("test", () => Effect.succeed(model))
+        const ref = Model.make({ providerId: "test", id: "test" })
+        yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
         const loop = yield* registry.get(AgentLoop)
         const run = (text: string, inputs: ReadonlyArray<string> = []) =>
           loop.runTurn({
-            provider: "test",
-            model: "test",
+            model: ref,
             session,
             text,
             takeSteering: () =>
@@ -320,8 +321,9 @@ test("model invocation returns a paired tool result without injecting another co
             return [{ type: "text-delta", id: "reply", delta: "Done" }]
           }))
       })
-      yield* llm.registerProvider("test", () => Effect.succeed(model))
-      const run = (text: string) => loop.runTurn({ provider: "test", model: "test", session, text })
+      const ref = Model.make({ providerId: "test", id: "test" })
+      yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+      const run = (text: string) => loop.runTurn({ model: ref, session, text })
       expect(yield* run("Review this")).toBe("Done")
       const contexts = (yield* session.history).filter((event) => event.kind === "context")
       expect(contexts.map(({ source }) => source)).toEqual(["skill-catalog"])

@@ -4,6 +4,7 @@ import {
   ContextMessages,
   Llm,
   memorySessionPersistencePlugin,
+  Model,
   plugin as agentRuntimePlugin,
   SessionError,
   type SessionEvent,
@@ -36,8 +37,9 @@ const setup = Effect.fnUntraced(function*() {
         return [{ type: "text-delta", id: "answer", delta: "Done" }]
       }))
   })
-  yield* llm.registerProvider("test", () => Effect.succeed(model))
-  const run = (target = session) => loop.runTurn({ session: target, provider: "test", model: "test", text: "Continue" })
+  const ref = Model.make({ providerId: "test", id: "test" })
+  yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+  const run = (target = session) => loop.runTurn({ session: target, model: ref, text: "Continue" })
   return { contexts, session, sessions, requests, run, events: Events.typed<AgentLoopEvents>(events) }
 })
 

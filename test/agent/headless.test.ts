@@ -7,6 +7,7 @@ import {
   Llm,
   llmPlugin,
   memorySessionPersistencePlugin,
+  Model,
   type OutputDelta,
   plugin as runtime,
   RuntimeEvent,
@@ -29,13 +30,13 @@ import { modelStream } from "./model-stream.ts"
 
 type TextDelta = Extract<AgentEvent, { kind: "text-delta" }>
 const isText = (event: AgentEvent): event is TextDelta => event.kind === "text-delta"
-const selection = { provider: "test", model: "test" }
+const selection = { model: Model.make({ providerId: "test", id: "test" }) }
 const setup = Effect.fnUntraced(function*(streamText: () => Stream.Stream<Response.StreamPartEncoded>) {
   const app = yield* App.launch(Plugin.mergeAll(memorySessionPersistencePlugin(), runtime()))
   const agents = yield* app.registry.get(Agents)
   const llm = yield* app.registry.get(Llm)
   const model = yield* LanguageModel.make({ generateText: () => Effect.die("Expected streaming"), streamText })
-  yield* llm.registerProvider("test", () => Effect.succeed(model))
+  yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
   return { agents, tools: yield* app.registry.get(Tools), loop: yield* app.registry.get(AgentLoop) }
 })
 
@@ -686,7 +687,7 @@ test("the DSH adapter supports history and live output without inventing positio
       generateText: () => Effect.die("expected streaming"),
       streamText: () => reply("ok")
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     const agent = yield* (yield* app.registry.get(Agents)).create(selection)
     yield* agent.send("first")
     const connection = yield* attach(agent)

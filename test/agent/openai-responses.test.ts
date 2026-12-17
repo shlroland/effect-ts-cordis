@@ -1,4 +1,4 @@
-import { AgentLoop, Llm, SessionManager, Tools } from "@etsc/agent-runtime"
+import { AgentLoop, Llm, Model, SessionManager, Tools } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect, Schema } from "effect"
@@ -82,7 +82,8 @@ test("the default DeepSeek model can run a Responses tool before response.comple
             })
           )
         )
-        yield* llm.registerProvider("deepseek", provider)
+        const ref = Model.make({ providerId: "deepseek", id: model })
+        yield* llm.registerProvider(ref.providerId, provider)
         yield* tools.register({
           name: "signal",
           description: "Signal the test server",
@@ -99,7 +100,7 @@ test("the default DeepSeek model can run a Responses tool before response.comple
               return "tool result"
             })
         })
-        expect(yield* loop.runTurn({ provider: "deepseek", model, session, text: "Run signal." })).toBe(
+        expect(yield* loop.runTurn({ model: ref, session, text: "Run signal." })).toBe(
           "Done"
         )
         expect(requests).toBe(2)
