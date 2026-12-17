@@ -44,3 +44,54 @@ test("decoding a model reference requires both IDs and a string effort when supp
   expect(decode({ providerId: "company", id: 1 })._tag).toBe("None")
   expect(decode({ providerId: "company", id: "internal-model", reasoningEffort: null })._tag).toBe("None")
 })
+
+test("a provider catalog preserves model order, branded IDs and independent token limits", () => {
+  const input = [
+    {
+      id: "org/chat",
+      name: "Company Chat",
+      contextWindow: 32768,
+      maxInputTokens: 32768,
+      maxOutputTokens: 4096,
+      reasoningEfforts: ["off", "custom"]
+    },
+    { id: "brief", maxOutputTokens: 1 }
+  ]
+  const catalog = Schema.decodeUnknownSync(Model.Catalog)(input)
+  expectTypeOf(catalog).toEqualTypeOf<ReadonlyArray<Model.Info>>()
+  expectTypeOf<Model.Info["id"]>().toEqualTypeOf<Model.Id>()
+  expect(Schema.encodeSync(Model.Catalog)(catalog)).toStrictEqual(input)
+})
+
+test("model metadata distinguishes unknown efforts from no explicit effort", () => {
+  const id = Model.Id.make("chat")
+  expect(Model.Info.make({ id })).toStrictEqual({ id })
+  expect(Model.Info.make({ id, reasoningEfforts: [] })).toStrictEqual({ id, reasoningEfforts: [] })
+  expect(Model.Catalog.make([])).toStrictEqual([])
+})
+
+test("catalog errors point to the repeated ID even when model metadata differs", () => {
+  const decode = Schema.decodeUnknownSync(Model.Catalog)
+  expect(() => decode([{ id: "chat" }, { id: "chat", name: "Other" }]))
+    .toThrow(/Duplicate model ID "chat".*\[1\]\["id"\]/s)
+})
+
+test("catalog entries reject blank or padded strings and repeated efforts", () => {
+  const valid = Schema.is(Model.Info)
+  for (const value of ["", "  ", " chat", "chat\n"]) {
+    expect(valid({ id: value })).toBe(false)
+    expect(valid({ id: "chat", name: value })).toBe(false)
+    expect(valid({ id: "chat", reasoningEfforts: [value] })).toBe(false)
+  }
+  expect(valid({ id: "chat", reasoningEfforts: ["high", "off", "high"] })).toBe(false)
+})
+
+test("each declared token limit must be a positive safe integer", () => {
+  const valid = Schema.is(Model.Info)
+  for (const key of ["contextWindow", "maxInputTokens", "maxOutputTokens"]) {
+    expect(valid({ id: "chat", [key]: Number.MAX_SAFE_INTEGER })).toBe(true)
+    for (const value of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "32", null]) {
+      expect(valid({ id: "chat", [key]: value })).toBe(false)
+    }
+  }
+})

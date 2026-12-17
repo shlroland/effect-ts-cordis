@@ -192,8 +192,15 @@ M2 先区分“目录中可列出的模型”和“给定路由能否解析指�
 
 [四个项目的对照与本地实验](MODEL-CAPABILITIES-RESEARCH.md)已完成。现有 Provider 可以处理宿主列表以外的 ID。对话和摘要的预留量只参与本地计量，默认 Responses 请求没有携带输出上限。摘要长度目标在提示词和返回后校验中生效。
 
+### M2.2.1 静态模型目录
+
+[Model.Info 和 Model.Catalog](../packages/agent-runtime/src/Model.ts) 已用 Effect Schema 定义。[测试](../test/agent/model.test.ts)覆盖以下约定。
+
+- 每项只要求 `id`。同一目录内 ID 唯一，重复时指出后出现的条目。ID、可选显示名和推理档位都不允许空串或首尾空白，拒绝重复档位。
+- 省略 `reasoningEfforts` 表示能力未知，`[]` 表示不支持显式指定档位。各项 Token 限制可独立省略，声明时必须是正安全整数。输入和输出上限可以分别在不同请求中达到，两者之和允许超过窗口。
+- 目录校验只约束静态声明。`Model.Ref`、请求选择和会话格式保持原样。
+
 ### 后续建议
 
-- [ ] M2.2.1 在 `Model.ts` 用 Effect Schema 描述静态元数据，校验 ID、窗口、输入与输出上限、推理档位。测试省略字段、空档位列表、重复 ID 和非法数值。保持 `Model.Ref` 和旧会话格式不变。
-- [ ] M2.2.2 在 `Llm.registerProvider` 增加可选目录，以 `llm.listModels(providerId)` 读取。复用路由注册作用域。验证旧工厂、列表外直接调用、跨应用隔离和卸载重绑。
+- [ ] M2.2.2 在 `Llm.registerProvider` 增加可选目录。校验成功后复制并冻结，随路由注册和卸载。`llm.listModels(providerId)` 只读当前应用的目录，未声明时返回空列表，未知路由返回 `LlmError`。验证旧工厂、列表外直接调用、外部修改、失败后重试、跨应用隔离和卸载重绑。
 - [ ] M2.3 对话与摘要分别合并宿主预算和已知限制。先验证配置冲突、字节计量和路由重绑，再设计单次输出上限如何传到 SDK。检查实际 HTTP 请求体，复跑 C7。
