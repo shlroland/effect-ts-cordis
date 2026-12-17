@@ -47,7 +47,7 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 
 ## 下一阶段建议：模型接入
 
-- [M1 调研](MODEL-PROVIDER-RESEARCH.md)已完成。[Effect AI 扩展实验](EFFECT-AI-EXTENSIONS.md)确认可复用现有 Responses 适配器和 Llm 的作用域注册。[M1 实施计划](MODEL-PROVIDER-PLAN.md)中 M1.1 至 M1.2.3 已完成模型选择与用量指纹的一致性检查、连接配置校验和自定义 Provider 的终端接入。M1.2.4 已统一[模型引用](adr/0009-model-reference.md)，并验证旧会话的用量复用和摘要回放。M1.3.1 已验证 TOML 自定义 Provider 的流式对话、摘要和卸载。M1.3.2 已验证路由隔离、重名冲突、重新注册和流的延迟消费，并检查了 runtime 的 SDK 依赖边界。M1.3.3 将验证注销和取消对在途 HTTP 请求的影响。独立发包待定。
+- [M1 调研](MODEL-PROVIDER-RESEARCH.md)已完成。[Effect AI 扩展实验](EFFECT-AI-EXTENSIONS.md)确认可复用现有 Responses 适配器和 Llm 的作用域注册。[M1 实施计划](MODEL-PROVIDER-PLAN.md)中 M1.1 至 M1.2.3 已完成模型选择与用量指纹的一致性检查、连接配置校验和自定义 Provider 的终端接入。M1.2.4 已统一[模型引用](adr/0009-model-reference.md)，并验证旧会话的用量复用和摘要回放。M1.3.1 已验证 TOML 自定义 Provider 的流式对话、摘要和卸载。M1.3.2 已验证路由隔离、重名冲突、重新注册和流的延迟消费，并检查了 runtime 的 SDK 依赖边界。M1.3.3 已验证注销路由时在途 HTTP 流继续、取消请求时服务端收到中断。M1.3.4 将验证恢复会话后切换模型或路由时的用量计量。独立发包待定。
 - M2 明确对话模型和摘要模型各自的上下文窗口、输出上限和推理选项。区分宿主预留与提供商实际执行的限制，检查配置覆盖、未知能力和不支持的选项。
 - M3 用本地 HTTP 替身验证流式与非流式请求、用量、取消及错误归一化。回放 C7 长任务，检查接入前后预算判定和摘要行为。
 
