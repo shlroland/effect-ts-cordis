@@ -126,7 +126,7 @@ M1.1 已在 `7145602` 完成。接下来按 M1.2 的三个独立提交推进，�
 
 同一路由只注册一次。将客户端资源绑定到注册方的作用域，先取得资源再注册。注销会阻止新的解析，在途请求的中断仍由请求方管理。供应商要拒绝不支持的选择，避免实际请求和用量指纹不一致。通用 `Llm` 无法自行检查任意 SDK 发出的 HTTP 内容。支持对话和摘要时分别验证 streamText 和 generateText，工具执行继续交给 AgentLoop。
 
-**建议的示例改动，待实施。** [Run.ts](../examples/chatbot/Run.ts#L9-L24) 现在先读 DeepSeek 配置并注册固定路由。将终端交互提取为接收已启动应用和模型选择的函数。现有 `runChatbot(profile)` 继续作为 DeepSeek 默认入口。自定义宿主完成注册或加载 profile 后可直接复用终端交互，无需访问 DeepSeek 配置。不要在两种入口中重复注册，也不按插件加载顺序猜测默认模型。
+[Run.ts](../examples/chatbot/Run.ts) 保留 `runChatbot(profile)` 作为 DeepSeek 默认入口。[chatWithAgent](../examples/chatbot/Terminal.ts) 接收已启动应用的 `Agents` 服务和 `CreateAgentOptions`。它在自己的 Scope 中创建 Agent，退出时释放该 Agent。宿主继续管理应用和 Provider。已用空 ConfigProvider 和本地模型验证连续两轮对话、退出和资源释放，见[终端回归测试](../test/agent/chatbot.test.ts)。
 
 2026-12-17 在 `fffbba0` 上用临时本地插件和空 ConfigProvider 验证了 TOML 装配、Agent.send 流式回复、Llm.generate 非流式回复、重复路由拒绝和自定义档位错误。原型通过类型检查。未使用外部模型。M1.3 将不依赖 DeepSeek 的插件路径纳入回归。
 

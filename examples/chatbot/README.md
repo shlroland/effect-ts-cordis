@@ -53,3 +53,18 @@ config = { root = ".etsc/sessions" }
 ```sh
 bun run examples/chatbot/Run.ts <session-id>
 ```
+
+## 使用自己的 Provider
+
+在已经启动的应用中，从 [Terminal.ts](Terminal.ts) 导入 `chatWithAgent`。宿主提供 `Agents` 服务和模型选择。以下片段假设 `provider` 是你创建的 `LlmProvider`。
+
+```ts
+const llm = yield * launched.registry.get(Llm)
+const agents = yield * launched.registry.get(Agents)
+yield * llm.registerProvider("internal", provider)
+yield * chatWithAgent(agents, { provider: "internal", model: "demo" })
+```
+
+如果 profile 插件已注册 `internal`，可以直接调用 `chatWithAgent`。它不会读取 DeepSeek 配置。退出终端时只释放本次对话的 Agent，应用和注册由宿主管理。
+
+[本地示例](../../test/agent/fixtures/local-chat.ts) 使用内存模型，无需 API Key。运行 `bun test/agent/fixtures/local-chat.ts`，输入两行文字可查看同一会话的轮次。
