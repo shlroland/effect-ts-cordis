@@ -32,6 +32,10 @@ test("the native profile assembles a prompt and returns model tool calls to its 
         expect(name).toBe("test-model")
         return Effect.succeed(model)
       })
+      const duplicate = yield* llm.registerProvider("test", () => Effect.die("Duplicate replaced the provider")).pipe(
+        Effect.flip
+      )
+      expect(duplicate).toMatchObject({ _tag: "LlmError", message: "Provider already registered: test" })
 
       const selection = { provider: "test", model: "test-model" }
       const instructions = yield* systemPrompt.assemble(selection)

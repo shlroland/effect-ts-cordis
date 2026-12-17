@@ -52,8 +52,8 @@ export const nativeWebRuntime = (installAnchor: string) => {
     const sessions = yield* SessionManager
     const llm = yield* Llm
     const modelDirectory = yield* DshLlm
-    const { model, provider } = yield* deepSeek.pipe(Effect.orDie)
-    yield* llm.registerProvider("deepseek", provider).pipe(Effect.orDie)
+    const { model, provider } = yield* deepSeek
+    yield* llm.registerProvider("deepseek", provider)
     const selection = yield* Effect.acquireRelease(
       Effect.promise(() => projections.register(dsh.agents.modelSelectionProjectionDefinition)),
       (handle) => Effect.promise(() => handle.dispose())
