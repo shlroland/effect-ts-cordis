@@ -107,6 +107,21 @@
 - [ ] 去掉原生 Web 的两个 `orDie`。验证无 Key 的帮助命令、无效配置的启动失败和重复注册。使用本地替身复验正常启动及模型切换。
 - [ ] 保持现有 [工具集成测试](../test/agent/openai-responses.test.ts) 两次请求、一次工具执行。默认 Chatbot profile 没有注册工具，工具场景使用已有测试 profile。保持 [长任务失败样本](../test/agent/long-task-live.test.ts) 主请求 1 次、摘要 0 次，[容量探针成功样本](../test/agent/capacity-probe.test.ts) 主请求 8 次、摘要 4 次。执行 `bun run check`，不使用 `--live`。
 
+### 上层应用如何提供自定义 Provider
+
+上层应用可以直接使用 [LlmProvider](../packages/agent-runtime/src/Llm.ts#L45-L58)。它接收模型名和可选推理档位，返回创建 Effect AI `LanguageModel` 的 Effect。兼容现有 SDK 的服务可以复用相应工厂，自定义协议可以实现 `LanguageModel.make`。连接地址、凭据、客户端和协议转换由实现方持有。请求只携带路由名和模型选择等运行时信息。
+
+| 使用方式     | 谁负责注册                                                                                                                                      | 谁负责选择模型                                                     |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| 应用嵌入     | 宿主取得 `Llm`，在应用作用域调用 `llm.registerProvider("internal", provider)`，参见 [Headless 示例](../examples/agent-headless/Task.ts#L24-L45) | 宿主调用 `agents.create({ provider: "internal", model: "chat" })`  |
+| profile 插件 | 包导出 `plugin(entry)`，用 `Plugin.gen` 和 `Plugin.requires([Llm])` 获取已有服务，解码自己的配置并注册。插件卸载时释放路由                      | 宿主显式指定已注册的路由和模型。profile 的插件包名与路由名可以不同 |
+
+同一路由只注册一次。将客户端资源绑定到注册方的作用域，先取得资源再注册。注销会阻止新的解析，在途请求的中断仍由请求方管理。供应商要拒绝不支持的选择，避免实际请求和用量指纹不一致。通用 `Llm` 无法自行检查任意 SDK 发出的 HTTP 内容。支持对话和摘要时分别验证 streamText 和 generateText，工具执行继续交给 AgentLoop。
+
+**建议的示例改动，待实施。** [Run.ts](../examples/chatbot/Run.ts#L9-L24) 现在先读 DeepSeek 配置并注册固定路由。将终端交互提取为接收已启动应用和模型选择的函数。现有 `runChatbot(profile)` 继续作为 DeepSeek 默认入口。自定义宿主完成注册或加载 profile 后可直接复用终端交互，无需访问 DeepSeek 配置。不要在两种入口中重复注册，也不按插件加载顺序猜测默认模型。
+
+2026-12-17 在 `fffbba0` 上用临时本地插件和空 ConfigProvider 验证了 TOML 装配、Agent.send 流式回复、Llm.generate 非流式回复、重复路由拒绝和自定义档位错误。原型通过类型检查。未使用外部模型。M1.3 可将不依赖 DeepSeek 的插件路径纳入回归。
+
 ## M1.3 验证运行时边界
 
 - [ ] M1.2 通过后，记录同名冲突、注销、新请求和恢复会话的基线。变更范围限定在表中测试。
