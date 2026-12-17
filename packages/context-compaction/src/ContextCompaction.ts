@@ -35,6 +35,7 @@ const CompactionConfig = Schema.Struct({
   model: Schema.String,
   summaryWindow: Schema.Number,
   summaryOutputReserve: Schema.Number,
+  summaryMaxOutputTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   maxSummaryTokens: Schema.optionalKey(Schema.Number),
   keepRecentTurns: Schema.optionalKey(Schema.Number),
   maxCalls: Schema.optionalKey(Schema.Number),
@@ -94,6 +95,7 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
     const keep = options.keepRecentTurns ?? 2
     const maxCalls = options.maxCalls ?? 32
     const maxSummary = options.maxSummaryTokens ?? 4096
+    const summaryMaxOutputTokens = options.summaryMaxOutputTokens
     const timeout = options.timeoutMs ?? 120_000
     for (const value of [options.summaryWindow, options.summaryOutputReserve, maxCalls, maxSummary, timeout]) {
       if (!Number.isSafeInteger(value) || value <= 0) {
@@ -101,6 +103,10 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
       }
     }
     if (!Number.isSafeInteger(keep) || keep < 0) return yield* invalid("keepRecentTurns must be a nonnegative integer")
+    if (
+      summaryMaxOutputTokens !== undefined &&
+      (!Number.isSafeInteger(summaryMaxOutputTokens) || summaryMaxOutputTokens <= 0)
+    ) return yield* invalid("summaryMaxOutputTokens must be a positive safe integer")
     const count = (text: string) => meter.estimate(text).pipe(Effect.mapError(asSessionError))
     const requestSize = (request: LlmRequest, baseline?: UsageBaseline) =>
       meter.measure(request, baseline).pipe(
@@ -109,21 +115,39 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
       )
     const unit = meter.unit === "bytes" ? "UTF-8 bytes" : "tokens"
     const summaryModel = Model.make({ providerId: options.provider, id: options.model })
-    const summaryRequest = (text: string, target: number): LlmRequest => ({
+    const summarySettings = {
       model: summaryModel,
+      ...(summaryMaxOutputTokens === undefined ? {} : { maxOutputTokens: summaryMaxOutputTokens })
+    }
+    const summaryRequest = (text: string, target: number): LlmRequest => ({
+      ...summarySettings,
       prompt: Prompt.fromMessages([
         Prompt.systemMessage({ content: `${instruction} Keep the entire reply within ${target} ${unit}.` }),
         Prompt.userMessage({ content: [Prompt.textPart({ text })] })
       ])
     })
-    const limitsFor = (budget: RequestBudget, ref: Model.Ref, catalog?: Model.Catalog) =>
-      inputLimits(budget, { unit: meter.unit, model: catalog?.find((entry) => entry.id === ref.id) })
+    const limitsFor = Effect.fnUntraced(function*(
+      budget: RequestBudget,
+      { model, maxOutputTokens }: Pick<LlmRequest, "model" | "maxOutputTokens">,
+      catalog?: Model.Catalog
+    ) {
+      const limits = yield* inputLimits(budget, {
+        unit: meter.unit,
+        model: catalog?.find((entry) => entry.id === model.id)
+      })
+      if (meter.unit === "tokens" && maxOutputTokens !== undefined && maxOutputTokens > budget.outputReserve) {
+        return yield* invalid(
+          `maxOutputTokens ${maxOutputTokens} exceeds the output reserve of ${budget.outputReserve} for ${model.providerId}/${model.id}`
+        )
+      }
+      return limits
+    })
     const summaryBudget = {
       contextWindow: options.summaryWindow,
       outputReserve: options.summaryOutputReserve
     }
     const summaryOverhead = yield* requestSize(summaryRequest("", maxSummary))
-    if ((yield* inputLimits(summaryBudget)).available <= summaryOverhead) {
+    if ((yield* limitsFor(summaryBudget, summarySettings)).available <= summaryOverhead) {
       return yield* invalid("Summary model has no input budget")
     }
 
@@ -163,12 +187,12 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
           : yield* llm.listModels(request.model.providerId, request.expectedCatalog).pipe(
             Effect.mapError(asSessionError)
           )
-        const { available, target: targetSize } = yield* limitsFor(budget, request.model, mainCatalog)
+        const { available, target: targetSize } = yield* limitsFor(budget, request, mainCatalog)
         const sameProvider = summaryModel.providerId === request.model.providerId
         const summaryCatalog = sameProvider && mainCatalog
           ? mainCatalog
           : yield* llm.listModels(summaryModel.providerId).pipe(Effect.mapError(asSessionError))
-        const { available: inputLimit } = yield* limitsFor(summaryBudget, summaryModel, summaryCatalog)
+        const { available: inputLimit } = yield* limitsFor(summaryBudget, summarySettings, summaryCatalog)
         if (inputLimit <= summaryOverhead) return yield* invalid("Summary model has no input budget")
         const systems = Prompt.make(request.prompt).content.filter((message) => message.role === "system")
         const select = Effect.fnUntraced(function*() {
@@ -380,7 +404,7 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         Effect.fnUntraced(function*(step) {
           if (!applies(step)) return
           const catalog = yield* step.pinCatalog
-          const { available, threshold } = yield* limitsFor(automatic, step.request.model, catalog)
+          const { available, threshold } = yield* limitsFor(automatic, step.request, catalog)
           if (pruner) yield* pruner.restore(step)
           if ((yield* requestSize(step.request, step.previousUsage)) <= threshold) return
           if (pruner && (yield* pruner.prune(step, threshold).pipe(Effect.mapError(asSessionError)))) return
@@ -410,7 +434,7 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
           if (!applies(step) || attempted.has(step) || error.reason !== "context-overflow") return
           attempted.add(step)
           const catalog = yield* step.pinCatalog
-          const { available, threshold } = yield* limitsFor(automatic, step.request.model, catalog)
+          const { available, threshold } = yield* limitsFor(automatic, step.request, catalog)
           if (pruner && (yield* pruner.prune(step, threshold).pipe(Effect.mapError(asSessionError)))) return "retry"
           const result = yield* compactStep(step, catalog).pipe(
             Effect.mapError((failure) =>

@@ -34,11 +34,18 @@ async function runToolTurn(close?: "registration" | "request") {
         stream: Schema.Boolean,
         model: Schema.String,
         store: Schema.Boolean,
+        max_output_tokens: Schema.Number,
         reasoning: Schema.Struct({ effort: Schema.String }),
         tools: Schema.Array(Schema.Unknown),
         input: Schema.Array(Schema.Unknown)
       }))(await request.json())
-      expect(body).toMatchObject({ stream: true, model: "deepseek-flash", store: false, reasoning: { effort: "none" } })
+      expect(body).toMatchObject({
+        stream: true,
+        model: "deepseek-flash",
+        store: false,
+        reasoning: { effort: "none" },
+        max_output_tokens: 256
+      })
       const response = { id: `resp_${step}`, model: "deepseek-flash", created_at: 1 }
       const encoder = new TextEncoder()
       return new Response(
@@ -104,7 +111,8 @@ async function runToolTurn(close?: "registration" | "request") {
         const owner = yield* Effect.scope
         const registration = yield* Scope.fork(owner)
         const request = yield* Scope.fork(owner)
-        yield* llm.registerProvider(ref.providerId, provider).pipe(Scope.provide(registration))
+        yield* llm.registerProvider(ref.providerId, provider, { supportsMaxOutputTokens: true })
+          .pipe(Scope.provide(registration))
         yield* tools.register({
           name: "signal",
           description: "Signal the test server",
@@ -121,7 +129,7 @@ async function runToolTurn(close?: "registration" | "request") {
               return "tool result"
             })
         })
-        const turn = yield* loop.runTurn({ model: ref, session, text: "Run signal." }).pipe(
+        const turn = yield* loop.runTurn({ model: ref, session, text: "Run signal.", maxOutputTokens: 256 }).pipe(
           withOutput(({ text }) => {
             output.push(text)
             firstText.resolve()

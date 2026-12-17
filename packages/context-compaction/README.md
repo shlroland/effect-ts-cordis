@@ -83,6 +83,7 @@ Version 2 records identify the turn, step and prior turn coverage. The runtime v
 | provider, model        | Registered summarization provider and model                          | Required                    |
 | summaryWindow          | Summarization model's context window                                 | Required                    |
 | summaryOutputReserve   | Output room reserved in each summary request                         | Required                    |
+| summaryMaxOutputTokens | Provider output cap per direct summary, chunk or merge               | Provider default            |
 | maxSummaryTokens       | Upper bound for a final summary, further limited by remaining budget | 4096                        |
 | keepRecentTurns        | Recent settled turns excluded from the summary                       | 2                           |
 | maxCalls               | Maximum summary model calls per logical operation                    | 32                          |
@@ -102,9 +103,9 @@ Each compaction looks up the summary model separately and uses its input capacit
 
 The default estimator divides UTF-8 bytes by four and rounds up. It can underestimate dense code, logs and multilingual text. Keep the safety margin and verify limits against provider usage. A custom estimator must account for both selected models. This version handles native textual history and JSON tool results; DSH message records are rejected.
 
-Output reserves describe provider configuration. They do not change provider output limits through the current `Llm` interface. Configure matching limits on the registered providers. The plugin also checks summary length after generation and rejects a truncated or oversized response.
+An output reserve sets aside context space. Configure `summaryMaxOutputTokens` to request a provider-side limit on each summary call, and set `maxOutputTokens` on the Agent or turn to cap conversation requests. The corresponding provider must support the option. With a token meter, each explicit cap must fit its own output reserve. With a byte meter, the reserve is measured in bytes and the provider cap is still in tokens.
 
-The summary prompt and output validation use the same local unit. With the default meter, a target of 1,024 estimated tokens permits up to 4,096 UTF-8 bytes of trimmed text. A custom byte counter with `unit: "bytes"` keeps the original byte limit. This applies to each chunk and the final merge. The existing `maxSummaryTokens` option caps this local estimate.
+The summary prompt and output validation use the same local unit. With the default meter, a target of 1,024 estimated tokens permits up to 4,096 UTF-8 bytes of trimmed text. A custom byte counter with `unit: "bytes"` keeps the original byte limit. This applies to each chunk and the final merge. The `maxSummaryTokens` option caps this local estimate, while the provider may count reasoning tokens against its generation limit. A truncated or oversized summary fails before commit.
 
 A host instrumenting `Llm.generate` can read `yield* SummaryBudget` from `@etsc/context-compaction` to inspect the current `unit`, `limit` and `stage` (`direct`, `chunk` or `merge`). The value is scoped to that call and defaults to `undefined` elsewhere.
 

@@ -31,6 +31,8 @@ const isStepDecision = Schema.is(Schema.Struct({ action: Schema.Literals(["conti
 
 export interface RunTurnOptions {
   readonly model: Model.Ref
+  /** Optional output token limit for each model request in this turn. */
+  readonly maxOutputTokens?: number
   readonly session: Session
   readonly text: string
   /** Optional hard limit including the final text reply. Omit for unlimited steps. */
@@ -75,7 +77,7 @@ export const agentLoopPlugin = () =>
     const events = yield* Events.Events
 
     const runStep = Effect.fnUntraced(function*(
-      { session, model, maxSteps, publisher }: RunTurnOptions,
+      { session, model, maxSteps, maxOutputTokens, publisher }: RunTurnOptions,
       turnId: TurnId,
       step: number,
       inputs: ReadonlyArray<string>
@@ -116,7 +118,8 @@ export const agentLoopPlugin = () =>
           const request: LlmRequest = {
             model,
             prompt,
-            tools: stepTools.definitions
+            tools: stepTools.definitions,
+            ...(maxOutputTokens === undefined ? {} : { maxOutputTokens })
           }
           return { request, previousUsage, sources }
         }

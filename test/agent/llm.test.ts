@@ -33,6 +33,44 @@ const launchLlm = Effect.fnUntraced(function*(plugin: ReturnType<typeof llmPlugi
   return yield* registry.get(Llm)
 })
 
+test("output limits require provider support and respect the selected model's ceiling", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const llm = yield* launchLlm()
+    const calls: Array<Parameters<LlmProvider>> = []
+    const provider: LlmProvider = (...args) => {
+      calls.push(args)
+      return reply("OK")(...args)
+    }
+    const request = { model: ref, prompt: "Hello" }
+    const models = [{ id: ref.id, maxOutputTokens: 64 }]
+    yield* Effect.scoped(Effect.gen(function*() {
+      yield* llm.registerProvider(ref.providerId, provider, { models })
+      const fail = yield* Effect.flip(llm.generate({ ...request, maxOutputTokens: 64 }))
+      expect(fail.message).toBe("Provider does not support maxOutputTokens: test")
+      expect(fail.reason).toBeUndefined()
+      expect(calls).toHaveLength(0)
+    }))
+
+    yield* llm.registerProvider(ref.providerId, provider, { models, supportsMaxOutputTokens: true })
+    for (const maxOutputTokens of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, 65]) {
+      const capped = { ...request, maxOutputTokens }
+      const message = maxOutputTokens === 65
+        ? "maxOutputTokens 65 exceeds the limit of 64 for test/test-model"
+        : "maxOutputTokens must be a positive safe integer"
+      expect(yield* Effect.flip(llm.generate(capped))).toMatchObject({ _tag: "LlmError", message })
+      expect(yield* llm.stream(capped).pipe(Stream.runDrain, Effect.flip)).toMatchObject({ _tag: "LlmError", message })
+    }
+    expect(calls).toHaveLength(0)
+    const unlisted = { ...ref, id: Model.Id.make("unlisted") }
+    yield* llm.generate(request)
+    yield* llm.generate({ ...request, maxOutputTokens: 64 })
+    yield* llm.generate({ ...request, model: { ...unlisted, reasoningEffort: "high" }, maxOutputTokens: 65 })
+    expect(calls).toEqual([[ref.id], [ref.id, { maxOutputTokens: 64 }], [
+      unlisted.id,
+      { maxOutputTokens: 65, reasoningEffort: "high" }
+    ]])
+  }))))
+
 test("listing a catalog reads an immutable snapshot without calling the provider", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const llm = yield* launchLlm()

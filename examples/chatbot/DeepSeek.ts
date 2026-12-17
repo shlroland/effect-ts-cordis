@@ -47,8 +47,14 @@ const makeProvider = (client: OpenAiClient.Service): LlmProvider =>
         new LlmError({ message: `Unsupported DeepSeek reasoning effort: ${requested}`, cause })
       )
     )
-    const config = { store: false, reasoningModel: false, reasoning: { effort } }
-    // The SDK shallow-merges Config after the runtime fingerprints the selected model and effort.
+    const maxOutputTokens = options?.maxOutputTokens
+    const config = {
+      store: false,
+      reasoningModel: false,
+      reasoning: { effort },
+      ...(maxOutputTokens === undefined ? {} : { max_output_tokens: maxOutputTokens })
+    }
+    // The SDK shallow-merges Config when it builds the request.
     const overrides = yield* Effect.serviceOption(OpenAiLanguageModel.Config)
     const effective = { model, ...config, ...Option.getOrUndefined(overrides) }
     if (effective.model !== model) {
@@ -56,6 +62,9 @@ const makeProvider = (client: OpenAiClient.Service): LlmProvider =>
     }
     if (effective.reasoning?.effort !== effort) {
       return yield* new LlmError({ message: "DeepSeek override conflicts with reasoning.effort" })
+    }
+    if (maxOutputTokens !== undefined && effective.max_output_tokens !== maxOutputTokens) {
+      return yield* new LlmError({ message: "DeepSeek override conflicts with max_output_tokens" })
     }
     return yield* OpenAiLanguageModel.make({ model, config }).pipe(
       Effect.provideService(OpenAiClient.OpenAiClient, client)

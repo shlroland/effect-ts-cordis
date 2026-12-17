@@ -13,7 +13,7 @@ const chat = Effect.fnUntraced(function*(profile: Parameters<typeof boot>[0]) {
   const llm = yield* launched.registry.get(Llm)
   const agents = yield* launched.registry.get(Agents)
   const ref = Model.make({ providerId: "deepseek", id: model })
-  yield* llm.registerProvider(ref.providerId, provider)
+  yield* llm.registerProvider(ref.providerId, provider, { supportsMaxOutputTokens: true })
   const sessionId = process.argv[2]
   const agent = yield* agents.create({ model: ref, ...(sessionId === undefined ? {} : { sessionId }) })
   yield* Terminal.run(agent)

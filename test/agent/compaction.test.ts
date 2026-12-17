@@ -125,6 +125,7 @@ test("one catalog supplies separate chat and summary limits for automatic chunki
       provider: "main",
       model: "brief",
       summaryWindow: 20000,
+      summaryMaxOutputTokens: 192,
       estimate: (text) => text.length
     })
     yield* addTurn(session, "A".repeat(1800))
@@ -149,10 +150,14 @@ test("one catalog supplies separate chat and summary limits for automatic chunki
     })
     const main = yield* summaryModel("Done", (prompt) => expect(JSON.stringify(prompt)).toContain("Prior work"))
     const brief = Model.Id.make("brief")
-    yield* llm.registerProvider(selection.model.providerId, (id) => Effect.succeed(id === brief ? summary : main), {
-      models: [{ id: brief, maxInputTokens: 1100 }, { id: selection.model.id, contextWindow: 3000 }]
+    yield* llm.registerProvider(selection.model.providerId, (id, options) => {
+      expect(options?.maxOutputTokens).toBe(id === brief ? 192 : 256)
+      return Effect.succeed(id === brief ? summary : main)
+    }, {
+      models: [{ id: brief, maxInputTokens: 1100 }, { id: selection.model.id, contextWindow: 3000 }],
+      supportsMaxOutputTokens: true
     })
-    expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Done")
+    expect(yield* loop.runTurn({ ...selection, session, text: "Continue", maxOutputTokens: 256 })).toBe("Done")
     expect(stages.filter((stage) => stage === "chunk").length).toBeGreaterThan(1)
     expect(stages.at(-1)).toBe("merge")
   })))
@@ -181,16 +186,26 @@ test("manual compaction checks both model budgets before sending any summary", a
 
 test("byte budgets ignore token caps on both providers", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
-    const { session, loop, llm, compact } = yield* setup({ ...byteMeter, automatic: budget })
+    const { session, loop, llm, compact } = yield* setup({
+      ...byteMeter,
+      automatic: { ...budget, outputReserve: 100 },
+      summaryMaxOutputTokens: 512
+    })
     const models = [{ id: selection.model.id, contextWindow: 1, maxInputTokens: 1 }]
     const main = yield* summaryModel("Done")
     const summary = yield* summaryModel("Brief")
-    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main), { models })
-    yield* llm.registerProvider(summaryId, () => Effect.succeed(summary), { models })
+    yield* llm.registerProvider(selection.model.providerId, (_, options) => {
+      expect(options?.maxOutputTokens).toBe(256)
+      return Effect.succeed(main)
+    }, { models, supportsMaxOutputTokens: true })
+    yield* llm.registerProvider(summaryId, (_, options) => {
+      expect(options?.maxOutputTokens).toBe(512)
+      return Effect.succeed(summary)
+    }, { models, supportsMaxOutputTokens: true })
     yield* addTurn(session, "A".repeat(500))
     yield* addTurn(session, "Keep")
     expect(yield* compact.compact(session, request, budget)).toMatchObject({ kind: "committed" })
-    expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Done")
+    expect(yield* loop.runTurn({ ...selection, session, text: "Continue", maxOutputTokens: 256 })).toBe("Done")
   })))
 })
 

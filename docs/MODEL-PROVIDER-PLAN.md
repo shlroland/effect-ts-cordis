@@ -228,6 +228,16 @@ M2 先区分“目录中可列出的模型”和“给定路由能否解析指�
 
 [离线测试](../test/agent/compaction.test.ts)覆盖预算检查后重绑、溢出后重绑、直接摘要和分块期间重绑。旧步骤不会调用替换后的工厂，下一步读取新目录。提交摘要前复查注册，检测到变更时丢弃本次摘要。注册检查不会延长插件作用域，也不会主动取消已经发出的请求。
 
-### 后续建议
+### M2.3.3 单次请求输出上限
 
-- [ ] M2.3.3 区分模型输出上限、宿主预留和单次请求上限，验证 SDK 覆盖冲突与实际 HTTP 请求体，复跑 C7。
+`Model.Info.maxOutputTokens` 描述模型能力，`outputReserve` 参与本地输入预算计算，`LlmRequest.maxOutputTokens` 是本次请求的显式上限。宿主可在创建 Agent 或运行 Turn 时传入，适用于该范围内的每次对话请求。摘要另设 `summaryMaxOutputTokens`，直接摘要、分块和合并都使用该值。摘要文本继续按 `maxSummaryTokens` 和可用空间设定目标，供应商可能还会在生成上限内计入推理 Token。
+
+[Llm](../packages/agent-runtime/src/Llm.ts) 在自然的分派路径校验正安全整数、路由的 `supportsMaxOutputTokens` 和所选模型的已知上限。按 Token 计量时，[压缩插件](../packages/context-compaction/src/ContextCompaction.ts)检查显式上限是否超过对应的预留。按字节计量时，上限仍以 Token 传给供应商。省略显式上限时继续使用供应商配置。输入用量指纹保持原格式。
+
+[DeepSeek 适配器](../examples/chatbot/DeepSeek.ts)把显式值映射为 Responses 的 `max_output_tokens`。SDK 覆盖必须与显式值一致，[本地 HTTP 测试](../examples/chatbot/DeepSeek.test.ts)验证改写或清空时发送零请求。集成用例观测到对话请求发送 512、摘要请求发送 192，摘要文本目标仍是 64。供应商返回 `incomplete_details.reason = "max_output_tokens"` 时，摘要以 `length` 失败，重试成功后才提交。
+
+[C7 离线回归](../test/agent/reserve-task.test.ts)覆盖原有 18 组场景。全部保留工单号、完成 17 份日志检查和一次配置修改。各组请求和提交次数与 M1.3.5 一致，合计 378 次对话调用、91 次摘要调用和 42 次摘要提交。
+
+### 下一阶段 M3
+
+汇总现有 Responses 协议回归，核对流式、非流式、用量、错误与取消的验收覆盖。新增协议接入时，用同一组行为测试核对适配器。

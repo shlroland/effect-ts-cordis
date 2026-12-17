@@ -60,6 +60,12 @@ Registration validates the catalog and freezes a copy. Invalid entries or duplic
 
 Each registration owns a distinct frozen catalog, even when empty. A step hook can use `yield* step.pinCatalog` to inspect it and bind that step's attempts to the same registration. Direct callers can pass the returned snapshot as `expectedCatalog` on `LlmRequest` or as the second argument to `listModels`. Keep the original object when wrapping the service. If the route changes, dispatch fails with `LlmError` before calling the replacement factory. An unguarded stream still resolves the route when consumed. The snapshot stays out of provider payloads and usage fingerprints.
 
+### Set an output limit
+
+Register with `{ supportsMaxOutputTokens: true }` when the provider implements a per-request output cap. Its factory receives `options.maxOutputTokens` and maps it to the provider's request field. The capability also works without a catalog.
+
+Pass `maxOutputTokens` to `llm.generate`, `llm.stream`, `AgentLoop.runTurn` or `agents.create`. An Agent or turn uses the value on each model request, including subsequent tool steps and retries. The runtime rejects invalid values and values above a declared model ceiling before invoking the factory. Omit the option to use the provider's defaults. The cap stays out of input usage fingerprints.
+
 ## Live output
 
 Each Agent owns a scoped event feed. `yield* agent.events.subscribe` registers one reader immediately. It receives future `RuntimeEvent` values across turns, including scheduling updates, claimed inputs, text and reasoning deltas, committed turn boundaries, tool calls and assistant messages. A failed boundary write emits `turn-error`. Correlate tools by `turnId`, `step` and `callId`. The submitter's `withOutput` callback still runs. Use one output path per view to avoid duplicate rendering.

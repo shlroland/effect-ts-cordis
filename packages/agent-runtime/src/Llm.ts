@@ -17,6 +17,7 @@ const ContextOverflowCode = Schema.Literal("context_length_exceeded")
 const hasContextOverflowCode = Schema.is(Schema.Struct({ code: ContextOverflowCode }))
 const hasContextOverflowMetadata = Schema.is(Schema.Struct({ errorCode: ContextOverflowCode }))
 const hasMessage = Schema.is(Schema.Struct({ message: Schema.String }))
+const isOutputLimit = Schema.is(Schema.Int.check(Schema.isGreaterThan(0)))
 
 function normalizeLlmError(error: unknown, fallback = "Model request failed"): LlmError {
   if (error instanceof LlmError) return error
@@ -50,11 +51,13 @@ export interface LlmRequest {
   readonly expectedCatalog?: Model.Catalog
   readonly prompt: Prompt.RawInput
   readonly tools?: ReadonlyArray<ToolDefinition>
+  /** Maximum generated tokens for this request, if supported by the provider. */
+  readonly maxOutputTokens?: number
 }
 
 export type LlmProvider = (
   model: Model.Id,
-  options?: Pick<Model.Ref, "reasoningEffort">
+  options?: Pick<Model.Ref, "reasoningEffort"> & Pick<LlmRequest, "maxOutputTokens">
 ) => Effect.Effect<LanguageModel.LanguageModel, LlmError | AiError.AiError>
 
 function requestOptions(request: LlmRequest) {
@@ -83,7 +86,7 @@ export const Llm = Plugin.service("@etsc/agent-runtime/Llm")<{
   readonly registerProvider: (
     id: Provider.Id,
     provider: LlmProvider,
-    options?: { readonly models: Model.Catalog }
+    options?: { readonly models?: Model.Catalog; readonly supportsMaxOutputTokens?: boolean }
   ) => Effect.Effect<void, LlmError, Scope.Scope>
   /** Read the current registration's static catalog without invoking its provider. */
   readonly listModels: (id: Provider.Id, expected?: Model.Catalog) => Effect.Effect<Model.Catalog, LlmError>
@@ -95,7 +98,11 @@ export const Llm = Plugin.service("@etsc/agent-runtime/Llm")<{
 
 export const llmPlugin = () =>
   Plugin.effect(Llm, function*() {
-    const providers = new Map<Provider.Id, { readonly provider: LlmProvider; readonly models: Model.Catalog }>()
+    const providers = new Map<Provider.Id, {
+      readonly provider: LlmProvider
+      readonly models: Model.Catalog
+      readonly supportsMaxOutputTokens: boolean
+    }>()
     const lookup = Effect.fnUntraced(function*(id: Provider.Id, expected?: Model.Catalog) {
       const registration = providers.get(id)
       if (!registration) return yield* new LlmError({ message: `Unknown provider: ${id}` })
@@ -104,19 +111,37 @@ export const llmPlugin = () =>
       }
       return registration
     })
-    const resolveModel = Effect.fnUntraced(function*({ model, expectedCatalog }: LlmRequest) {
+    const resolveModel = Effect.fnUntraced(function*({ model, expectedCatalog, maxOutputTokens }: LlmRequest) {
       const { providerId, id, reasoningEffort } = model
-      const { provider } = yield* lookup(providerId, expectedCatalog)
-      return yield* (reasoningEffort === undefined ? provider(id) : provider(id, { reasoningEffort }))
+      const { provider, models, supportsMaxOutputTokens } = yield* lookup(providerId, expectedCatalog)
+      if (maxOutputTokens !== undefined) {
+        if (!isOutputLimit(maxOutputTokens)) {
+          return yield* new LlmError({ message: "maxOutputTokens must be a positive safe integer" })
+        }
+        const ceiling = models.find((entry) => entry.id === id)?.maxOutputTokens
+        if (ceiling !== undefined && maxOutputTokens > ceiling) {
+          return yield* new LlmError({
+            message: `maxOutputTokens ${maxOutputTokens} exceeds the limit of ${ceiling} for ${providerId}/${id}`
+          })
+        }
+        if (!supportsMaxOutputTokens) {
+          return yield* new LlmError({ message: `Provider does not support maxOutputTokens: ${providerId}` })
+        }
+      }
+      if (reasoningEffort === undefined && maxOutputTokens === undefined) return yield* provider(id)
+      return yield* provider(id, {
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+        ...(maxOutputTokens === undefined ? {} : { maxOutputTokens })
+      })
     })
     return {
-      registerProvider: (id, provider, options = { models: [] }) =>
+      registerProvider: (id, provider, { models = [], supportsMaxOutputTokens = false } = {}) =>
         Effect.acquireRelease(
           Effect.suspend(() => {
             if (providers.has(id)) {
               return Effect.fail(new LlmError({ message: `Provider already registered: ${id}` }))
             }
-            const catalog = decodeCatalog(options.models)
+            const catalog = decodeCatalog(models)
             if (Result.isFailure(catalog)) {
               return Effect.fail(
                 new LlmError({
@@ -129,7 +154,7 @@ export const llmPlugin = () =>
               if (model.reasoningEfforts) Object.freeze(model.reasoningEfforts)
               Object.freeze(model)
             }
-            providers.set(id, { provider, models: Object.freeze(catalog.success) })
+            providers.set(id, { provider, models: Object.freeze(catalog.success), supportsMaxOutputTokens })
             return Effect.void
           }),
           () => Effect.sync(() => providers.delete(id))

@@ -1,6 +1,18 @@
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
-import { AgentLoop, Llm, Model, Provider, requestPrefix, SessionManager } from "@etsc/agent-runtime"
+import {
+  AgentLoop,
+  Agents,
+  Llm,
+  Model,
+  plugin as runtime,
+  Provider,
+  requestPrefix,
+  SessionManager
+} from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
+import { ContextCompaction, contextCompactionPlugin } from "@etsc/context-compaction"
+import { App, Plugin } from "@etsc/core"
+import { memorySessionPersistencePlugin } from "@etsc/session-persistence"
 import { expect, spyOn, test } from "bun:test"
 import { ConfigProvider, Effect, Schema, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
@@ -11,7 +23,7 @@ const decodeRequest = Schema.decodeUnknownSync(
   Schema.Struct({ model: Schema.String, stream: Schema.optional(Schema.Boolean) })
 )
 
-const setup = Effect.gen(function*() {
+const localProvider = Effect.fnUntraced(function*(isIncomplete: (model: string) => boolean = () => false) {
   const bodies: Array<unknown> = []
   const server = yield* Effect.acquireRelease(
     Effect.sync(() =>
@@ -22,12 +34,19 @@ const setup = Effect.gen(function*() {
           const body: unknown = await req.json()
           bodies.push(body)
           const { model, stream } = decodeRequest(body)
-          const response = { id: "resp", model, created_at: 1, status: "completed" }
+          const incomplete = isIncomplete(model)
+          const response = {
+            id: "resp",
+            model,
+            created_at: 1,
+            status: incomplete ? "incomplete" : "completed",
+            ...(incomplete ? { incomplete_details: { reason: "max_output_tokens" } } : {})
+          }
           if (stream) {
             const events = [
               { type: "response.created", response },
               { type: "response.output_text.delta", item_id: "msg", output_index: 0, content_index: 0, delta: "OK" },
-              { type: "response.completed", response }
+              { type: incomplete ? "response.incomplete" : "response.completed", response }
             ]
             return new Response(
               events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
@@ -52,13 +71,21 @@ const setup = Effect.gen(function*() {
     ),
     (server) => Effect.promise(() => server.stop(true))
   )
-  const { launched: { registry } } = yield* boot({ profileDir: import.meta.dir })
-  const llm = yield* registry.get(Llm)
   const { provider } = yield* deepSeek.pipe(Effect.provideService(
     ConfigProvider.ConfigProvider,
     ConfigProvider.fromUnknown({ DEEPSEEK_BASE_URL: server.url.origin, DEEPSEEK_API_KEY: "test-key" })
   ))
-  yield* llm.registerProvider(request.model.providerId, provider)
+  return { bodies, provider }
+})
+
+const setup = Effect.gen(function*() {
+  const { bodies, provider } = yield* localProvider()
+  const { launched: { registry } } = yield* boot({ profileDir: import.meta.dir })
+  const llm = yield* registry.get(Llm)
+  yield* llm.registerProvider(request.model.providerId, provider, {
+    supportsMaxOutputTokens: true,
+    models: [{ id: request.model.id, maxOutputTokens: 128 }]
+  })
   return { llm, registry, bodies }
 })
 
@@ -105,6 +132,90 @@ test("allowed overrides reach Responses with the selected model and effort", () 
         max_output_tokens: 42
       })
     ])
+  }))))
+
+test("explicit output limits reject SDK conflicts before sending and preserve the input fingerprint", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { llm, bodies } = yield* setup
+    const limited = { ...request, maxOutputTokens: 128 }
+    const generate = llm.generate(limited).pipe(Effect.asVoid)
+    const stream = llm.stream(limited).pipe(Stream.runDrain)
+    const message = "DeepSeek override conflicts with max_output_tokens"
+    for (const max_output_tokens of [42, undefined]) {
+      for (const call of [generate, stream]) {
+        expect(yield* call.pipe(OpenAiLanguageModel.withConfigOverride({ max_output_tokens }), Effect.flip))
+          .toMatchObject({ _tag: "LlmError", message })
+      }
+    }
+    expect(bodies).toHaveLength(0)
+    yield* generate.pipe(OpenAiLanguageModel.withConfigOverride({ max_output_tokens: 128 }))
+    yield* stream
+    yield* llm.generate(request)
+    expect(bodies[0]).toMatchObject({ max_output_tokens: 128 })
+    expect(bodies[1]).toMatchObject({ max_output_tokens: 128, stream: true })
+    expect(bodies[2]).not.toHaveProperty("max_output_tokens")
+    expect(yield* requestPrefix(limited)).toEqual(yield* requestPrefix(request))
+  }))))
+
+test("Responses sends independent chat and summary limits and keeps history when the summary is truncated", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    let incomplete: string | undefined = "brief"
+    const { bodies, provider } = yield* localProvider((model) => model === incomplete)
+    const { registry } = yield* App.launch(Plugin.mergeAll(
+      runtime(),
+      memorySessionPersistencePlugin(),
+      contextCompactionPlugin({
+        provider: "deepseek",
+        model: "brief",
+        summaryWindow: 4096,
+        summaryOutputReserve: 256,
+        summaryMaxOutputTokens: 192,
+        maxSummaryTokens: 64,
+        keepRecentTurns: 0,
+        automatic: { contextWindow: 4096, outputReserve: 512 }
+      })
+    ))
+    const llm = yield* registry.get(Llm)
+    const agents = yield* registry.get(Agents)
+    const compact = yield* registry.get(ContextCompaction)
+    const { model } = request
+    yield* llm.registerProvider(model.providerId, provider, {
+      supportsMaxOutputTokens: true,
+      models: [{ id: model.id, maxOutputTokens: 1024 }, { id: Model.Id.make("brief"), maxOutputTokens: 192 }]
+    })
+    const rejected = yield* agents.create({ model, maxOutputTokens: 513 })
+    const conflict = yield* rejected.send("Hello").pipe(Effect.flip)
+    expect(conflict.message).toContain("exceeds the output reserve of 512")
+    expect(bodies).toHaveLength(0)
+
+    const agent = yield* agents.create({ model, maxOutputTokens: 512 })
+    expect(yield* agent.send("Keep job #1. ".repeat(50))).toBe("OK")
+    expect(bodies[0]).toMatchObject({ model: model.id, stream: true, max_output_tokens: 512 })
+    const summary = compact.compact(agent.session, { model, prompt: "" }, { contextWindow: 4096, outputReserve: 512 })
+    const before = yield* agent.session.records
+    const override = yield* summary.pipe(
+      OpenAiLanguageModel.withConfigOverride({ max_output_tokens: 193 }),
+      Effect.flip
+    )
+    expect(override.message).toContain("DeepSeek override conflicts with max_output_tokens")
+    expect(bodies).toHaveLength(1)
+    expect(yield* agent.session.records).toEqual(before)
+
+    const error = yield* Effect.flip(summary)
+    expect(error.message).toBe("Summary stopped with reason: length")
+    expect(bodies[1]).toMatchObject({ model: "brief", max_output_tokens: 192 })
+    expect(bodies[1]).not.toMatchObject({ stream: true })
+    expect(JSON.stringify(bodies[1])).toContain("within 64 tokens")
+    expect(yield* agent.session.records).toEqual(before)
+
+    incomplete = undefined
+    expect(yield* summary).toMatchObject({ kind: "committed", commit: { summary: "OK" } })
+    expect(bodies[2]).toMatchObject({ model: "brief", max_output_tokens: 192 })
+    incomplete = model.id
+    const chatError = yield* agent.send("Continue").pipe(Effect.flip)
+    expect(chatError).toMatchObject({ _tag: "LlmError", reason: "output-limit" })
+    expect(bodies[3]).toMatchObject({ model: model.id, stream: true, max_output_tokens: 512 })
+    expect(bodies).toHaveLength(4)
   }))))
 
 test("explicit model and effort changes reach Responses with distinct usage fingerprints", () =>
