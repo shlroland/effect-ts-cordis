@@ -124,10 +124,16 @@ export const agentLoopPlugin = () =>
       let assemble = yield* buildRequest(true)
       let previews: ReadonlyMap<number, Schema.Json> | undefined
       let current = assemble()
+      let expectedCatalog: Model.Catalog | undefined
       const refresh = yield* Semaphore.make(1)
       const modelStep: ModelStep = {
         session,
         llm,
+        pinCatalog: Effect.gen(function*() {
+          const catalog = yield* llm.listModels(model.providerId, expectedCatalog)
+          expectedCatalog = catalog
+          return catalog
+        }),
         get request() {
           return current.request
         },
@@ -213,7 +219,7 @@ export const agentLoopPlugin = () =>
         const attempt = current.request
         const prefix = segmentId === undefined ? undefined : yield* requestPrefix(attempt)
         let usage: ProviderUsage | undefined
-        yield* llm.stream(attempt).pipe(
+        yield* llm.stream(expectedCatalog ? { ...attempt, expectedCatalog } : attempt).pipe(
           Stream.runForEach(Effect.fnUntraced(function*(part) {
             switch (part.type) {
               case "text-delta":

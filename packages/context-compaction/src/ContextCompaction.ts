@@ -116,11 +116,14 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         Prompt.userMessage({ content: [Prompt.textPart({ text })] })
       ])
     })
-    const { available: inputLimit } = yield* inputLimits({
+    const limitsFor = (budget: RequestBudget, ref: Model.Ref, catalog?: Model.Catalog) =>
+      inputLimits(budget, { unit: meter.unit, model: catalog?.find((entry) => entry.id === ref.id) })
+    const summaryBudget = {
       contextWindow: options.summaryWindow,
       outputReserve: options.summaryOutputReserve
-    })
-    if (inputLimit <= (yield* requestSize(summaryRequest("", maxSummary)))) {
+    }
+    const summaryOverhead = yield* requestSize(summaryRequest("", maxSummary))
+    if ((yield* inputLimits(summaryBudget)).available <= summaryOverhead) {
       return yield* invalid("Summary model has no input budget")
     }
 
@@ -154,7 +157,19 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         }
         if (!boundaries.length) return { kind: "skipped", reason: "no-eligible-prefix" }
 
-        const { available, target: targetSize } = yield* inputLimits(budget)
+        // Manual compaction can run with only a summary provider registered.
+        const mainCatalog = request.expectedCatalog === undefined
+          ? yield* llm.listModels(request.model.providerId).pipe(Effect.orElseSucceed(() => undefined))
+          : yield* llm.listModels(request.model.providerId, request.expectedCatalog).pipe(
+            Effect.mapError(asSessionError)
+          )
+        const { available, target: targetSize } = yield* limitsFor(budget, request.model, mainCatalog)
+        const sameProvider = summaryModel.providerId === request.model.providerId
+        const summaryCatalog = sameProvider && mainCatalog
+          ? mainCatalog
+          : yield* llm.listModels(summaryModel.providerId).pipe(Effect.mapError(asSessionError))
+        const { available: inputLimit } = yield* limitsFor(summaryBudget, summaryModel, summaryCatalog)
+        if (inputLimit <= summaryOverhead) return yield* invalid("Summary model has no input budget")
         const systems = Prompt.make(request.prompt).content.filter((message) => message.role === "system")
         const select = Effect.fnUntraced(function*() {
           const reserve = Math.min(maxSummary, options.summaryOutputReserve)
@@ -230,7 +245,7 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
           if (++calls > maxCalls) return yield* invalid("Compaction call limit exceeded")
           const query = summaryRequest(input, limit)
           if ((yield* requestSize(query)) > inputLimit) return yield* invalid("Summary input exceeds its model budget")
-          const response = yield* llm.generate(query).pipe(
+          const response = yield* llm.generate({ ...query, expectedCatalog: summaryCatalog }).pipe(
             Effect.provideService(SummaryBudget, { unit: meter.unit, limit, stage }),
             Effect.mapError((e) => invalid(`Summary failed: ${e.message}`))
           )
@@ -313,6 +328,10 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         if (nextSize >= beforeSize) return { kind: "skipped", reason: "no-reduction" }
         if (nextSize > available) return yield* invalid("Compacted request remains over budget")
         const entry: CompactionCommit = { ...boundary, operationId: yield* Uuid.v4, summary }
+        yield* llm.listModels(summaryModel.providerId, summaryCatalog).pipe(Effect.mapError(asSessionError))
+        if (mainCatalog && !sameProvider) {
+          yield* llm.listModels(request.model.providerId, mainCatalog).pipe(Effect.mapError(asSessionError))
+        }
         yield* commit({ sessionId: session.id, segmentId: state.currentSegmentId, nextSeq: state.nextSeq }, entry)
         return { kind: "committed", commit: entry }
       }
@@ -338,16 +357,16 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
     const automatic = options.automatic
     if (automatic !== undefined) {
       const events = yield* Events.Events
-      const { available, threshold } = yield* inputLimits(automatic)
+      yield* inputLimits(automatic)
       const limit = options.toolResultPreviewBytes
       if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < minPreviewBytes)) {
         return yield* invalid(`toolResultPreviewBytes must be at least ${minPreviewBytes}`)
       }
-      const pruner = limit === undefined ? undefined : makePruner(meter, limit, threshold, options.intraTurn === true)
-      const compactStep = (step: ModelStep) =>
+      const pruner = limit === undefined ? undefined : makePruner(meter, limit, options.intraTurn === true)
+      const compactStep = (step: ModelStep, expectedCatalog: Model.Catalog) =>
         execute(
           step.session,
-          step.request,
+          { ...step.request, expectedCatalog },
           automatic,
           pruner?.current(step.session),
           options.intraTurn === true,
@@ -360,11 +379,13 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         AgentEvents.PreStep,
         Effect.fnUntraced(function*(step) {
           if (!applies(step)) return
+          const catalog = yield* step.pinCatalog
+          const { available, threshold } = yield* limitsFor(automatic, step.request.model, catalog)
           if (pruner) yield* pruner.restore(step)
           if ((yield* requestSize(step.request, step.previousUsage)) <= threshold) return
-          if (pruner && (yield* pruner.prune(step).pipe(Effect.mapError(asSessionError)))) return
+          if (pruner && (yield* pruner.prune(step, threshold).pipe(Effect.mapError(asSessionError)))) return
           attempted.add(step)
-          const result = yield* Effect.result(compactStep(step))
+          const result = yield* Effect.result(compactStep(step, catalog))
           if (Result.isFailure(result)) {
             yield* Effect.logWarning("Proactive compaction failed", {
               sessionId: step.session.id,
@@ -388,8 +409,10 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         Effect.fnUntraced(function*({ step, error }) {
           if (!applies(step) || attempted.has(step) || error.reason !== "context-overflow") return
           attempted.add(step)
-          if (pruner && (yield* pruner.prune(step).pipe(Effect.mapError(asSessionError)))) return "retry"
-          const result = yield* compactStep(step).pipe(
+          const catalog = yield* step.pinCatalog
+          const { available, threshold } = yield* limitsFor(automatic, step.request.model, catalog)
+          if (pruner && (yield* pruner.prune(step, threshold).pipe(Effect.mapError(asSessionError)))) return "retry"
+          const result = yield* compactStep(step, catalog).pipe(
             Effect.mapError((failure) =>
               new AgentLoopError({
                 message: `${error.message}; compaction failed: ${failure.message}`,

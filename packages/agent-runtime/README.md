@@ -56,7 +56,9 @@ const register = Effect.fnUntraced(function*(llm: typeof Llm.Service, provider: 
 
 Registration validates the catalog and freezes a copy. Invalid entries or duplicate IDs fail with `LlmError` and leave the route available for retry. Omitting `reasoningEfforts` means the choices are unknown. An empty array means the provider accepts no explicit effort.
 
-`listModels` reads the current application's registration without calling the factory. Two-argument registrations return an empty catalog. Unknown or unloaded routes fail with `LlmError`. The provider decides whether to accept unlisted IDs. Catalog limits are descriptive and do not change request budgets yet.
+`listModels` reads the current application's registration without calling the factory. Two-argument registrations return an empty catalog. Unknown or unloaded routes fail with `LlmError`. The provider decides whether to accept unlisted IDs. [Context compaction](../context-compaction/README.md) uses declared input limits when checking budgets.
+
+Each registration owns a distinct frozen catalog, even when empty. A step hook can use `yield* step.pinCatalog` to inspect it and bind that step's attempts to the same registration. Direct callers can pass the returned snapshot as `expectedCatalog` on `LlmRequest` or as the second argument to `listModels`. Keep the original object when wrapping the service. If the route changes, dispatch fails with `LlmError` before calling the replacement factory. An unguarded stream still resolves the route when consumed. The snapshot stays out of provider payloads and usage fingerprints.
 
 ## Live output
 

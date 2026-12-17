@@ -30,7 +30,7 @@ import { memorySessionPersistencePlugin } from "@etsc/session-persistence"
 import * as Uuid from "@etsc/shared/Uuid"
 import { TokenMeter, tokenMeterPlugin } from "@etsc/token-meter"
 import { expect, test } from "bun:test"
-import { Deferred, Effect, Fiber, Schema, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect"
 import { AiError, LanguageModel, type Prompt, type Response } from "effect/ai"
 import { randomUUID } from "node:crypto"
 
@@ -117,6 +117,190 @@ const summaryModel = (summary: string, onInput: (prompt: Prompt.Prompt) => void 
         }]
       })
   })
+
+test("one catalog supplies separate chat and summary limits for automatic chunking and merging", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, llm, loop } = yield* setup({
+      automatic: budget,
+      provider: "main",
+      model: "brief",
+      summaryWindow: 20000,
+      estimate: (text) => text.length
+    })
+    yield* addTurn(session, "A".repeat(1800))
+    yield* addTurn(session, "Keep")
+    const stages: Array<string> = []
+    const summary = yield* makeModel({
+      generateText: ({ prompt }) =>
+        Effect.gen(function*() {
+          const size = prompt.content.map((message) =>
+            message.role === "system" ?
+              message.content :
+              message.content.map((part) => part.type === "text" ? part.text : "").join("")
+          ).join("\n").length
+          expect(size).toBeLessThanOrEqual(1100)
+          stages.push((yield* SummaryBudget)!.stage)
+          return [{ type: "text", text: "Prior work" }, {
+            type: "finish",
+            reason: "stop",
+            usage: { inputTokens: {}, outputTokens: {} }
+          }]
+        })
+    })
+    const main = yield* summaryModel("Done", (prompt) => expect(JSON.stringify(prompt)).toContain("Prior work"))
+    const brief = Model.Id.make("brief")
+    yield* llm.registerProvider(selection.model.providerId, (id) => Effect.succeed(id === brief ? summary : main), {
+      models: [{ id: brief, maxInputTokens: 1100 }, { id: selection.model.id, contextWindow: 3000 }]
+    })
+    expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Done")
+    expect(stages.filter((stage) => stage === "chunk").length).toBeGreaterThan(1)
+    expect(stages.at(-1)).toBe("merge")
+  })))
+})
+
+test("manual compaction checks both model budgets before sending any summary", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm } = yield* setup()
+    yield* addTurn(session, "A".repeat(1000))
+    yield* addTurn(session, "Keep".repeat(100))
+    const before = yield* session.records
+    const models = [{ id: selection.model.id, maxInputTokens: 100 }]
+    const unexpected = () => Effect.die("unexpected model call")
+    yield* Effect.scoped(Effect.gen(function*() {
+      yield* llm.registerProvider(selection.model.providerId, unexpected, { models })
+      yield* llm.registerProvider(summaryId, unexpected)
+      const failure = yield* Effect.flip(compact.compact(session, request, budget))
+      expect(failure.message).toContain("exceed compaction target")
+    }))
+    yield* llm.registerProvider(summaryId, unexpected, { models: [{ id: selection.model.id, maxInputTokens: 1 }] })
+    const failure = yield* Effect.flip(compact.compact(session, request, budget))
+    expect(failure.message).toBe("Summary model has no input budget")
+    expect(yield* session.records).toEqual(before)
+  })))
+})
+
+test("byte budgets ignore token caps on both providers", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, loop, llm, compact } = yield* setup({ ...byteMeter, automatic: budget })
+    const models = [{ id: selection.model.id, contextWindow: 1, maxInputTokens: 1 }]
+    const main = yield* summaryModel("Done")
+    const summary = yield* summaryModel("Brief")
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main), { models })
+    yield* llm.registerProvider(summaryId, () => Effect.succeed(summary), { models })
+    yield* addTurn(session, "A".repeat(500))
+    yield* addTurn(session, "Keep")
+    expect(yield* compact.compact(session, request, budget)).toMatchObject({ kind: "committed" })
+    expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Done")
+  })))
+})
+
+test("manual compaction refuses a stale main catalog before spending a summary call", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm } = yield* setup()
+    yield* addTurn(session, "A".repeat(500))
+    yield* addTurn(session, "Keep")
+    const unexpected = () => Effect.die("unexpected provider call")
+    const id = selection.model.providerId
+    const expectedCatalog = yield* Effect.scoped(Effect.gen(function*() {
+      yield* llm.registerProvider(id, unexpected)
+      return yield* llm.listModels(id)
+    }))
+    yield* llm.registerProvider(id, unexpected)
+    yield* llm.registerProvider(summaryId, unexpected)
+    const failure = yield* Effect.flip(compact.compact(session, { ...request, expectedCatalog }, budget))
+    expect(failure.message).toBe("Provider registration changed: main")
+  })))
+})
+
+test("rebinding after the budget check stops dispatch, and the next turn reads the new limits", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, llm, loop, events } = yield* setup({ automatic: budget })
+    const owner = yield* Effect.scope
+    const original = yield* Scope.fork(owner)
+    const id = selection.model.providerId
+    const unexpected = () => Effect.die("unexpected model call")
+    yield* llm.registerProvider(id, unexpected).pipe(Scope.provide(original))
+    yield* Effect.scoped(Effect.gen(function*() {
+      yield* events.on(
+        AgentEvents.PreStep,
+        Effect.fnUntraced(function*(step) {
+          yield* step.refreshRequest
+          yield* Scope.close(original, Exit.void)
+          yield* llm.registerProvider(id, unexpected, {
+            models: [{ id: selection.model.id, contextWindow: 500 }]
+          }).pipe(Scope.provide(owner), Effect.orDie)
+        })
+      )
+      const failure = yield* Effect.flip(loop.runTurn({ ...selection, session, text: "Hello" }))
+      expect(failure).toMatchObject({ _tag: "LlmError", message: "Provider registration changed: main" })
+      expect("reason" in failure && failure.reason).toBeFalsy()
+    }))
+    const next = yield* Effect.flip(loop.runTurn({ ...selection, session, text: "Again" }))
+    expect(next).toMatchObject({ _tag: "SessionError", message: "No input budget remains" })
+  })))
+})
+
+for (const stage of ["direct", "chunk"] as const) {
+  test(`rebinding the summary route during a ${stage} call prevents mixing providers or committing`, async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { session, llm, compact } = yield* setup()
+      yield* addTurn(session, "A".repeat(stage === "chunk" ? 5000 : 500))
+      yield* addTurn(session, "Keep")
+      const before = yield* session.records
+      const owner = yield* Effect.scope
+      const registration = yield* Scope.fork(owner)
+      const models = [{ id: selection.model.id, maxInputTokens: 1000 }]
+      const original = yield* makeModel({
+        generateText: () =>
+          Effect.gen(function*() {
+            expect((yield* SummaryBudget)?.stage).toBe(stage)
+            yield* Scope.close(registration, Exit.void)
+            yield* llm.registerProvider(summaryId, () => Effect.die("replacement invoked"), { models })
+              .pipe(Scope.provide(owner), Effect.orDie)
+            return [{ type: "text", text: "Old result" }, {
+              type: "finish",
+              reason: "stop",
+              usage: { inputTokens: {}, outputTokens: {} }
+            }]
+          })
+      })
+      yield* llm.registerProvider(summaryId, () => Effect.succeed(original), { models }).pipe(
+        Scope.provide(registration)
+      )
+      const error = yield* Effect.flip(compact.compact(session, request, budget))
+      expect(error.message).toContain("Provider registration changed: summary")
+      expect(yield* session.records).toEqual(before)
+    })))
+  })
+}
+
+test("a failed attempt cannot recover through a replacement provider", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, llm, loop } = yield* setup({ automatic: budget })
+    yield* addTurn(session, "A".repeat(500))
+    yield* addTurn(session, "Keep")
+    const owner = yield* Effect.scope
+    const registration = yield* Scope.fork(owner)
+    const route = selection.model.providerId
+    const unexpected = () => Effect.die("unexpected retry or summary")
+    yield* llm.registerProvider(summaryId, unexpected)
+    const original = yield* makeModel({
+      generateText: () =>
+        Effect.gen(function*() {
+          yield* Scope.close(registration, Exit.void)
+          yield* llm.registerProvider(route, unexpected).pipe(Scope.provide(owner), Effect.orDie)
+          return yield* new AiError.AiError({
+            module: "test",
+            method: "generateText",
+            reason: new AiError.InvalidRequestError({ metadata: { test: { errorCode: "context_length_exceeded" } } })
+          })
+        })
+    })
+    yield* llm.registerProvider(route, () => Effect.succeed(original)).pipe(Scope.provide(registration))
+    const error = yield* Effect.flip(loop.runTurn({ ...selection, session, text: "Continue" }))
+    expect(error).toMatchObject({ _tag: "LlmError", message: "Provider registration changed: main" })
+  })))
+})
 
 test("a shared meter controls the automatic request budget without a second registration", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
@@ -845,6 +1029,23 @@ const values = (prompt: Prompt.Prompt) =>
   prompt.content.flatMap((message) =>
     message.role === "tool" ? message.content.flatMap((part) => part.type === "tool-result" ? [part.result] : []) : []
   )
+
+test("the current model's input cap determines how many older tool results are pruned", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, loop, llm } = yield* setup({ automatic: budget, toolResultPreviewBytes: 256 })
+    yield* toolTurn(session, "A".repeat(4000))
+    yield* toolTurn(session, "B".repeat(4000))
+    yield* toolTurn(session, "latest")
+    const main = yield* summaryModel("Done", (prompt) => {
+      expect(values(prompt)).toEqual([expect.stringContaining("omitted"), expect.stringContaining("omitted"), "latest"])
+    })
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main), {
+      models: [{ id: selection.model.id, maxInputTokens: 500 }]
+    })
+    expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Done")
+    expect(JSON.stringify(yield* session.records)).not.toContain("omitted")
+  })))
+})
 
 test("pruning survives a refresh and a later step but rollback invalidates the segment's previews", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {

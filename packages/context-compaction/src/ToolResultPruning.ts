@@ -71,7 +71,7 @@ export function candidates(prompt: Prompt.Prompt, items: ReadonlyArray<UsageItem
 
 export const minPreviewBytes = markerBytes + 8
 
-export function makePruner(meter: typeof TokenMeter.Service, limit: number, threshold: number, intraTurn: boolean) {
+export function makePruner(meter: typeof TokenMeter.Service, limit: number, intraTurn: boolean) {
   const cache = new WeakMap<Session, { segmentId: HistorySegmentId; previews: ReadonlyMap<number, Schema.Json> }>()
   const restore = Effect.fnUntraced(function*(step: ModelStep) {
     const saved = cache.get(step.session)
@@ -92,7 +92,7 @@ export function makePruner(meter: typeof TokenMeter.Service, limit: number, thre
     cache.set(step.session, { segmentId: saved.segmentId, previews })
   })
 
-  const prune = Effect.fnUntraced(function*(step: ModelStep) {
+  const prune = Effect.fnUntraced(function*(step: ModelStep, threshold: number) {
     const segment = step.session.timeline?.segmentId
     const records = step.sources?.resultSeqs
     const apply = step.setToolResultPreviews

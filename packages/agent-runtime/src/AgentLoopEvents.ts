@@ -3,6 +3,7 @@ import type { Effect, Schema } from "effect"
 import type { AgentLoopError } from "./AgentLoop.ts"
 import type { PromptSources } from "./AgentPrompt.ts"
 import type { Llm, LlmError, LlmRequest } from "./Llm.ts"
+import type * as Model from "./Model.ts"
 import type { ProviderUsage } from "./ProviderUsage.ts"
 import type { HistorySegmentId, Session, SessionError, TurnId } from "./Session.ts"
 
@@ -17,6 +18,8 @@ export interface ModelStep {
   readonly session: Session
   readonly llm: typeof Llm.Service
   readonly request: LlmRequest
+  /** Bind this step and its retry to the registration inspected by a hook. */
+  readonly pinCatalog: Effect.Effect<Model.Catalog, LlmError>
   readonly sources?: PromptSources
   /** Replace only successful tool results by native record sequence for this step and its refreshes. */
   readonly setToolResultPreviews?: (previews: ReadonlyMap<number, Schema.Json>) => Effect.Effect<LlmRequest>
@@ -40,11 +43,11 @@ export const AgentEvents = Events.group({
   /** After commit, before steering. The first StepDecision wins. Return undefined to defer. */
   FinishStep: Events.define<CompletedStep, AgentLoopError | SessionError>()("etsc/agent/finish-step"),
   /** Awaited in registration order before the first attempt of a logical step. */
-  PreStep: Events.define<ModelStep, AgentLoopError | SessionError>()("etsc/agent/pre-step"),
+  PreStep: Events.define<ModelStep, AgentLoopError | SessionError | LlmError>()("etsc/agent/pre-step"),
   /** A listener may return "retry" to request one more attempt, or undefined to defer. */
   RequestError: Events.define<
     { readonly step: ModelStep; readonly error: ModelRequestError },
-    AgentLoopError | SessionError
+    AgentLoopError | SessionError | LlmError
   >()("etsc/agent/request-error")
 })
 

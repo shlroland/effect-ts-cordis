@@ -46,6 +46,8 @@ function streamFinishError(reason: Response.FinishReason): LlmError | undefined 
 
 export interface LlmRequest {
   readonly model: Model.Ref
+  /** When set, only dispatch through the registration that supplied this snapshot. */
+  readonly expectedCatalog?: Model.Catalog
   readonly prompt: Prompt.RawInput
   readonly tools?: ReadonlyArray<ToolDefinition>
 }
@@ -84,7 +86,7 @@ export const Llm = Plugin.service("@etsc/agent-runtime/Llm")<{
     options?: { readonly models: Model.Catalog }
   ) => Effect.Effect<void, LlmError, Scope.Scope>
   /** Read the current registration's static catalog without invoking its provider. */
-  readonly listModels: (id: Provider.Id) => Effect.Effect<Model.Catalog, LlmError>
+  readonly listModels: (id: Provider.Id, expected?: Model.Catalog) => Effect.Effect<Model.Catalog, LlmError>
   readonly generate: (request: LlmRequest) => Effect.Effect<LlmResponse, LlmError>
   readonly stream: (
     request: LlmRequest
@@ -94,13 +96,17 @@ export const Llm = Plugin.service("@etsc/agent-runtime/Llm")<{
 export const llmPlugin = () =>
   Plugin.effect(Llm, function*() {
     const providers = new Map<Provider.Id, { readonly provider: LlmProvider; readonly models: Model.Catalog }>()
-    const lookup = Effect.fnUntraced(function*(id: Provider.Id) {
+    const lookup = Effect.fnUntraced(function*(id: Provider.Id, expected?: Model.Catalog) {
       const registration = providers.get(id)
       if (!registration) return yield* new LlmError({ message: `Unknown provider: ${id}` })
+      if (expected !== undefined && registration.models !== expected) {
+        return yield* new LlmError({ message: `Provider registration changed: ${id}` })
+      }
       return registration
     })
-    const resolveModel = Effect.fnUntraced(function*({ providerId, id, reasoningEffort }: Model.Ref) {
-      const { provider } = yield* lookup(providerId)
+    const resolveModel = Effect.fnUntraced(function*({ model, expectedCatalog }: LlmRequest) {
+      const { providerId, id, reasoningEffort } = model
+      const { provider } = yield* lookup(providerId, expectedCatalog)
       return yield* (reasoningEffort === undefined ? provider(id) : provider(id, { reasoningEffort }))
     })
     return {
@@ -128,14 +134,14 @@ export const llmPlugin = () =>
           }),
           () => Effect.sync(() => providers.delete(id))
         ),
-      listModels: (id) => Effect.map(lookup(id), ({ models }) => models),
+      listModels: (id, expected) => Effect.map(lookup(id, expected), ({ models }) => models),
       generate: (request) =>
-        resolveModel(request.model).pipe(
+        resolveModel(request).pipe(
           Effect.flatMap((model) => generate(model, request)),
           Effect.mapError((error) => normalizeLlmError(error))
         ),
       stream: (request) =>
-        Stream.unwrap(Effect.map(resolveModel(request.model), (model) => stream(model, request))).pipe(
+        Stream.unwrap(Effect.map(resolveModel(request), (model) => stream(model, request))).pipe(
           Stream.mapError((error) => normalizeLlmError(error)),
           Stream.mapEffect((part) => {
             if (part.type === "error") return normalizeLlmError(part.error, "Model stream reported an error")

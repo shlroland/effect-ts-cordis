@@ -96,7 +96,9 @@ Use `yield* inputLimits(budget)` to inspect the available input, margin, proacti
 
 To evaluate a catalog entry, call `yield* inputLimits(budget, { unit: meter.unit, model })` with the `Model.Info` for that request. In token mode the smaller of the host and model windows determines the default margin. The calculator subtracts the host output reserve and margin, then caps the result at `maxInputTokens` when declared. Both compaction thresholds use that final result. A budget with no room for input fails with `SessionError`.
 
-An undefined model or a byte meter keeps the host budget. The calculator never substitutes `maxOutputTokens` for the host reserve. The plugin still uses host budgets until automatic catalog lookup is connected.
+The automatic check looks up the conversation model at the start of each step. Pruning and the single overflow retry use the same registration. Manual compaction also checks the conversation model when available. A host running only the summary provider can still compact with its explicit conversation budget. An unlisted model or a byte meter keeps the host budget. The calculator never substitutes `maxOutputTokens` for the host reserve.
+
+Each compaction looks up the summary model separately and uses its input capacity for direct summaries, chunks and merges. The plugin checks the registrations again before committing. Replacing a provider during a step blocks dispatch to the replacement under the old budget. A new step reads the current catalog.
 
 The default estimator divides UTF-8 bytes by four and rounds up. It can underestimate dense code, logs and multilingual text. Keep the safety margin and verify limits against provider usage. A custom estimator must account for both selected models. This version handles native textual history and JSON tool results; DSH message records are rejected.
 
