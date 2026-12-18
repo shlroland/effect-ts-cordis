@@ -250,6 +250,12 @@ B3.2 已实现独立的 `budgetedSkillInstructions` 渲染函数。它接收可�
 
 先使用可重复的合成任务和固定模型响应完成综合验收，再依据离线结果决定真实模型实验的范围。
 
+#### B4.1 容量、模型切换及隔离
+
+通过真实插件装配 Runtime、JSONL、Workspace、Skills、TokenMeter 和 ContextCompaction。4 项集成测试核对出站 Prompt、PrepareContext 与 ModelStep 的快照身份，以及完整请求的计量结果。主模型切换时输入容量依次为 11,000、1,200 和 11,000 Token。小窗口的 24 Token 目录额度暂缓新增，切回后只追加新条目，后续同模型请求的前缀保持一致。另两个 Agent 使用独立 Session，小窗口目录按 24 Token 从空历史规划，大窗口可展示全部条目。
+
+宿主预算 8,000、输出预留 1,000、余量 500。未声明模型的可用容量为 6,500 Token，声明输入上限的模型为 2,000 Token。自定义字节估算器下两者均为 6,500 字节。超出 Token 输出预留的请求在目录准备前失败。Provider 在准备期间重绑时旧请求被拒绝，下一次请求解析新目录，输入容量为 1,000。 [验收测试](../test/workspace-tools/catalog-budget.test.ts)
+
 ## 取舍与置信度
 
 | 参考                                      | 决策                                                             | 置信度和下一步                                                     |

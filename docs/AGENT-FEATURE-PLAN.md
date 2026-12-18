@@ -63,6 +63,7 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 - [B3.1](CONTEXT-BUDGET-RESEARCH.md#b31-在组装请求前解析容量) 已接入请求级容量快照，自动压缩和 ContextMessages 使用同一步解析结果。
 - [B3.2](CONTEXT-BUDGET-RESEARCH.md#b32-目录配额和渲染) 已实现 Skill 目录配额、名称优先降级和实际正文计量。
 - [B3.3](CONTEXT-BUDGET-RESEARCH.md#b33-可见历史增量和压缩刷新) 已实现可见历史余额、增量规划、压缩后完整请求试算，并开放 `dynamicCatalogBudget`。下一步进行 B4 综合离线验收。
+- [B4.1](CONTEXT-BUDGET-RESEARCH.md#b41-容量模型切换及隔离) 已完成共享容量、模型切换、Session 隔离、字节计量和 Provider 重绑集成验收。
 
 ## read：已要求实现的近期特性
 
