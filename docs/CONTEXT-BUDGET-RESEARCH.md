@@ -216,6 +216,8 @@ B3.1 已接入上述流程。Step 快照同时保存预算策略的身份，自�
 2. 尝试完整名称和描述。超额时先尝试容纳全部完整名称，再用统一的描述长度上限逐步分配剩余空间。按 Unicode 码点裁剪描述，加入省略标记后重新渲染。只放名称仍超额时，按固定顺序保留可容纳的完整名称，再给已选条目分配描述。首次展示或目录重建时，剩余空间足够才加省略提示。提示也占额度。
 3. 用实际发出的 `<context>` 正文（含转义、描述截断标记、分隔和更新提示）计量。复用 `AgentPrompt` 的正文包装，使用快照的 `estimateText` 计比例额度，并用 UTF-8 长度检查字节上限。可以用有界二分寻找描述长度，每个被接受的候选均验证实际渲染开销，自定义估算器下以已验证的候选为准。请求级消息开销由完整请求计量负责。 [SkillInstructions](../packages/workspace-tools/src/skills/SkillInstructions.ts) · [AgentPrompt](../packages/agent-runtime/src/AgentPrompt.ts)
 
+B3.2 已实现独立的 `budgetedSkillInstructions` 渲染函数。它接收可见 Skill、可选的 Step 快照、字节上限及条目实际显示格式，返回选中的条目、目录正文和省略数量。名称仍超额时按固定顺序尝试保留，遇到放不下的长名称后继续尝试较短条目。省略提示在名称和描述分配后用实际正文试算。6 项测试覆盖 240 条目录、中英文及 emoji、零额度、过长条目、双重上限、更新前缀和估算失败。B3.3 将接入历史余额和增量选择，并开放 `dynamicCatalogBudget`。 [渲染测试](../test/workspace-tools/skill-instructions.test.ts)
+
 #### B3.3 可见历史、增量和压缩刷新
 
 **以可见历史恢复状态。** 继续用 `source = "skill-catalog"` 与 `metadata.changes`，逐条恢复已发布的版本。扫描压缩投影中的目录消息，包括由 `context-batch` 展开的条目。按当前计量规则重计仍可见的历史正文，因此旧版 JSONL、换模型或换估算器都能计算余额。普通增量可用额度为目录上限减去累计开销，下限为零。每条消息的包装与部件分隔也计入目录开销。一次性 `/skill` 正文与工具调用结果仍由完整请求计量。

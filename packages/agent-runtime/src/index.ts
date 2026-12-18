@@ -121,7 +121,7 @@ export const plugin = (entry?: { readonly config?: unknown }) => {
 
 export { CompactionCommit, type CompactionOutcome, type CompactionSnapshot } from "./ContextCompaction.ts"
 
-export { type PromptSources, toPrompt } from "./AgentPrompt.ts"
+export { type PromptSources, renderContextText, toPrompt } from "./AgentPrompt.ts"
 export { compactionRecord } from "./ContextCompaction.ts"
 export { decodeSessionEvent, nativeEventRecord } from "./Session.ts"
 

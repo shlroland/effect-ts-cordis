@@ -15,9 +15,9 @@ type AssistantEvent = Extract<SessionEvent, { kind: "assistant" }>
 type ToolResultEvent = Extract<SessionEvent, { kind: "tool-result" }>
 const incompleteToolCall = "Tool call did not complete"
 
-function contextPart(text: string) {
+export function renderContextText(text: string) {
   const body = text.replace(/<(?=\/?context(?:\s|>))/g, "&lt;")
-  return Prompt.textPart({ text: `<context>\n${body}\n</context>` })
+  return `<context>\n${body}\n</context>`
 }
 
 export function toPrompt(history: ReadonlyArray<SessionEvent>): Prompt.Prompt {
@@ -38,7 +38,7 @@ export function renderPrompt(
   const results = new Map<string, ToolResultEvent>()
 
   function addContext({ source, text }: Extract<SessionEvent, { kind: "context" }>) {
-    const part = contextPart(text)
+    const part = Prompt.textPart({ text: renderContextText(text) })
     parts.set(part, { kind: "context", source })
     userParts.push(part)
   }
