@@ -185,7 +185,7 @@ interface PrepareBudget {
 }
 
 // AgentLoop resolves and pins this once per logical step.
-const snapshot = yield * resolveStepBudget({ session, model, maxOutputTokens })
+const snapshot = yield * ContextBudgets.resolveStep(llm, { session, model, maxOutputTokens })
 const messages = yield * contextMessages.prepare({
   sessionId: session.id,
   history,
@@ -193,9 +193,11 @@ const messages = yield * contextMessages.prepare({
 })
 ```
 
-- **配置来源。** Runtime 提供 Scope 管理的预算注册服务。AgentLoop 和注册方共用一个 `Plugin.effect` 图节点，按 `Llm` 实例保存当前策略。启用 `ContextCompaction.automatic` 时由压缩插件注册现有 `RequestBudget` 和它实际使用的 `TokenMeter` 文本估算函数，适用范围沿用自动压缩现有条件。只配置手动压缩或未安装压缩时，宿主可以显式注册，并按 Session 和 `Model.Ref` 选预算。每个 `Llm` 实例使用一个策略，重复注册报错。Runtime 和 Skills 通过 `estimateText` 使用同一个计量器。 [TokenMeter](../packages/token-meter/src/TokenMeter.ts) · [ContextCompaction](../packages/context-compaction/src/ContextCompaction.ts)
+- **配置来源。** Runtime 的 `ContextBudgets.register(llm, policy)` 以 `Llm` 实例为键管理注册，Scope 关闭时注销。Profile loader 分别挂载 Runtime 和压缩插件的图，共用一个 `Plugin.effect` 节点只能在图合并时去重，所以实现采用与 `Llm` 实例关联的 WeakMap 注册，兼容独立手动压缩和自定义 `Llm` 服务。启用 `ContextCompaction.automatic` 时由压缩插件注册现有 `RequestBudget` 和实际使用的 `TokenMeter` 文本估算函数，适用范围沿用自动压缩现有条件。只配置手动压缩或未安装压缩时，宿主可以显式注册，并按 Session 和 `Model.Ref` 选择预算。每个 `Llm` 实例接受一个策略，重复注册报错。Runtime 和 Skills 通过 `estimateText` 使用同一个计量器。 [ContextBudgets](../packages/agent-runtime/src/ContextBudgets.ts) · [TokenMeter](../packages/token-meter/src/TokenMeter.ts) · [ContextCompaction](../packages/context-compaction/src/ContextCompaction.ts)
 - **模型与错误。** 有适用策略时，先将现有 `pinCatalog` 提前到组装前，按选中模型 ID 查找元数据，再执行 `ContextBudget.resolve` 和 `checkOutputReserve`。目录中找不到模型或该条目缺少窗口时采用宿主数据，独立输入上限仍适用。配置无效或输入容量耗尽时，在提交 context batch 前返回 SessionError。自动压缩继续只处理支持 `commitCompaction` 的 Session。仅为目录配置预算的宿主获得同样的容量和输出预留校验，完整请求的压缩与溢出恢复由已挂载的压缩插件处理。
 - **分派与压缩。** 有快照的请求沿用 `LlmRequest.expectedCatalog` 校验注册身份。中途 Provider 被替换时本步骤返回既有的 registration changed 错误，下一步读新目录。自动压缩在 `PreStep`、压缩执行和 `RequestError` 中从快照计算阈值，摘要模型照旧解析自己的窗口。手动压缩按显式预算走原入口。未声明预算的 Step 继续按需调用 `pinCatalog`。 [Llm](../packages/agent-runtime/src/Llm.ts) · [ContextCompaction](../packages/context-compaction/src/ContextCompaction.ts)
+
+B3.1 已接入上述流程。Step 快照同时保存预算策略的身份，自动压缩监听器仅使用自身策略解析出的容量。模型、容量视图在 Step 内冻结。`PrepareContext.budget` 暴露文本估算和容量，`ModelStep.budget` 保留模型、目录和策略。新增 4 项用例验证同一步刷新及溢出重试复用快照、下一 Step 更新预算、Scope 注销与实例隔离、非法预算在 context 准备前失败、准备期间 Provider 重绑拒绝分派。原有自动压缩用例增加计量器复用检查。全仓检查通过，851 pass、14 skip、0 fail；C7 的 18 组离线回归全部满足原有基线断言。
 
 #### B3.2 目录配额和渲染
 

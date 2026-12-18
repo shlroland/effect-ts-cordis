@@ -6,6 +6,7 @@ import {
   compactionCovers,
   type CompactionOutcome,
   ContextBudget,
+  ContextBudgets,
   Llm,
   type LlmRequest,
   Model,
@@ -68,6 +69,10 @@ const compactionLimits = ({ available, safetyMargin: margin }: ContextBudget.Inp
   threshold: available * 0.9,
   target: Math.floor(available * 0.75)
 })
+
+type CompactionBudget =
+  | { readonly budget: RequestBudget }
+  | { readonly capacity: ContextBudget.InputCapacity }
 
 /** Shared by the automatic check, summary sizing and offline capacity evaluation. */
 export const inputLimits = Effect.fnUntraced(function*(
@@ -145,7 +150,7 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
       function*(
         session: Session,
         request: LlmRequest,
-        budget: RequestBudget,
+        sizing: CompactionBudget,
         previews?: ReadonlyMap<number, Schema.Json>,
         allowSteps = false,
         baseline?: UsageBaseline
@@ -177,7 +182,10 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
           : yield* llm.listModels(request.model.providerId, request.expectedCatalog).pipe(
             Effect.mapError(asSessionError)
           )
-        const { available, target: targetSize } = yield* limitsFor(budget, request, mainCatalog)
+        const limits = "capacity" in sizing
+          ? compactionLimits(sizing.capacity)
+          : yield* limitsFor(sizing.budget, request, mainCatalog)
+        const { available, target: targetSize } = limits
         const sameProvider = summaryModel.providerId === request.model.providerId
         const summaryCatalog = sameProvider && mainCatalog
           ? mainCatalog
@@ -354,13 +362,13 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
       function*(
         session: Session,
         request: LlmRequest,
-        budget: RequestBudget,
+        sizing: CompactionBudget,
         previews?: ReadonlyMap<number, Schema.Json>,
         allowSteps = false,
         baseline?: UsageBaseline
       ) {
         if (owner.state._tag === "Closed") return yield* invalid("Compaction plugin is closed")
-        const fiber = yield* perform(session, request, budget, previews, allowSteps, baseline).pipe(
+        const fiber = yield* perform(session, request, sizing, previews, allowSteps, baseline).pipe(
           Effect.timeout(timeout),
           Effect.mapError((e) => invalid(e.message)),
           Effect.forkIn(owner)
@@ -377,29 +385,39 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
         return yield* invalid(`toolResultPreviewBytes must be at least ${minPreviewBytes}`)
       }
       const pruner = limit === undefined ? undefined : makePruner(meter, limit, options.intraTurn === true)
-      const compactStep = (step: ModelStep, expectedCatalog: Model.Catalog) =>
+      const policy: ContextBudgets.BudgetPolicy = ({ session }) =>
+        Effect.succeed(
+          session.commitCompaction === undefined ? undefined : {
+            budget: automatic,
+            unit: meter.unit,
+            estimateText: count
+          }
+        )
+      const compactStep = (step: ModelStep, expectedCatalog: Model.Catalog, capacity: ContextBudget.InputCapacity) =>
         execute(
           step.session,
           { ...step.request, expectedCatalog },
-          automatic,
+          { capacity },
           pruner?.current(step.session),
           options.intraTurn === true,
           step.previousUsage
         )
       const attempted = new WeakSet<ModelStep>()
-      const applies = (step: ModelStep) => step.llm === llm && step.session.commitCompaction !== undefined
+      const capacityFor = (step: ModelStep) =>
+        step.llm === llm && step.budget?.policy === policy ? step.budget.view.capacity : undefined
 
       yield* events.on(
         AgentEvents.PreStep,
         Effect.fnUntraced(function*(step) {
-          if (!applies(step)) return
+          const capacity = capacityFor(step)
+          if (capacity === undefined) return
           const catalog = yield* step.pinCatalog
-          const { available, threshold } = yield* limitsFor(automatic, step.request, catalog)
+          const { available, threshold } = compactionLimits(capacity)
           if (pruner) yield* pruner.restore(step)
           if ((yield* requestSize(step.request, step.previousUsage)) <= threshold) return
           if (pruner && (yield* pruner.prune(step, threshold).pipe(Effect.mapError(asSessionError)))) return
           attempted.add(step)
-          const result = yield* Effect.result(compactStep(step, catalog))
+          const result = yield* Effect.result(compactStep(step, catalog, capacity))
           if (Result.isFailure(result)) {
             yield* Effect.logWarning("Proactive compaction failed", {
               sessionId: step.session.id,
@@ -421,12 +439,13 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
       yield* events.on(
         AgentEvents.RequestError,
         Effect.fnUntraced(function*({ step, error }) {
-          if (!applies(step) || attempted.has(step) || error.reason !== "context-overflow") return
+          const capacity = capacityFor(step)
+          if (capacity === undefined || attempted.has(step) || error.reason !== "context-overflow") return
           attempted.add(step)
           const catalog = yield* step.pinCatalog
-          const { available, threshold } = yield* limitsFor(automatic, step.request, catalog)
+          const { available, threshold } = compactionLimits(capacity)
           if (pruner && (yield* pruner.prune(step, threshold).pipe(Effect.mapError(asSessionError)))) return "retry"
-          const result = yield* compactStep(step, catalog).pipe(
+          const result = yield* compactStep(step, catalog, capacity).pipe(
             Effect.mapError((failure) =>
               new AgentLoopError({
                 message: `${error.message}; compaction failed: ${failure.message}`,
@@ -439,10 +458,11 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
           if ((yield* requestSize(request)) <= available) return "retry"
         })
       )
+      yield* ContextBudgets.register(llm, policy)
     }
     return {
       compact: Effect.fnUntraced(function*(session: Session, request: LlmRequest, budget: RequestBudget) {
-        const result = yield* session.turns.withPermitsIfAvailable(1)(execute(session, request, budget))
+        const result = yield* session.turns.withPermitsIfAvailable(1)(execute(session, request, { budget }))
         if (result._tag === "None") return yield* invalid("SessionBusy")
         return result.value
       })

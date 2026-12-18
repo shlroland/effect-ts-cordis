@@ -2,6 +2,7 @@ import { Events } from "@etsc/event"
 import type { Effect, Schema } from "effect"
 import type { AgentLoopError } from "./AgentLoop.ts"
 import type { PromptSources } from "./AgentPrompt.ts"
+import type { StepBudget } from "./ContextBudgets.ts"
 import type { Llm, LlmError, LlmRequest } from "./Llm.ts"
 import type * as Model from "./Model.ts"
 import type { ProviderUsage } from "./ProviderUsage.ts"
@@ -18,6 +19,8 @@ export interface ModelStep {
   readonly session: Session
   readonly llm: typeof Llm.Service
   readonly request: LlmRequest
+  /** Shared by preparation, compaction and retries of this logical step. */
+  readonly budget?: StepBudget
   /** Bind this step and its retry to the registration inspected by a hook. */
   readonly pinCatalog: Effect.Effect<Model.Catalog, LlmError>
   readonly sources?: PromptSources

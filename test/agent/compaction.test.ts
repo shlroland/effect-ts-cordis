@@ -2,6 +2,7 @@ import {
   AgentEvents,
   AgentLoop,
   agentLoopPlugin,
+  ContextMessages,
   HistorySegmentId,
   Llm,
   llmPlugin,
@@ -358,6 +359,22 @@ test("a shared meter controls the automatic request budget without a second regi
     const session = yield* (yield* launched.registry.get(SessionManager)).create
     const llm = yield* launched.registry.get(Llm)
     const loop = yield* launched.registry.get(AgentLoop)
+    const contexts = yield* launched.registry.get(ContextMessages)
+    yield* contexts.register({
+      name: "budget-probe",
+      order: 0,
+      prepare: Effect.fnUntraced(function*({ budget }) {
+        expect(budget?.capacity).toEqual({
+          unit: "tokens",
+          contextWindow: 2000,
+          outputReserve: 200,
+          safetyMargin: 100,
+          available: 1700
+        })
+        expect(yield* budget!.estimateText("expensive")).toBe(3000)
+        return new Map()
+      })
+    })
     const replies: Array<Prompt.Prompt> = []
     const main = yield* summaryModel("Done", (prompt) => replies.push(prompt))
     yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))

@@ -60,6 +60,7 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 - [B2.2](CONTEXT-BUDGET-RESEARCH.md#b22-迁移已有消费者) 已将对话和摘要容量解析及输出预留校验迁移至 ContextBudget，保留 inputLimits 的公开接口和压缩策略。
 - [B2.3](CONTEXT-BUDGET-RESEARCH.md#b23-验收) 已完成统一容量模块验收。1,378 组容量计算（含错误结果）和 18 组 C7 离线任务均与 M3.3 基线一致。
 - [B3 设计](CONTEXT-BUDGET-RESEARCH.md#b3-skill-目录使用请求级预算) 已细化为请求预算快照、目录渲染及可见历史增量三个实施阶段。B4 负责增量、模型切换、压缩恢复和长任务的综合验收。
+- [B3.1](CONTEXT-BUDGET-RESEARCH.md#b31-在组装请求前解析容量) 已接入请求级容量快照，自动压缩和 ContextMessages 使用同一步解析结果。B3.2 将实现 Skill 目录的预算渲染。
 
 ## read：已要求实现的近期特性
 

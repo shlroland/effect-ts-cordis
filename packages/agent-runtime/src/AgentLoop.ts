@@ -5,6 +5,7 @@ import { Cause, Context, Effect, Exit, Option, Result, Schema, Semaphore, Stream
 import { Prompt } from "effect/ai"
 import { AgentEvents, type ModelRequestError, type ModelStep, type StepDecision } from "./AgentLoopEvents.ts"
 import { type PromptSources, renderPrompt } from "./AgentPrompt.ts"
+import * as ContextBudgets from "./ContextBudgets.ts"
 import { ContextMessages, contextMessagesPlugin } from "./ContextMessages.ts"
 import { Llm, LlmError, type LlmRequest, ModelLimitReason } from "./Llm.ts"
 import type * as Model from "./Model.ts"
@@ -77,13 +78,15 @@ export const agentLoopPlugin = () =>
     const events = yield* Events.Events
 
     const runStep = Effect.fnUntraced(function*(
-      { session, model, maxSteps, maxOutputTokens, publisher }: RunTurnOptions,
+      { session, model: selection, maxSteps, maxOutputTokens, publisher }: RunTurnOptions,
       turnId: TurnId,
       step: number,
       inputs: ReadonlyArray<string>
     ) {
       const onOutput = yield* TurnOutput
       const write = makeStepWriter(session, publisher, turnId, step)
+      const budget = yield* ContextBudgets.resolveStep(llm, { session, model: selection, maxOutputTokens })
+      const model = budget?.model ?? selection
       const context = { sessionId: session.id, provider: model.providerId, model: model.id }
       const instructions = systemPrompt.render ?
         yield* systemPrompt.render(context) :
@@ -96,6 +99,7 @@ export const agentLoopPlugin = () =>
         const messages = yield* contextMessages.prepare({
           sessionId: session.id,
           history,
+          ...(budget === undefined ? {} : { budget: budget.view }),
           ...(drain ? { inputs } : {})
         })
         const committed = yield* session.commitContext(messages, { drain })
@@ -119,6 +123,7 @@ export const agentLoopPlugin = () =>
             model,
             prompt,
             tools: stepTools.definitions,
+            ...(budget === undefined ? {} : { expectedCatalog: budget.catalog }),
             ...(maxOutputTokens === undefined ? {} : { maxOutputTokens })
           }
           return { request, previousUsage, sources }
@@ -127,11 +132,12 @@ export const agentLoopPlugin = () =>
       let assemble = yield* buildRequest(true)
       let previews: ReadonlyMap<number, Schema.Json> | undefined
       let current = assemble()
-      let expectedCatalog: Model.Catalog | undefined
+      let expectedCatalog: Model.Catalog | undefined = budget?.catalog
       const refresh = yield* Semaphore.make(1)
       const modelStep: ModelStep = {
         session,
         llm,
+        ...(budget === undefined ? {} : { budget }),
         pinCatalog: Effect.gen(function*() {
           const catalog = yield* llm.listModels(model.providerId, expectedCatalog)
           expectedCatalog = catalog

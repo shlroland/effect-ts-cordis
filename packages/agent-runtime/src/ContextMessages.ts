@@ -1,11 +1,13 @@
 import { Plugin } from "@etsc/core"
 import { Effect, Schema, type Scope } from "effect"
 import { Digest } from "effect/crypto"
+import type { PrepareBudget } from "./ContextBudgets.ts"
 import { type ContextMessage, SessionError, type SessionEvent } from "./Session.ts"
 
 export interface PrepareContext {
   readonly sessionId: string
   readonly history: ReadonlyArray<SessionEvent>
+  readonly budget?: PrepareBudget
   /** Newly admitted inputs only. Absent on request refresh and history replay. */
   readonly inputs?: ReadonlyArray<string>
 }
