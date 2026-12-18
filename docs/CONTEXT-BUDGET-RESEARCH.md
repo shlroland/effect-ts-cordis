@@ -163,6 +163,17 @@ bun --no-env-file test examples/chatbot/DeepSeek.test.ts \
 
 ### B3 Skill 目录使用请求级预算
 
+#### 上游实现对照
+
+2026-12-18 复核 B1 固定提交的请求入口与重试路径。下面的结论来自源码阅读。
+
+- **Pi `8a6ac30d`。** 继续生成时刷新结构化 Prompt section，只提交发生变化的 section。用户选择虚拟模型时，`prepareRequest` 根据本次输入和失败记录选择实际路由，因此重试可能选择另一模型。输出上限在请求侧根据预计输入和安全余量收紧。 [请求路由](https://github.com/earendil-works/pi/blob/8a6ac30d9abd98c367f28e5058c71f4853073834/packages/coding-agent/src/core/agent-session.ts#L876-L931) · [section 差量](https://github.com/earendil-works/pi/blob/8a6ac30d9abd98c367f28e5058c71f4853073834/packages/coding-agent/src/core/agent-session.ts#L1880-L1894) · [输出上限](https://github.com/earendil-works/pi/blob/8a6ac30d9abd98c367f28e5058c71f4853073834/packages/ai/src/api/simple-options.ts#L25-L59)
+- **OpenCode `216c0dd3`。** `SessionRunner.prepareContext` 等待插件激活，选择当前模型和指令。重试再次运行准备和加载流程，压缩完成后也会重新加载上下文。B3 可以沿用类似的准备、检查、发送阶段，在重试时通过 `expectedCatalog` 校验原注册。 [准备与重试](https://github.com/anomalyco/opencode/blob/216c0dd36820fe4b43cb978fe9ae2ad36192d111/packages/core/src/session/runner/llm.ts#L274-L340)
+- **DSH `5cbf6b8d`。** `preStep` 先记录本次模型选择。每次尝试将同一个 `decision.selection` 交给 `prepareRequest`，重新解析调用参数和 Adapter，后续钩子不能更改选中的模型和推理级别。模型切换时，压缩按目标窗口和预留计算历史压力。Skill 目录以可见历史的 digest 去重，变化时追加替换目录。 [Step 准备](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/core/agent-loop/src/agent.ts#L286-L312) · [重试](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/core/agent-loop/src/agent.ts#L423-L445) · [调用解析](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/core/agent-loop/src/agent.ts#L594-L634) · [模型切换压缩](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/compaction/compaction-basic/src/index.ts#L191-L217) · [目录更新](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/skill/tool-skill/src/index.ts#L248-L283)
+- **Codex `c618b100`。** grouped 目录从本步的 `ModelInfo.resolved_context_window()` 取得 2% 配额。普通流式重试在同一 `StepContext` 下重新捕获历史。grouped 更新扣除当前窗口已发送的目录开销，撤回和恢复通知可以超出目录剩余额度，已展示条目的描述长度上限保持稳定。完整 World State 重建时重新分配目录。 [本步目录](https://github.com/openai/codex/blob/c618b1008b55b01f44ffd6f6e836641906725ac6/codex-rs/ext/skills/src/extension.rs#L261-L315) · [流式重试](https://github.com/openai/codex/blob/c618b1008b55b01f44ffd6f6e836641906725ac6/codex-rs/core/src/session/turn.rs#L2261-L2315) · [目录增量](https://github.com/openai/codex/blob/c618b1008b55b01f44ffd6f6e836641906725ac6/codex-rs/ext/skills/src/prompt_catalog/world_state.rs#L228-L275)
+
+B3.1 采用 DSH 的 Step 生命周期，并复用本项目的 Provider 注册身份校验。B3.2 借鉴 Codex 的名称优先渲染，试验配额以扣除输出预留、余量及模型输入限制之后的 `available` 为基数。B3.3 建议验证已展示条目的描述长度分配能否跨普通增量保持稳定。其他条目新增或移除时，原描述应避免因重新分配而产生额外的替换消息。目录预算和完整请求的容量验收仍以本项目的离线用例为准。
+
 #### B3.1 在组装请求前解析容量
 
 `AgentLoop.runStep` 在首次 `buildRequest(true)` 前解析一次预算，保存选中的 `Model.Ref`、Provider 的 `Model.Catalog` 引用、`ContextBudget.InputCapacity` 和当前文本估算器。`PrepareContext` 读取可选的 `budget` 视图，`ModelStep` 持有完整快照供自动压缩使用。快照随逻辑 Step 销毁，刷新和单次溢出重试继续引用它。下一步重新读取模型、目录和配置。模型和容量快照留在 Runtime 内存，目录仍通过 `ContextMessage` 进入会话。 [AgentLoop](../packages/agent-runtime/src/AgentLoop.ts) · [ContextMessages](../packages/agent-runtime/src/ContextMessages.ts)
