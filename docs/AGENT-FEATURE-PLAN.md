@@ -57,8 +57,9 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 
 - [B1 调研](CONTEXT-BUDGET-RESEARCH.md) 已比较 Pi、OpenCode、DSH、Codex 的容量和目录配额，验证当前 Skill 目录大小及变更对前缀和历史累计开销的影响。
 - [B2.1](CONTEXT-BUDGET-RESEARCH.md#b21-值类型与计算) 已提供 Runtime 共用的 RequestBudget、Unit、InputCapacity 和 resolve。压缩配置与 TokenMeter 已引用共享类型。
-- [B2.2](CONTEXT-BUDGET-RESEARCH.md#b22-迁移已有消费者) 已将对话和摘要容量解析及输出预留校验迁移至 ContextBudget，保留 inputLimits 的公开接口和压缩策略。B2.3 进行完整容量与长任务验收。
-- B2 抽出共用容量计算，B3 接入请求级目录配额，B4 验证增量、模型切换、压缩恢复和长任务。详细方案见 [实施建议](CONTEXT-BUDGET-RESEARCH.md#b2b4-实施建议)。
+- [B2.2](CONTEXT-BUDGET-RESEARCH.md#b22-迁移已有消费者) 已将对话和摘要容量解析及输出预留校验迁移至 ContextBudget，保留 inputLimits 的公开接口和压缩策略。
+- [B2.3](CONTEXT-BUDGET-RESEARCH.md#b23-验收) 已完成统一容量模块验收。1,378 组容量计算（含错误结果）和 18 组 C7 离线任务均与 M3.3 基线一致。
+- B3 接入请求级容量快照与目录配额，B4 验证增量、模型切换、压缩恢复和长任务。详细方案见 [实施建议](CONTEXT-BUDGET-RESEARCH.md#b2b4-实施建议)。
 
 ## read：已要求实现的近期特性
 
