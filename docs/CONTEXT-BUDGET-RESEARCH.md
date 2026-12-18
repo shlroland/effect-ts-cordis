@@ -163,12 +163,63 @@ bun --no-env-file test examples/chatbot/DeepSeek.test.ts \
 
 ### B3 Skill 目录使用请求级预算
 
-1. 在首次准备模型请求前取得已选 `Model.Ref`、当前注册目录快照及宿主预算。由 Runtime 的准备入口把可选预算快照传给 ContextMessages；在同一逻辑 Step 的刷新和重试沿用快照。预算和调用都检查同一份 Provider 注册身份。预算配置由宿主/预算提供插件声明，兼容现有 automatic 配置；压缩关闭时宿主仍可显式提供预算。Runtime 仅暴露基础值与扩展入口，避免依赖高层 TokenMeter 或 WorkspaceTools。
-2. Skill 目录以 `floor(available * 0.02)` 作为试验起点，采用共享计量规则，继续尊重显式 `maxCatalogBytes`。缺少有效 Token 预算时保留已有显式字节配置；启用动态预算后的默认 32 KiB 回退属于待落实的计划，原有未开启功能的目录行为保持兼容。
-3. 稳定排序后先尝试完整目录，再预留所有可容纳的完整名称，剩余空间逐步分给描述，必要时附省略提示并省略条目。计量最终渲染内容（包括 JSON 转义、描述截断标记、外层提示）。比例和具体上限在测试小窗口、中文和大量短长混合描述后确认。目录额度属于可用输入的一部分。
-4. 每个 Session/Step 使用相应目录的预算与可见集合，缓存键包含配额。沿用 ContextMessages 的增量协议，同一模型、权限和目录下多轮保持相同的内容。模型变化或权限变化时计算差异。普通新增和更新在可见目录累计预算耗尽后等待压缩重建，必要的撤回通知仍应返回。受配额限制而省略的条目继续支持获准的按名称显式调用。
+#### B3.1 在组装请求前解析容量
 
-需要明确容量快照在请求准备边界的落点，以及压缩后目录恢复与预算的先后顺序。B3 要通过实际调用和前缀指纹测试解决这些问题，先从目录消费者开始。
+`AgentLoop.runStep` 在首次 `buildRequest(true)` 前解析一次预算，保存选中的 `Model.Ref`、Provider 的 `Model.Catalog` 引用、`ContextBudget.InputCapacity` 和当前文本估算器。`PrepareContext` 读取可选的 `budget` 视图，`ModelStep` 持有完整快照供自动压缩使用。快照随逻辑 Step 销毁，刷新和单次溢出重试继续引用它。下一步重新读取模型、目录和配置。模型和容量快照留在 Runtime 内存，目录仍通过 `ContextMessage` 进入会话。 [AgentLoop](../packages/agent-runtime/src/AgentLoop.ts) · [ContextMessages](../packages/agent-runtime/src/ContextMessages.ts)
+
+```ts
+interface PrepareBudget {
+  readonly capacity: ContextBudget.InputCapacity
+  readonly estimateText: (text: string) => Effect.Effect<number, SessionError>
+}
+
+// AgentLoop resolves and pins this once per logical step.
+const snapshot = yield * resolveStepBudget({ session, model, maxOutputTokens })
+const messages = yield * contextMessages.prepare({
+  sessionId: session.id,
+  history,
+  ...(snapshot === undefined ? {} : { budget: snapshot.view })
+})
+```
+
+- **配置来源。** Runtime 提供 Scope 管理的预算注册服务。AgentLoop 和注册方共用一个 `Plugin.effect` 图节点，按 `Llm` 实例保存当前策略。启用 `ContextCompaction.automatic` 时由压缩插件注册现有 `RequestBudget` 和它实际使用的 `TokenMeter` 文本估算函数，适用范围沿用自动压缩现有条件。只配置手动压缩或未安装压缩时，宿主可以显式注册，并按 Session 和 `Model.Ref` 选预算。每个 `Llm` 实例使用一个策略，重复注册报错。Runtime 和 Skills 通过 `estimateText` 使用同一个计量器。 [TokenMeter](../packages/token-meter/src/TokenMeter.ts) · [ContextCompaction](../packages/context-compaction/src/ContextCompaction.ts)
+- **模型与错误。** 有适用策略时，先将现有 `pinCatalog` 提前到组装前，按选中模型 ID 查找元数据，再执行 `ContextBudget.resolve` 和 `checkOutputReserve`。目录中找不到模型或该条目缺少窗口时采用宿主数据，独立输入上限仍适用。配置无效或输入容量耗尽时，在提交 context batch 前返回 SessionError。自动压缩继续只处理支持 `commitCompaction` 的 Session。仅为目录配置预算的宿主获得同样的容量和输出预留校验，完整请求的压缩与溢出恢复由已挂载的压缩插件处理。
+- **分派与压缩。** 有快照的请求沿用 `LlmRequest.expectedCatalog` 校验注册身份。中途 Provider 被替换时本步骤返回既有的 registration changed 错误，下一步读新目录。自动压缩在 `PreStep`、压缩执行和 `RequestError` 中从快照计算阈值，摘要模型照旧解析自己的窗口。手动压缩按显式预算走原入口。未声明预算的 Step 继续按需调用 `pinCatalog`。 [Llm](../packages/agent-runtime/src/Llm.ts) · [ContextCompaction](../packages/context-compaction/src/ContextCompaction.ts)
+
+#### B3.2 目录配额和渲染
+
+建议在 Skills 配置加 `dynamicCatalogBudget = true`，按以下规则计算允许发送的目录正文。2% 为首版固定试验值，后续依据多语言和小窗口的实验决定是否开放配置。
+
+| 配置                          | 目录额度                                                                                   |
+| ----------------------------- | ------------------------------------------------------------------------------------------ |
+| 动态预算关闭或省略            | 沿用现有 `maxCatalogBytes`，省略时按当前行为生成完整可见目录                               |
+| 动态预算开启且 Token 快照可用 | `floor(available × 0.02)` Token，显式 `maxCatalogBytes` 作为同时生效的 UTF-8 上限          |
+| 动态预算开启且字节快照可用    | 按快照计量 `floor(available × 0.02)` 字节，并执行 `maxCatalogBytes ?? 32768` 的 UTF-8 上限 |
+| 动态预算开启且快照缺失        | `maxCatalogBytes ?? 32768` 字节                                                            |
+
+例如 B2 的有效输入 5,000 Token 产生 100 Token 目录额度。取整为零时本次没有普通目录额度。缺少模型元数据但宿主可解析出 Token 容量时，继续使用比例。计量失败沿用 `SessionError`，字节回退用于缺少快照的情况。
+
+1. 从目录中筛选获准且 `autoinvoke` 的 Skill，按名称固定排序。目录条目保留完整名称，名称即可供 `skill` 工具定位。目录省略只影响展示，精确工具调用和 `/skill` 仍按各自权限处理。 [Skills](../packages/workspace-tools/src/skills/Skills.ts) · [SkillCatalog](../packages/workspace-tools/src/skills/SkillCatalog.ts)
+2. 尝试完整名称和描述。超额时先尝试容纳全部完整名称，再用统一的描述长度上限逐步分配剩余空间。按 Unicode 码点裁剪描述，加入省略标记后重新渲染。只放名称仍超额时，按固定顺序保留可容纳的完整名称，再给已选条目分配描述。首次展示或目录重建时，剩余空间足够才加省略提示。提示也占额度。
+3. 用实际发出的 `<context>` 正文（含转义、描述截断标记、分隔和更新提示）计量。复用 `AgentPrompt` 的正文包装，使用快照的 `estimateText` 计比例额度，并用 UTF-8 长度检查字节上限。可以用有界二分寻找描述长度，每个被接受的候选均验证实际渲染开销，自定义估算器下以已验证的候选为准。请求级消息开销由完整请求计量负责。 [SkillInstructions](../packages/workspace-tools/src/skills/SkillInstructions.ts) · [AgentPrompt](../packages/agent-runtime/src/AgentPrompt.ts)
+
+#### B3.3 可见历史、增量和压缩刷新
+
+**以可见历史恢复状态。** 继续用 `source = "skill-catalog"` 与 `metadata.changes`，逐条恢复已发布的版本。扫描压缩投影中的目录消息，包括由 `context-batch` 展开的条目。按当前计量规则重计仍可见的历史正文，因此旧版 JSONL、换模型或换估算器都能计算余额。普通增量可用额度为目录上限减去累计开销，下限为零。每条消息的包装与部件分隔也计入目录开销。一次性 `/skill` 正文与工具调用结果仍由完整请求计量。
+
+**增量提交。** 现有 `ContextProvider.prepare` 返回完整 Map，缺少键即被解释为移除。给需要预算的声明式 Provider 增加可选的增量规划入口，分别提供仍可自动展示的键、想展示的文本和普通增量的选取办法。ContextMessages 计算版本并渲染变更，AgentLoop 通过 `session.commitContext` 统一提交。被额度省略但仍具备展示资格的旧条目保留原版本。新增或替换只有实际进入 `ContextMessage` 才更新版本。被撤回权限、关闭自动展示或从目录删除的已发布名称生成撤回消息，即使普通额度用尽也发出，并计入后续历史用量。同一组输入和已提交版本产生空增量，原始消息前缀继续复用。 [ContextMessages](../packages/agent-runtime/src/ContextMessages.ts) · [Session](../packages/agent-runtime/src/Session.ts)
+
+例如目录配额 100 Token，可见历史已经用了 84 Token。本次完整渲染的更新最多可花剩余的 16 Token。切到配额 67 Token 的模型后，普通增量额度为零，已显示且仍获准的条目继续留在历史。若同时有一个 Skill 被禁用，撤回仍然发出。原目录文字的成本持续计入，直到压缩移走相应消息。
+
+**在压缩后的实际投影上重新准备。** 自动压缩成功后沿用 Step 快照，再读取提交后的可见历史。整轮压缩移走目录后对应额度可重新使用，轮内压缩保留的 context 照常扣除。保留现有 `refreshRequest`，由自动压缩的刷新入口额外提供基于 `TokenMeter.measure` 的完整请求检查。提交摘要后用新投影计量，沿用现有规则清掉旧用量基线。AgentLoop 用同一份准备结果试算两个请求候选，先检查包含全部增量的请求，超额时再检查暂缓普通目录增量后的请求。每个候选都包含当前系统指令、工具、历史和所需撤回消息。只提交通过检查的候选对应的 context batch。两个候选均超额即沿用现有压缩路径的容量失败。后续步骤按已提交版本重新计算。主动压缩刷新和溢出重试均覆盖这一检查。 [压缩边界](../packages/agent-runtime/src/CompactionBoundaries.ts) · [压缩刷新](../packages/context-compaction/src/ContextCompaction.ts)
+
+#### 实施顺序
+
+| 阶段 | 交付与检查                                                                                                                     |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------ |
+| B3.1 | 接入 Step 快照与 `automatic` 配置适配。验证快照早于 context prepare，刷新和重试复用，Provider 重绑拦截分派，下一步读取新目录。 |
+| B3.2 | 完成独立的目录渲染和实际正文计量。验证 200 条以上、中英文和 emoji、小窗口只容纳部分名称、单条过长和双重上限。                  |
+| B3.3 | 接入可见历史余额、增量选取和压缩刷新试算，再开放 `dynamicCatalogBudget`。验证零余额撤回、历史恢复、请求前缀及实际调用。        |
 
 ### B4 验证
 
