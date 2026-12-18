@@ -72,11 +72,24 @@
 
 ### B2 共用容量值与预算解析
 
-容量是模型与宿主策略的交集，采用 M2.3.1 已验收的计算。将纯计算放到 `agent-runtime` 的 ContextBudget 模块。其输入和输出的拟议形状如下，具体字段名在 B2 确认。
+容量是模型与宿主策略的交集，采用 M2.3.1 已验收的计算。建议在 `packages/agent-runtime/src/ContextBudget.ts` 定义纯计算模块，从 Runtime 根入口按命名空间导出。ContextCompaction、TokenMeter 和后续的 Skills 都可以读取基础容量类型。TokenMeter 负责估算实际输入，ContextCompaction 根据可用容量决定何时裁剪和压缩。
+
+#### B2.1 值类型与计算
+
+将已有 RequestBudget Schema 移到 ContextBudget。保留三个配置字段和缺省余量规则，具体数值校验继续在容量解析阶段执行。定义共享单位类型 `Unit`，TokenMeter 保留公开的 `EstimateUnit` 类型名，并引用该基础类型。
 
 ```ts
-interface InputCapacity {
-  readonly unit: "tokens" | "bytes"
+export const RequestBudget = Schema.Struct({
+  contextWindow: Schema.Number,
+  outputReserve: Schema.Number,
+  safetyMargin: Schema.optionalKey(Schema.Number)
+})
+export type RequestBudget = typeof RequestBudget.Type
+
+export type Unit = "tokens" | "bytes"
+
+export interface InputCapacity {
+  readonly unit: Unit
   readonly contextWindow: number
   readonly outputReserve: number
   readonly safetyMargin: number
@@ -84,9 +97,38 @@ interface InputCapacity {
 }
 ```
 
-保留 ContextCompaction 的原有调用入口与返回结构，由它调用共用函数并据此计算 90% 触发阈值及 75% 压缩目标。TokenMeter 继续负责估算、已报告前缀以及用量分解。容量模块可使用 Model.Info 的 Schema，保持 Runtime 到高层插件的依赖方向。共享值不需要常驻 Fiber。
+拟议调用方式如下。调用方传入已选模型的元数据及计量单位，`resolve` 通过 Effect 返回 `InputCapacity` 或类型化的 `ContextBudgetError`。输入值可以单独测试，解析过程无需注册服务或打开资源。
 
-独立指定对话和摘要预算。首批迁移沿用现有配置，保留字节单位路径及未声明模型的宿主预算回退。B2 验收复跑 inputLimits 与 C7，逐组确认数值和行为。
+```ts
+const capacity = yield * ContextBudget.resolve(budget, {
+  unit: meter.unit,
+  model: info
+})
+```
+
+Token 模式按以下顺序计算。
+
+1. 取宿主与已声明模型窗口的较小值，作为有效 `contextWindow`。
+2. 采用显式 safetyMargin，省略时取有效窗口的 5% 并向上取整。
+3. `remaining = contextWindow - outputReserve - safetyMargin`。
+4. `available = min(remaining, maxInputTokens)`，缺少输入上限时采用 remaining。
+
+宿主窗口、预留和余量必须为非负安全整数，剩余输入必须大于零。无效模型声明沿用 Model.Info Schema 校验。未声明模型时使用宿主限制，字节单位使用宿主字节窗口。零余量和零输出预留在已有合法请求中继续有效。摘要配置自身的正整数校验由压缩保留。
+
+例如宿主窗口 16384，模型窗口 8192，独立输入上限 5000，宿主输出预留 512。有效窗口为 8192，默认余量为 410，剩余 7270，最终可用输入为 5000。ContextCompaction 会据此得到 4500 的触发阈值和 3750 的压缩目标。后续 Skills 可以使用 100 Token 作为该请求的试验目录配额。
+
+#### B2.2 迁移已有消费者
+
+- ContextCompaction 继续公开 `RequestBudget` 和 `inputLimits(budget, options?)`。实现调用 `ContextBudget.resolve`，将失败转换为原有 SessionError，再根据 available 计算 90% 触发阈值、向下取整的 75% 压缩目标。旧返回结构仍为 `{ available, margin, threshold, target }`。
+- 将 M2.3.3 的预留约束作为容量模块的 `checkOutputReserve(capacity, maxOutputTokens)`。Token 模式下显式输出上限超过 outputReserve 时返回类型化失败，字节模式沿用字节预留。压缩入口补充模型/路由信息并转换为 SessionError。Llm 继续检查显式上限的数值、模型最大输出和 Provider 支持能力。
+- 对话、摘要、手动和自动压缩都经过同一容量计算。沿用现有的 `step.pinCatalog`、摘要目录查询、注册身份检查及请求分派，后续 B3 再把预算准备提前到 ContextMessages 组装前。
+- TokenMeter 的请求和文本计量、Usage 前缀与历史写入接口继续按原有语义工作。宿主 TOML 和公开导入路径继续使用现有形式。
+
+#### B2.3 验收
+
+先用原有 capacity 用例验证迁移前后全量数值一致，并覆盖共用 API 返回的单位、有效窗口、预留和余量。重点验证无元数据、独立输入上限、明确零余量、非法预算和字节计量。随后复跑压缩及本地 Responses 用例，核对构造请求前的错误结果、模型重绑、摘要分块和溢出重试。最后逐组回放 C7，要求模型调用、工具执行和摘要提交次数与 M3.3 基线一致。
+
+B2 的交付为共同的容量计算、共享类型和已迁移的压缩调用方。B3 负责引入可选预算快照到请求准备阶段，以及动态目录配额等首个消费者。
 
 ### B3 Skill 目录使用请求级预算
 
