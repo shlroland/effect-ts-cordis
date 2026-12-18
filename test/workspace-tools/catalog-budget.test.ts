@@ -7,11 +7,13 @@ import {
   type ContextMessage,
   ContextMessages,
   Llm,
+  type LlmRequest,
   Model,
   plugin as runtime,
   renderContextText,
   type Session,
   SessionManager,
+  ToolError,
   Tools
 } from "@etsc/agent-runtime"
 import { type CompactionOptions, contextCompactionWithMeter } from "@etsc/context-compaction"
@@ -19,11 +21,12 @@ import { App, Plugin } from "@etsc/core"
 import { layer } from "@etsc/loader"
 import { jsonlSessionPersistencePlugin } from "@etsc/session-persistence-jsonl"
 import { TokenMeter, type TokenMeterOptions, tokenMeterPlugin } from "@etsc/token-meter"
-import { skillsPlugin, workspacePlugin } from "@etsc/workspace-tools"
+import { Skills, skillsPlugin, workspacePlugin } from "@etsc/workspace-tools"
 import { expect, test } from "bun:test"
 import { Effect, Exit, FileSystem, type Path, Scope } from "effect"
-import { LanguageModel, Prompt } from "effect/ai"
+import { AiError, LanguageModel, Prompt } from "effect/ai"
 import { join } from "node:path"
+import { generatedSkills, writeCatalogSkill } from "../../examples/long-task/SkillCatalog.ts"
 import { modelStream } from "../agent/model-stream.ts"
 
 const model = (id: string) => Model.make({ providerId: "chat", id })
@@ -51,15 +54,9 @@ const fixture = Effect.fnUntraced(function*() {
   const root = yield* fs.makeTempDirectoryScoped()
   const cwd = join(root, "project")
   yield* fs.makeDirectory(cwd)
-  const write = Effect.fnUntraced(function*(name: string, description = "Review source and test results.") {
-    const dir = join(cwd, ".agents", "skills", name)
-    yield* fs.makeDirectory(dir, { recursive: true })
-    yield* fs.writeFileString(
-      join(dir, "SKILL.md"),
-      `---\nname: ${name}\ndescription: ${description}\n---\nBody ${name}`
-    )
-    return dir
-  })
+  const write = (name: string, description = "Review source and test results.", fields = "") =>
+    writeCatalogSkill(cwd, name, description, fields)
+  const populate = Effect.forEach(generatedSkills, ({ name, description }) => write(name, description))
   const open = Effect.fnUntraced(
     function*(meterOptions: TokenMeterOptions = {}, options: Partial<CompactionOptions> = {}) {
       const app = yield* App.launch(Plugin.mergeAll(
@@ -84,7 +81,14 @@ const fixture = Effect.fnUntraced(function*() {
       const tools = yield* app.registry.get(Tools)
       const meter = yield* app.registry.get(TokenMeter)
       const prepared: Array<ContextBudgets.PrepareBudget | undefined> = []
-      const requests: Array<{ model: Model.Ref; view: ContextBudgets.PrepareBudget; prompt: Prompt.Prompt }> = []
+      const requests: Array<
+        {
+          model: Model.Ref
+          view: ContextBudgets.PrepareBudget
+          prompt: Prompt.Prompt
+          tools: NonNullable<LlmRequest["tools"]>
+        }
+      > = []
       yield* contexts.register({
         name: "observe-budget",
         order: 0,
@@ -103,13 +107,18 @@ const fixture = Effect.fnUntraced(function*() {
           expect(view.capacity.unit).toBe(meter.unit)
           expect(yield* view.estimateText("核对🚀")).toBe(yield* meter.estimate("核对🚀"))
           expect((yield* meter.measure(step.request)).total).toBeLessThanOrEqual(view.capacity.available)
-          requests.push({ model: step.request.model, view, prompt: Prompt.make(step.request.prompt) })
+          requests.push({
+            model: step.request.model,
+            view,
+            prompt: Prompt.make(step.request.prompt),
+            tools: step.request.tools ?? []
+          })
         }, Effect.orDie)
       )
       return { app, llm, loop, sessions, contexts, tools, meter, requests }
     }
   )
-  return { fs, cwd, write, open }
+  return { fs, cwd, write, populate, open }
 })
 
 const reply = (prompts: Array<Prompt.Prompt>, output = "Done") =>
@@ -246,3 +255,192 @@ test("a provider rebind during preparation rejects dispatch and the following st
     expect(requests.map(({ view }) => view.capacity.available)).toEqual([1000])
     expect(prompts).toHaveLength(1)
   })))
+
+test(
+  "a large discovered catalog survives JSONL replay, real tool calls, deletion and permission changes",
+  () =>
+    run(Effect.gen(function*() {
+      const { fs, cwd, write, populate, open } = yield* fixture()
+      yield* populate
+      const omitted = generatedSkills.at(-1)!.name
+      const first = yield* Effect.scoped(Effect.gen(function*() {
+        const { app, llm, loop, sessions, requests } = yield* open()
+        expect((yield* app.registry.get(Skills)).catalog).toHaveLength(240)
+        const prompts: Array<Prompt.Prompt> = []
+        const provider = yield* LanguageModel.make({
+          generateText: () => Effect.die("Unexpected summary"),
+          streamText: ({ prompt }) =>
+            modelStream(Effect.sync(() => {
+              prompts.push(prompt)
+              if (prompts.length === 2) {
+                return [{ type: "tool-call", name: "skill", id: "omitted", params: { name: omitted } }]
+              }
+              return [{ type: "text-delta", id: "answer", delta: "Done" }]
+            }))
+        })
+        yield* llm.registerProvider(model("medium").providerId, () => Effect.succeed(provider), {
+          models: [{ id: model("medium").id, maxInputTokens: 5000 }]
+        })
+        const session = yield* sessions.create
+        const turn = (text: string) => loop.runTurn({ session, model: model("medium"), text })
+        yield* turn("Review")
+        const initial = yield* catalog(session)
+        const displayed = names(initial)
+        expect(displayed.length).toBeGreaterThan(3)
+        expect(displayed.length).toBeLessThan(240)
+        expect(displayed).not.toContain(omitted)
+        const spent = yield* cost(initial, requests[0]!.view)
+        expect(spent).toBeGreaterThan(40)
+        expect(spent).toBeLessThanOrEqual(100)
+        yield* turn("Use omitted skill")
+        expect(JSON.stringify(prompts[2])).toContain(`Body ${omitted}`)
+        expect((yield* session.history).filter((event) => event.kind === "tool-result")).toMatchObject([
+          { name: "skill", result: { kind: "success", value: { name: omitted, content: `Body ${omitted}` } } }
+        ])
+        yield* turn(`/skill:${omitted}`)
+        expect(JSON.stringify(prompts[3])).toContain(`Body ${omitted}`)
+        expect(yield* catalog(session)).toEqual(initial)
+        expect(prompts).toEqual(requests.map(({ prompt }) => prompt))
+        for (let i = 1; i < prompts.length; i++) {
+          expect(prompts[i - 1]!.content).toEqual(prompts[i]!.content.slice(0, prompts[i - 1]!.content.length))
+        }
+        return { id: session.id, initial, displayed, spent, prompt: prompts.at(-1)! }
+      }))
+      const [deleted, disabled, denied] = first.displayed as [string, string, string, ...Array<string>]
+      yield* fs.remove(join(cwd, ".agents", "skills", deleted), { recursive: true })
+      yield* write(
+        disabled,
+        generatedSkills.find(({ name }) => name === disabled)!.description,
+        "metadata:\n  opencode/autoinvoke: false\n"
+      )
+      yield* write("aaa-new")
+      const { app, llm, loop, sessions, tools, requests } = yield* open()
+      expect((yield* app.registry.get(Skills)).catalog).toHaveLength(240)
+      yield* tools.registerPolicy({
+        visible: (_, name) => name !== denied,
+        authorize: ({ targets }) =>
+          targets.some(({ resource }) => resource === denied)
+            ? Effect.fail(new ToolError({ message: "Denied skill" }))
+            : Effect.void
+      })
+      const prompts: Array<Prompt.Prompt> = []
+      yield* llm.registerProvider(model("small").providerId, () => reply(prompts), {
+        models: [{ id: model("small").id, maxInputTokens: 2000 }]
+      })
+      const session = yield* sessions.resume(first.id)
+      expect(yield* catalog(session)).toEqual(first.initial)
+      const turn = (text: string) => loop.runTurn({ session, model: model("small"), text })
+      yield* turn("Continue")
+      const updated = yield* catalog(session)
+      expect(updated).toHaveLength(2)
+      expect(updated[0]).toEqual(first.initial[0])
+      expect(updated[1]!.text).toBe(
+        [deleted, disabled, denied].map((name) => `Skill "${name}" is no longer listed. Disregard its earlier summary.`)
+          .join("\n\n")
+      )
+      expect(names(updated)).toEqual(first.displayed)
+      expect(yield* cost(updated, requests[0]!.view)).toBeGreaterThan(first.spent)
+      expect(first.prompt.content).toEqual(prompts[0]!.content.slice(0, first.prompt.content.length))
+      yield* turn("Again")
+      expect(yield* catalog(session)).toEqual(updated)
+      expect(prompts[0]!.content).toEqual(prompts[1]!.content.slice(0, prompts[0]!.content.length))
+      expect((yield* Effect.flip(tools.execute("skill", { name: denied }))).message).toContain("Denied skill")
+      expect((yield* Effect.flip(turn(`/skill:${denied}`))).message).toContain("Denied skill")
+      expect(prompts).toHaveLength(2)
+      const fresh = yield* sessions.create
+      yield* loop.runTurn({ session: fresh, model: model("small"), text: "Review" })
+      const freshNames = names(yield* catalog(fresh))
+      expect(freshNames).toContain("aaa-new")
+      for (const name of [deleted, disabled, denied]) expect(freshNames).not.toContain(name)
+      expect((yield* session.records).filter(({ type }) => type === compactionRecord)).toHaveLength(0)
+    })),
+  15000
+)
+
+for (const trigger of ["proactive", "overflow"] as const) {
+  test(
+    `large catalog rebuild after ${trigger} compaction checks the complete refreshed request`,
+    () =>
+      run(Effect.gen(function*() {
+        const { populate, open } = yield* fixture()
+        yield* populate
+        let rejectRefreshedCatalog = trigger === "overflow"
+        // A non-additive estimator demonstrates why refreshed requests need a full capacity check.
+        const { llm, loop, sessions, requests, meter } = yield* open({
+          estimate: (text) =>
+            rejectRefreshedCatalog && text.includes("<history-summary>") && text.includes("Available skill:")
+              ? 20000
+              : Buffer.byteLength(text) / 4
+        })
+        let summaries = 0
+        const prompts: Array<Prompt.Prompt> = []
+        const provider = yield* LanguageModel.make({
+          generateText: () =>
+            Effect.sync(() => {
+              summaries++
+              return [{ type: "text", text: "Earlier evidence retained." }, {
+                type: "finish",
+                reason: "stop",
+                usage: { inputTokens: {}, outputTokens: {} }
+              }]
+            }),
+          streamText: ({ prompt }) =>
+            modelStream(Effect.gen(function*() {
+              prompts.push(prompt)
+              if (trigger === "overflow" && prompts.length === 2) {
+                return yield* new AiError.AiError({
+                  module: "test",
+                  method: "streamText",
+                  reason: new AiError.InvalidRequestError({
+                    metadata: { test: { errorCode: "context_length_exceeded" } }
+                  })
+                })
+              }
+              return [{ type: "text-delta", id: "answer", delta: "Done" }]
+            }))
+        })
+        yield* llm.registerProvider(model("large").providerId, () => Effect.succeed(provider), {
+          models: [{ id: model("large").id, maxInputTokens: 10000 }, { id: model("small").id, maxInputTokens: 1600 }]
+        })
+        const session = yield* sessions.create
+        yield* loop.runTurn({
+          session,
+          model: model("large"),
+          text: "Earlier evidence. " + "payload ".repeat(trigger === "proactive" ? 1000 : 50)
+        })
+        const initial = yield* catalog(session)
+        expect(names(initial).length).toBeGreaterThan(10)
+        yield* loop.runTurn({ session, model: model(trigger === "proactive" ? "small" : "large"), text: "Continue" })
+        expect(summaries).toBe(1)
+        expect(prompts).toHaveLength(trigger === "proactive" ? 2 : 3)
+        const last = prompts.at(-1)!
+        expect(JSON.stringify(last)).toContain("Earlier evidence retained.")
+        const request = requests.at(-1)!
+        expect((yield* meter.measure({ ...request, prompt: last })).total).toBeLessThanOrEqual(
+          request.view.capacity.available
+        )
+        const visible = yield* catalog(session)
+        const allCatalog = (yield* session.history).filter((event) =>
+          event.kind === "context" && event.source === "skill-catalog"
+        )
+        expect((yield* session.records).filter(({ type }) => type === compactionRecord)).toHaveLength(1)
+        if (trigger === "proactive") {
+          expect(visible).toHaveLength(1)
+          expect(names(visible).length).toBeGreaterThan(0)
+          expect(names(visible).length).toBeLessThan(names(initial).length)
+          expect(yield* cost(visible, request.view)).toBeLessThanOrEqual(32)
+          expect(allCatalog).toHaveLength(2)
+        } else {
+          expect(visible).toEqual([])
+          expect(allCatalog).toEqual(initial)
+          expect(JSON.stringify(last)).not.toContain("Available skill:")
+          rejectRefreshedCatalog = false
+          yield* loop.runTurn({ session, model: model("large"), text: "Again" })
+          const rebuilt = yield* catalog(session)
+          expect(names(rebuilt)).toEqual(names(initial))
+          expect(yield* cost(rebuilt, requests.at(-1)!.view)).toBeLessThanOrEqual(200)
+        }
+      })),
+    15000
+  )
+}
