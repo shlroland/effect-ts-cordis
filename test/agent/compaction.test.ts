@@ -90,6 +90,7 @@ const setup = Effect.fnUntraced(function*(overrides: Partial<CompactionOptions> 
   ))
   return {
     events: launched.events,
+    contexts: yield* launched.registry.get(ContextMessages),
     session: yield* (yield* launched.registry.get(SessionManager)).create,
     compact: yield* launched.registry.get(ContextCompaction),
     llm: yield* launched.registry.get(Llm),
@@ -638,6 +639,59 @@ test("overflow recovery retries the same step once without duplicating the input
     expect((yield* session.history).filter((e) => e.kind === "user" && e.text === "Continue")).toHaveLength(1)
   })))
 })
+
+for (const trigger of ["proactive", "overflow"] as const) {
+  test(`automatic ${trigger} compaction checks refreshed context before persisting optional updates`, async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { session, contexts, llm, loop } = yield* setup({
+        automatic: { contextWindow: 5000, outputReserve: 0, safetyMargin: 0 },
+        summaryWindow: 16000
+      })
+      yield* addTurn(session, "old".repeat(trigger === "proactive" ? 4000 : 100))
+      yield* addTurn(session, "Keep")
+      yield* contexts.register({
+        name: "catalog",
+        order: 1,
+        plan: ({ history }) => {
+          const changed = history.some((event) => event.kind === "user" && event.text.startsWith("<history-summary>"))
+          const entries = changed ? new Map([["b", "Deferred " + "X".repeat(24000)]]) : new Map([["a", "Catalog A"]])
+          return Effect.succeed({ eligible: new Set(entries.keys()), entries })
+        }
+      })
+      let summaries = 0
+      const summary = yield* summaryModel("Earlier work", () => {
+        summaries++
+      })
+      yield* llm.registerProvider(summaryId, () => Effect.succeed(summary))
+      let calls = 0
+      const main = yield* makeModel({
+        generateText: ({ prompt }) =>
+          Effect.gen(function*() {
+            calls++
+            if (trigger === "overflow" && calls === 1) {
+              return yield* new AiError.AiError({
+                module: "test",
+                method: "generateText",
+                reason: new AiError.InvalidRequestError({
+                  metadata: { test: { errorCode: "context_length_exceeded" } }
+                })
+              })
+            }
+            expect(JSON.stringify(prompt)).toContain("Earlier work")
+            expect(JSON.stringify(prompt)).toContain("no longer applies")
+            expect(JSON.stringify(prompt)).not.toContain("Deferred")
+            return [{ type: "text", text: "Done" }]
+          })
+      })
+      yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
+      expect(yield* loop.runTurn({ ...selection, session, text: "Continue" })).toBe("Done")
+      expect(summaries).toBe(1)
+      expect(calls).toBe(trigger === "proactive" ? 1 : 2)
+      const messages = (yield* session.history).filter((event) => event.kind === "context")
+      expect(messages.map(({ text }) => text)).toEqual(["Catalog A", "Context for \"a\" no longer applies."])
+    })))
+  })
+}
 
 test("cancellation releases the turn permit and leaves the original context", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {

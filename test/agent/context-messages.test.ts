@@ -180,6 +180,72 @@ test("a refresh reconciles providers but leaves later notices queued for the nex
     })).pipe(Effect.provide(layer))
   ))
 
+test("checked refresh commits only the accepted candidate from a single provider plan", () =>
+  Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { contexts, session, events, run, requests } = yield* setup()
+      let entries = new Map([["a", "A"]])
+      let required = new Map<string, string>()
+      let plans = 0
+      yield* contexts.register({
+        name: "catalog",
+        order: 1,
+        plan: () =>
+          Effect.sync(() => {
+            plans++
+            return { eligible: new Set(entries.keys()), entries }
+          })
+      })
+      yield* contexts.register({ name: "rules", order: 2, prepare: () => Effect.succeed(required) })
+      yield* events.on(
+        "etsc/agent/pre-step",
+        Effect.fnUntraced(function*(step) {
+          expect(plans).toBe(1)
+          entries = new Map([["b", "Deferred B"]])
+          required = new Map([["rule", "Required rule"]])
+          yield* session.enqueueContext({ source: "notice", text: "delayed" })
+          const candidates: Array<string> = []
+          const accepted = yield* step.refreshRequestChecked!((request) =>
+            Effect.sync(() => {
+              const prompt = JSON.stringify(request.prompt)
+              candidates.push(prompt)
+              return !prompt.includes("Deferred B")
+            })
+          )
+          expect(plans).toBe(2)
+          expect(candidates).toHaveLength(2)
+          expect(candidates[0]).toContain("Deferred B")
+          for (const candidate of candidates) {
+            expect(candidate).toContain("no longer applies")
+            expect(candidate).toContain("Required rule")
+            expect(candidate).not.toContain("delayed")
+          }
+          expect(accepted).toBe(step.request)
+          const before = yield* session.history
+          required = new Map([["rule", "Another rule"]])
+          expect(yield* step.refreshRequestChecked!(() => Effect.succeed(false))).toBeUndefined()
+          expect(plans).toBe(3)
+          expect(step.request).toBe(accepted!)
+          expect(yield* session.history).toEqual(before)
+          required = new Map([["rule", "Required rule"]])
+        }),
+        { once: true }
+      )
+      yield* run()
+      expect(texts(yield* session.history)).toEqual(["A", "Context for \"a\" no longer applies.", "Required rule"])
+      expect(JSON.stringify(requests[0])).not.toContain("Deferred B")
+      yield* run()
+      expect(texts(yield* session.history)).toEqual([
+        "A",
+        "Context for \"a\" no longer applies.",
+        "Required rule",
+        "Deferred B",
+        "delayed"
+      ])
+      expect(requests[0]).toEqual(requests[1]?.slice(0, requests[0]?.length))
+    })).pipe(Effect.provide(layer))
+  ))
+
 test("a failed batch write keeps notices and a concurrent enqueue is acknowledged by the next commit", () =>
   Effect.runPromise(
     Effect.scoped(Effect.gen(function*() {

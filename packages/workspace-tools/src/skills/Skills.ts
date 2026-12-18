@@ -5,7 +5,7 @@ import { Buffer } from "node:buffer"
 import { Workspace } from "../workspace/Workspace.ts"
 import { makeSkillCatalog, type SkillMetadata, SkillsOptions } from "./SkillCatalog.ts"
 
-import { renderSkillChange, skillInstructions } from "./SkillInstructions.ts"
+import { planSkillInstructions, renderSkillChange, skillInstructions } from "./SkillInstructions.ts"
 
 export type { SkillMetadata, SkillsOptions } from "./SkillCatalog.ts"
 
@@ -43,20 +43,31 @@ export const plugin = (entry: { readonly config?: unknown }) =>
     // Policy plugins can be mounted or replaced after discovery. Budget only visible entries.
     let previous: ReadonlyArray<SkillMetadata> = []
     let summaries = skillInstructions([])
+    const visibleSkills = () => permitted.filter(({ name }) => tools.visible("skill", name))
     const current = () => {
-      const visible = permitted.filter(({ name }) => tools.visible("skill", name))
+      const visible = visibleSkills()
       if (visible.length !== previous.length || visible.some((skill, i) => skill !== previous[i])) {
         previous = visible
         summaries = skillInstructions(visible, options.maxCatalogBytes)
       }
       return summaries
     }
-    yield* contexts.register({
-      name: "skill-catalog",
-      order: 15,
-      prepare: () => Effect.sync(() => current().entries),
-      render: renderSkillChange
-    })
+    yield* contexts.register(
+      options.dynamicCatalogBudget === true
+        ? {
+          name: "skill-catalog",
+          order: 15,
+          plan: (context, previous) =>
+            planSkillInstructions(visibleSkills(), context, previous, options.maxCatalogBytes),
+          render: renderSkillChange
+        }
+        : {
+          name: "skill-catalog",
+          order: 15,
+          prepare: () => Effect.sync(() => current().entries),
+          render: renderSkillChange
+        }
+    )
     if (permitted.length > 0) {
       yield* tools.register(makeTool({
         name: "skill",
@@ -100,6 +111,7 @@ export const plugin = (entry: { readonly config?: unknown }) =>
     return Skills.of({
       catalog,
       get diagnostics() {
+        if (options.dynamicCatalogBudget === true) return diagnostics
         const { omitted } = current()
         return omitted
           ? [...diagnostics, `Omitted ${omitted} skill summaries from context: maxCatalogBytes exceeded`]

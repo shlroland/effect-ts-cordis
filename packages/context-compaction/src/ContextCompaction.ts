@@ -406,6 +406,14 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
       const capacityFor = (step: ModelStep) =>
         step.llm === llm && step.budget?.policy === policy ? step.budget.view.capacity : undefined
 
+      const refreshFits = Effect.fnUntraced(function*(step: ModelStep, available: number, useBaseline: boolean) {
+        const fits = (request: LlmRequest, baseline: UsageBaseline | undefined) =>
+          requestSize(request, useBaseline ? baseline : undefined).pipe(Effect.map((size) => size <= available))
+        if (step.refreshRequestChecked) return (yield* step.refreshRequestChecked(fits)) !== undefined
+        const request = yield* step.refreshRequest
+        return yield* fits(request, step.previousUsage)
+      })
+
       yield* events.on(
         AgentEvents.PreStep,
         Effect.fnUntraced(function*(step) {
@@ -424,11 +432,8 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
               message: result.failure.message
             })
           }
-          const request = yield* step.refreshRequest
-          const baseline = Result.isSuccess(result) && result.success.kind === "committed"
-            ? undefined
-            : step.previousUsage
-          if ((yield* requestSize(request, baseline)) > available) {
+          const useBaseline = !(Result.isSuccess(result) && result.success.kind === "committed")
+          if (!(yield* refreshFits(step, available, useBaseline))) {
             return yield* new AgentLoopError({
               message: Result.isFailure(result) ? result.failure.message : "Context remains over budget",
               reason: "context-overflow"
@@ -454,8 +459,7 @@ const makePlugin = (loadOptions: Effect.Effect<typeof CompactionConfig.Type, Sch
             )
           )
           if (result.kind !== "committed") return
-          const request = yield* step.refreshRequest
-          if ((yield* requestSize(request)) <= available) return "retry"
+          if (yield* refreshFits(step, available, false)) return "retry"
         })
       )
       yield* ContextBudgets.register(llm, policy)

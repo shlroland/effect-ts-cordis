@@ -3,15 +3,27 @@ import { type EventFeed, Events } from "@etsc/event"
 import * as Uuid from "@etsc/shared/Uuid"
 import { Cause, Context, Effect, Exit, Option, Result, Schema, Semaphore, Stream } from "effect"
 import { Prompt } from "effect/ai"
-import { AgentEvents, type ModelRequestError, type ModelStep, type StepDecision } from "./AgentLoopEvents.ts"
+import {
+  AgentEvents,
+  type ModelRequestError,
+  type ModelStep,
+  type RequestCapacityCheck,
+  type StepDecision
+} from "./AgentLoopEvents.ts"
 import { type PromptSources, renderPrompt } from "./AgentPrompt.ts"
 import * as ContextBudgets from "./ContextBudgets.ts"
-import { ContextMessages, contextMessagesPlugin } from "./ContextMessages.ts"
+import {
+  ContextMessages,
+  contextMessagesPlugin,
+  type ContextPreparation,
+  type PrepareContext
+} from "./ContextMessages.ts"
 import { Llm, LlmError, type LlmRequest, ModelLimitReason } from "./Llm.ts"
 import type * as Model from "./Model.ts"
 import { type ProviderUsage, providerUsage, requestPrefix } from "./ProviderUsage.ts"
 import type { RuntimeEvent } from "./RuntimeEvent.ts"
 import {
+  type ContextMessage,
   type Session,
   type SessionError,
   type SessionEvent,
@@ -93,47 +105,64 @@ export const agentLoopPlugin = () =>
         { text: yield* systemPrompt.assemble(context), sections: [] }
       const stepTools = yield* tools.snapshot
       const segmentId = session.timeline?.segmentId ? yield* session.timeline.segmentId : undefined
-      const buildRequest = Effect.fnUntraced(function*(drain: boolean) {
+      const prepareRequest = Effect.fnUntraced(function*(drain: boolean) {
         const projection = session.contextProjection ? yield* session.contextProjection : undefined
         const history = projection?.history ?? (yield* session.contextHistory)
-        const messages = yield* contextMessages.prepare({
+        const context: PrepareContext = {
           sessionId: session.id,
           history,
           ...(budget === undefined ? {} : { budget: budget.view }),
           ...(drain ? { inputs } : {})
-        })
-        const committed = yield* session.commitContext(messages, { drain })
+        }
+        let plan: ContextPreparation
+        if (contextMessages.preparePlan) {
+          plan = yield* contextMessages.preparePlan(context)
+        } else {
+          const messages = yield* contextMessages.prepare(context)
+          plan = { messages, required: messages }
+        }
         const last = history.findLast((event) => event.kind === "assistant")
         const previousUsage = segmentId !== undefined && last?.usage && !last.interrupted
           ? { segmentId, usage: last.usage }
           : undefined
-        const entries = [...history, ...committed]
-        return (previews?: ReadonlyMap<number, Schema.Json>) => {
-          const rendered = renderPrompt(entries, projection?.summary, projection?.resultSeqs, previews)
-          const prompt = instructions.text === ""
-            ? rendered.prompt
-            : Prompt.prependSystem(rendered.prompt, instructions.text)
-          const first = prompt.content[0]
-          const sources: PromptSources = {
-            parts: rendered.parts,
-            resultSeqs: rendered.resultSeqs,
-            ...(first?.role === "system" ? { system: { message: first, sections: instructions.sections } } : {})
+        const assemble =
+          (committed: ReadonlyArray<ContextMessage>) => (previews?: ReadonlyMap<number, Schema.Json>) => {
+            const entries = [...history, ...committed]
+            const rendered = renderPrompt(entries, projection?.summary, projection?.resultSeqs, previews)
+            const prompt = instructions.text === ""
+              ? rendered.prompt
+              : Prompt.prependSystem(rendered.prompt, instructions.text)
+            const first = prompt.content[0]
+            const sources: PromptSources = {
+              parts: rendered.parts,
+              resultSeqs: rendered.resultSeqs,
+              ...(first?.role === "system" ? { system: { message: first, sections: instructions.sections } } : {})
+            }
+            const request: LlmRequest = {
+              model,
+              prompt,
+              tools: stepTools.definitions,
+              ...(budget === undefined ? {} : { expectedCatalog: budget.catalog }),
+              ...(maxOutputTokens === undefined ? {} : { maxOutputTokens })
+            }
+            return { request, previousUsage, sources }
           }
-          const request: LlmRequest = {
-            model,
-            prompt,
-            tools: stepTools.definitions,
-            ...(budget === undefined ? {} : { expectedCatalog: budget.catalog }),
-            ...(maxOutputTokens === undefined ? {} : { maxOutputTokens })
-          }
-          return { request, previousUsage, sources }
-        }
+        return { plan, assemble }
+      })
+      const buildRequest = Effect.fnUntraced(function*(drain: boolean) {
+        const prepared = yield* prepareRequest(drain)
+        return prepared.assemble(yield* session.commitContext(prepared.plan.messages, { drain }))
       })
       let assemble = yield* buildRequest(true)
       let previews: ReadonlyMap<number, Schema.Json> | undefined
       let current = assemble()
       let expectedCatalog: Model.Catalog | undefined = budget?.catalog
       const refresh = yield* Semaphore.make(1)
+      const applyRefresh = (next: typeof assemble) => {
+        assemble = next
+        current = assemble(previews)
+        return current.request
+      }
       const modelStep: ModelStep = {
         session,
         llm,
@@ -159,12 +188,24 @@ export const agentLoopPlugin = () =>
             return current.request
           })),
         refreshRequest: refresh.withPermit(
-          buildRequest(false).pipe(Effect.map((next) => {
-            assemble = next
-            current = assemble(previews)
-            return current.request
+          buildRequest(false).pipe(Effect.map(applyRefresh))
+        ),
+        refreshRequestChecked: (check: RequestCapacityCheck) =>
+          refresh.withPermit(Effect.gen(function*() {
+            const prepared = yield* prepareRequest(false)
+            let messages = prepared.plan.messages
+            const checkMessages = (candidate: ReadonlyArray<ContextMessage>) => {
+              const request = prepared.assemble(candidate)(previews)
+              return check(request.request, request.previousUsage)
+            }
+            if (!(yield* checkMessages(messages))) {
+              const required = prepared.plan.required
+              if (required.length === messages.length || !(yield* checkMessages(required))) return
+              messages = required
+            }
+            const committed = yield* session.commitContext(messages, { drain: false })
+            return applyRefresh(prepared.assemble(committed))
           }))
-        )
       }
       yield* events.serial(AgentEvents.PreStep, modelStep)
       const batch = yield* stepTools.makeBatch<SessionError>()

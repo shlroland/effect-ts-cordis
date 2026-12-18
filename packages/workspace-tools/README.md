@@ -86,7 +86,9 @@ The first valid definition of each name wins. The nearest workspace directory ta
 
 Both paths load the current body on demand. Resolve relative resources such as `references/checklist.md` against `baseDir` and use the ordinary file tools to access them. Loading a skill never runs scripts or changes permissions. The plugin ignores `allowed-tools`. Enable discovery only for trusted sources.
 
-The default `maxFileBytes` is 65536 for the entire file. Set `maxCatalogBytes` to cap the sorted model catalog in UTF-8 bytes after filtering denied entries. An entry that does not fit remains available for explicit invocation if allowed. An empty model catalog registers no tool.
+The default `maxFileBytes` is 65536 for the entire file. Set `maxCatalogBytes` to cap the sorted model catalog in UTF-8 bytes after filtering denied entries. Both invocation paths remain available for omitted entries subject to their respective permissions.
+
+Set `config.dynamicCatalogBudget = true` to share the agent's step budget. The default is false. With a budget snapshot, Skills use 2% of the effective input capacity, rounded down, subject to `maxCatalogBytes`. Byte-based snapshots and steps without a snapshot use a 32768-byte ceiling unless configured otherwise. Each preparation counts the catalog messages still visible in the session, including withdrawals, and preserves the published description allocations. Deletions, permission changes and disabling autoinvocation withdraw the applicable summaries even when the remaining allowance is zero. Compaction releases the allowance for catalog messages removed from the projection. The dynamic mode reports discovery diagnostics through `Skills.diagnostics` and may include an omission notice in the initial or rebuilt catalog when space permits.
 
 ## Permission targets
 

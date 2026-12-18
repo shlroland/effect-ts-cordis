@@ -15,6 +15,11 @@ export interface UsageBaseline {
   readonly usage: ProviderUsage
 }
 
+export type RequestCapacityCheck = (
+  request: LlmRequest,
+  baseline: UsageBaseline | undefined
+) => Effect.Effect<boolean, SessionError>
+
 export interface ModelStep {
   readonly session: Session
   readonly llm: typeof Llm.Service
@@ -30,6 +35,8 @@ export interface ModelStep {
   readonly previousUsage?: UsageBaseline | undefined
   /** Re-read the Session projection with the step's original system prompt and tool snapshot. */
   readonly refreshRequest: Effect.Effect<LlmRequest, SessionError>
+  /** Check prospective requests before committing refreshed context. Undefined means neither candidate fits. */
+  readonly refreshRequestChecked?: (check: RequestCapacityCheck) => Effect.Effect<LlmRequest | undefined, SessionError>
 }
 
 export interface CompletedStep {

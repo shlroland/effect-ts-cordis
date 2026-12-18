@@ -61,7 +61,8 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 - [B2.3](CONTEXT-BUDGET-RESEARCH.md#b23-验收) 已完成统一容量模块验收。1,378 组容量计算（含错误结果）和 18 组 C7 离线任务均与 M3.3 基线一致。
 - [B3 设计](CONTEXT-BUDGET-RESEARCH.md#b3-skill-目录使用请求级预算) 已细化为请求预算快照、目录渲染及可见历史增量三个实施阶段。B4 负责增量、模型切换、压缩恢复和长任务的综合验收。
 - [B3.1](CONTEXT-BUDGET-RESEARCH.md#b31-在组装请求前解析容量) 已接入请求级容量快照，自动压缩和 ContextMessages 使用同一步解析结果。
-- [B3.2](CONTEXT-BUDGET-RESEARCH.md#b32-目录配额和渲染) 已实现 Skill 目录配额、名称优先降级和实际正文计量。B3.3 接入可见历史的余额及增量，并开放动态配置。
+- [B3.2](CONTEXT-BUDGET-RESEARCH.md#b32-目录配额和渲染) 已实现 Skill 目录配额、名称优先降级和实际正文计量。
+- [B3.3](CONTEXT-BUDGET-RESEARCH.md#b33-可见历史增量和压缩刷新) 已实现可见历史余额、增量规划、压缩后完整请求试算，并开放 `dynamicCatalogBudget`。下一步进行 B4 综合离线验收。
 
 ## read：已要求实现的近期特性
 

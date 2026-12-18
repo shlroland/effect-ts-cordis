@@ -1,11 +1,15 @@
 import {
   AgentLoop,
   type AgentLoopEvents,
+  type ContextBudgets,
+  type ContextMessage,
   ContextMessages,
   Llm,
   memorySessionPersistencePlugin,
   Model,
   plugin as agentRuntimePlugin,
+  renderContextText,
+  type SessionEvent,
   SessionManager,
   ToolError,
   type ToolEvents,
@@ -18,6 +22,7 @@ import { Skills, type SkillsOptions, skillsPlugin, workspacePlugin, workspaceToo
 import { expect, test } from "bun:test"
 import { Effect, FileSystem } from "effect"
 import { LanguageModel, type Prompt } from "effect/ai"
+import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { layer } from "../../packages/loader/src/Live.ts"
 import { modelStream } from "../agent/model-stream.ts"
@@ -384,6 +389,171 @@ test("catalog updates only changed summaries and rebuilds when the baseline leav
       const rebuilt = yield* next.contexts.prepare({ sessionId, history: [] })
       expect(rebuilt[0]?.text).toContain("Use c for review.")
       expect(yield* next.contexts.prepare({ sessionId: "two", history: [] })).toEqual(rebuilt)
+    })).pipe(Effect.provide(layer))
+  ))
+
+const byteBudget = (quota: number): ContextBudgets.PrepareBudget => ({
+  capacity: { unit: "bytes", contextWindow: quota * 50, outputReserve: 0, safetyMargin: 0, available: quota * 50 },
+  estimateText: (text) => Effect.succeed(Buffer.byteLength(text))
+})
+
+test("dynamic catalogs recover legacy versions, spend exact historical balances and withdraw at zero balance", () =>
+  Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { write, launch, fs } = yield* fixture()
+      const dir = yield* write(".agents/skills/a", skill("a", "A"))
+      const legacy = yield* launch()
+      const history = yield* legacy.contexts.prepare({ sessionId: "one", history: [] })
+      const expectedB = "Available skill: {\"name\":\"b\",\"description\":\"Use b for review.\"}"
+      const quota = Buffer.byteLength(renderContextText(history[0]!.text)) + 1 +
+        Buffer.byteLength(renderContextText(expectedB))
+      const prepare = (history: ReadonlyArray<SessionEvent>, available = quota) => ({
+        sessionId: "one",
+        history,
+        budget: byteBudget(available)
+      })
+      yield* write(".agents/skills/b", skill("b", "B"))
+      const next = yield* launch({ dynamicCatalogBudget: true })
+      const update = yield* next.contexts.prepare(prepare(history))
+      expect(update.map(({ text }) => text)).toEqual([expectedB])
+      expect(update[0]?.metadata).toMatchObject({ changes: [{ path: "b", text: expectedB }] })
+      const batch = [{ kind: "context-batch", messages: [history[0]!, update[0]!] }] as const
+      yield* write(".agents/skills/c", skill("c", "C"))
+      const added = yield* launch({ dynamicCatalogBudget: true })
+      expect(yield* added.contexts.prepare(prepare(batch))).toEqual([])
+      expect(yield* added.contexts.prepare(prepare(batch, 0))).toEqual([])
+      expect(yield* added.tools.execute("skill", { name: "c" })).toMatchObject({ content: "C" })
+      expect(yield* added.contexts.prepare({ ...prepare(batch, 0), inputs: ["/skill:c"] })).toMatchObject([
+        { delivery: "once", text: expect.stringContaining("C") }
+      ])
+      yield* fs.remove(dir, { recursive: true })
+      yield* write(".agents/skills/b", skill("b", "B", "metadata:\n  opencode/autoinvoke: false\n"))
+      const removed = yield* launch({ dynamicCatalogBudget: true })
+      const withdrawals = yield* removed.contexts.preparePlan!(prepare(batch, 0))
+      expect(withdrawals.messages).toEqual(withdrawals.required)
+      expect(withdrawals.messages[0]?.text).toContain("Skill \"a\" is no longer listed")
+      expect(withdrawals.messages[0]?.text).toContain("Skill \"b\" is no longer listed")
+      expect(yield* removed.contexts.prepare(prepare([...batch, ...withdrawals.messages]))).toEqual([])
+      expect((yield* removed.contexts.prepare(prepare([])))[0]?.text).toContain("\"name\":\"c\"")
+    })).pipe(Effect.provide(layer))
+  ))
+
+test("dynamic catalogs keep published descriptions and recheck current visibility before planning updates", () =>
+  Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { write, launch } = yield* fixture()
+      const long = "Review TypeScript and 中文. ".repeat(15)
+      yield* write(".agents/skills/a", skill("a", "A").replace("Use a for review.", long))
+      yield* write(".agents/skills/b", skill("b", "B").replace("Use b for review.", long))
+      const original = yield* launch({ dynamicCatalogBudget: true })
+      const prepare = (history: ReadonlyArray<SessionEvent>, quota: number) => ({
+        sessionId: "one",
+        history,
+        budget: byteBudget(quota)
+      })
+      const history = yield* original.contexts.prepare(prepare([], 180))
+      expect(history[0]?.text).toContain("…")
+      expect(history[0]?.text).toContain("\"name\":\"a\"")
+      expect(history[0]?.text).toContain("\"name\":\"b\"")
+      yield* write(".agents/skills/c", skill("c", "C"))
+      const next = yield* launch({ dynamicCatalogBudget: true })
+      let denied = false
+      yield* next.tools.registerPolicy({
+        visible: (_action, resource) => !denied || resource !== "b",
+        authorize: () => Effect.void
+      })
+      const update = yield* next.contexts.prepare(prepare(history, 10000))
+      expect(update.map(({ text }) => text)).toEqual([
+        "Available skill: {\"name\":\"c\",\"description\":\"Use c for review.\"}"
+      ])
+      denied = true
+      const withdrawal = yield* next.contexts.prepare(prepare([...history, ...update], 0))
+      expect(withdrawal.map(({ text }) => text)).toEqual([
+        "Skill \"b\" is no longer listed. Disregard its earlier summary."
+      ])
+      expect(yield* next.contexts.prepare(prepare([...history, ...update, ...withdrawal], 10000))).toEqual([])
+      yield* write(".agents/skills/a", skill("a", "A").replace("Use a for review.", "X" + long.slice(1)))
+      const changed = yield* launch({ dynamicCatalogBudget: true })
+      const updatedHistory = [...history, ...update]
+      const historicalBytes = Buffer.byteLength(updatedHistory.map(({ text }) => renderContextText(text)).join("\n"))
+      const minimumReplacement = Buffer.byteLength(renderContextText(
+        "Replace the earlier summary for \"a\".\nAvailable skill: {\"name\":\"a\"}"
+      ))
+      expect(yield* changed.contexts.prepare(prepare(updatedHistory, historicalBytes + 1 + minimumReplacement)))
+        .toEqual([])
+      const replacement = yield* changed.contexts.prepare(prepare(updatedHistory, 10000))
+      expect(replacement[0]?.text).toContain("Replace the earlier summary for \"a\".")
+      const originalSummary = history[0]!.text.split("\n\n")[0]!
+      const replacedSummary = replacement[0]!.text.split("\n")[1]!
+      expect(replacedSummary).toBe(originalSummary.replace("Review", "Xeview"))
+    })).pipe(Effect.provide(layer))
+  ))
+
+test("dynamic catalog summaries survive JSONL replay and rebuild after compaction without changing the old prefix", () =>
+  Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { parent, root, cwd, write } = yield* fixture()
+      yield* write(".agents/skills/a", skill("a", "A"))
+      const prompts: Array<Prompt.Prompt["content"]> = []
+      const open = Effect.fnUntraced(function*(id?: string) {
+        const { registry, events } = yield* App.launch(Plugin.mergeAll(
+          jsonlSessionPersistencePlugin({ root: join(parent, "logs") }),
+          agentRuntimePlugin({ config: { systemPrompt: "Stable" } }),
+          workspacePlugin({ cwd, root }),
+          skillsPlugin({ dynamicCatalogBudget: true })
+        ))
+        const manager = yield* registry.get(SessionManager)
+        const session = yield* (id ? manager.resume(id) : manager.create)
+        const llm = yield* registry.get(Llm)
+        const model = yield* LanguageModel.make({
+          generateText: () => Effect.die("Expected streaming"),
+          streamText: ({ prompt }) =>
+            modelStream(Effect.sync(() => {
+              prompts.push(prompt.content)
+              return [{ type: "text-delta", id: "answer", delta: "Done" }]
+            }))
+        })
+        const ref = Model.make({ providerId: "test", id: "test" })
+        yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+        const loop = yield* registry.get(AgentLoop)
+        const run = loop.runTurn({ model: ref, session, text: "Continue" })
+        return { session, run, events: Events.typed<AgentLoopEvents>(events) }
+      })
+      const id = yield* Effect.scoped(Effect.gen(function*() {
+        const { session, run } = yield* open()
+        yield* run
+        return session.id
+      }))
+      yield* write(".agents/skills/b", skill("b", "B"))
+      const { session, run, events } = yield* open(id)
+      yield* run
+      yield* run
+      const catalog = (history: ReadonlyArray<SessionEvent>) =>
+        history.filter((event): event is ContextMessage => event.kind === "context" && event.source === "skill-catalog")
+      expect(catalog(yield* session.history)).toHaveLength(2)
+      expect(prompts[0]).toEqual(prompts[1]?.slice(0, prompts[0]?.length))
+      expect(prompts[1]).toEqual(prompts[2]?.slice(0, prompts[1]?.length))
+      const boundary = (yield* session.currentRecords).at(-1)!
+      yield* events.on(
+        "etsc/agent/pre-step",
+        Effect.fnUntraced(function*(step) {
+          const state = yield* session.historyState
+          yield* session.commitCompaction!(
+            { sessionId: session.id, segmentId: state.currentSegmentId, nextSeq: state.nextSeq },
+            { version: 1, operationId: randomUUID(), coversThrough: boundary.seq, summary: "Earlier work." }
+          )
+          const request = yield* step.refreshRequestChecked!(() => Effect.succeed(true))
+          expect(JSON.stringify(request?.prompt)).toContain("Use a for review.")
+          yield* step.refreshRequestChecked!(() => Effect.succeed(true))
+        }),
+        { once: true }
+      )
+      yield* run
+      const visible = catalog(yield* session.contextHistory)
+      expect(visible).toHaveLength(1)
+      expect(visible[0]?.text).toContain("\"name\":\"a\"")
+      expect(visible[0]?.text).toContain("\"name\":\"b\"")
+      expect(catalog(yield* session.history)).toHaveLength(3)
     })).pipe(Effect.provide(layer))
   ))
 

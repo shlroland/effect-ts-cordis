@@ -8,7 +8,8 @@ export const SkillsOptions = Schema.Struct({
   directories: Schema.optional(Schema.Array(Schema.NonEmptyString)),
   warnOnConflict: Schema.optional(Schema.Boolean),
   maxFileBytes: Schema.optional(PositiveInt),
-  maxCatalogBytes: Schema.optional(PositiveInt)
+  maxCatalogBytes: Schema.optional(PositiveInt),
+  dynamicCatalogBudget: Schema.optional(Schema.Boolean)
 })
 export type SkillsOptions = typeof SkillsOptions.Type
 

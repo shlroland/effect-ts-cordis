@@ -32,6 +32,7 @@ export {
   type CompletedStep,
   type ModelRequestError,
   type ModelStep,
+  type RequestCapacityCheck,
   type StepDecision,
   type UsageBaseline
 } from "./AgentLoopEvents.ts"
@@ -50,10 +51,15 @@ export * as ContextBudget from "./ContextBudget.ts"
 export * as ContextBudgets from "./ContextBudgets.ts"
 export {
   type ContextChange,
+  type ContextEntry,
   ContextMessages,
   contextMessagesPlugin,
+  type ContextPlan,
+  type ContextPreparation,
   type ContextProvider,
+  type ContextProviderState,
   type InputContextProvider,
+  type PlannedContextProvider,
   type PrepareContext
 } from "./ContextMessages.ts"
 export { type Inbox, type InboxTarget, makeInbox, type PendingMessage, PendingMessageId } from "./Inbox.ts"
