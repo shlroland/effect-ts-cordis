@@ -53,6 +53,11 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 - [M2.3](MODEL-PROVIDER-PLAN.md#m233-单次请求输出上限) 已将目录中的窗口和输入上限接入对话与摘要。运行时检查重绑，Responses 支持显式单次输出上限。
 - [M3](MODEL-PROVIDER-PLAN.md#m33-协议验收回归) 已完成 Responses 协议验收，覆盖出站参数、流式工具调用、非流式摘要、用量恢复、错误重试和取消。C7 的 18 组回放与 M1 基线逐组一致。
 
+## 统一上下文预算
+
+- [B1 调研](CONTEXT-BUDGET-RESEARCH.md) 已比较 Pi、OpenCode、DSH、Codex 的容量和目录配额，验证当前 Skill 目录大小及变更对前缀和历史累计开销的影响。
+- B2 抽出共用容量计算，B3 接入请求级目录配额，B4 验证增量、模型切换、压缩恢复和长任务。详细方案见 [实施建议](CONTEXT-BUDGET-RESEARCH.md#b2b4-实施建议)。
+
 ## read：已要求实现的近期特性
 
 最后一条相关指令是“把 read 的实现 stash 起来”。此处保留这一暂停实现的意图，不据此断言当前 worktree 或 stash 状态。
