@@ -110,7 +110,31 @@ test("reserves must leave positive input space in the effective window", async (
   }
 })
 
-test("shared capacity agrees with the existing compaction calculation", async () => {
+test("explicit token output caps fit within the reserved space, including an exact fit", async () => {
+  const capacity = await Effect.runPromise(ContextBudget.resolve({ contextWindow: 4096, outputReserve: 512 }))
+  for (const maxOutputTokens of [undefined, 1, 511, 512]) {
+    expect(await Effect.runPromise(ContextBudget.checkOutputReserve(capacity, maxOutputTokens))).toBeUndefined()
+  }
+  const failure = await Effect.runPromise(Effect.flip(ContextBudget.checkOutputReserve(capacity, 513)))
+  expect(failure).toMatchObject({
+    _tag: "ContextBudgetError",
+    message: "maxOutputTokens 513 exceeds the output reserve of 512"
+  })
+})
+
+test("zero token reserves and byte reserves preserve their distinct output cap semantics", async () => {
+  const budget = { contextWindow: 4096, outputReserve: 0 }
+  const tokens = await Effect.runPromise(ContextBudget.resolve(budget))
+  expect(await Effect.runPromise(ContextBudget.checkOutputReserve(tokens))).toBeUndefined()
+  expect(await Effect.runPromise(Effect.flip(ContextBudget.checkOutputReserve(tokens, 1)))).toMatchObject({
+    _tag: "ContextBudgetError",
+    message: "maxOutputTokens 1 exceeds the output reserve of 0"
+  })
+  const bytes = await Effect.runPromise(ContextBudget.resolve(budget, { unit: "bytes" }))
+  expect(await Effect.runPromise(ContextBudget.checkOutputReserve(bytes, 1024))).toBeUndefined()
+})
+
+test("compaction thresholds derive from the shared capacity through the existing public API", async () => {
   for (const unit of ["tokens", "bytes"] as const) {
     for (const model of [undefined, { id, contextWindow: 4096 }, { id, maxInputTokens: 1000 }]) {
       for (
@@ -123,8 +147,12 @@ test("shared capacity agrees with the existing compaction calculation", async ()
         const options = { unit, model }
         const capacity = await Effect.runPromise(ContextBudget.resolve(budget, options))
         const limits = await Effect.runPromise(inputLimits(budget, options))
-        expect(capacity.available).toBe(limits.available)
-        expect(capacity.safetyMargin).toBe(limits.margin)
+        expect(limits).toEqual({
+          available: capacity.available,
+          margin: capacity.safetyMargin,
+          threshold: capacity.available * 0.9,
+          target: Math.floor(capacity.available * 0.75)
+        })
       }
     }
   }

@@ -45,3 +45,15 @@ export const resolve = Effect.fnUntraced(function*(
   if (available <= 0) return yield* new ContextBudgetError({ message: "No input budget remains" })
   return { unit, contextWindow, outputReserve, safetyMargin, available }
 })
+
+/** Check that an explicit provider output cap fits the reserved token space. */
+export const checkOutputReserve = Effect.fnUntraced(function*(
+  capacity: InputCapacity,
+  maxOutputTokens?: number
+): Effect.fn.Return<void, ContextBudgetError> {
+  if (capacity.unit === "tokens" && maxOutputTokens !== undefined && maxOutputTokens > capacity.outputReserve) {
+    return yield* new ContextBudgetError({
+      message: `maxOutputTokens ${maxOutputTokens} exceeds the output reserve of ${capacity.outputReserve}`
+    })
+  }
+})

@@ -126,6 +126,10 @@ B2.1 已从 Runtime 根入口导出 [`ContextBudget`](../packages/agent-runtime/
 - 对话、摘要、手动和自动压缩都经过同一容量计算。沿用现有的 `step.pinCatalog`、摘要目录查询、注册身份检查及请求分派，后续 B3 再把预算准备提前到 ContextMessages 组装前。
 - TokenMeter 的请求和文本计量、Usage 前缀与历史写入接口继续按原有语义工作。宿主 TOML 和公开导入路径继续使用现有形式。
 
+B2.2 已完成上述迁移。`inputLimits` 调用共享的 `ContextBudget.resolve` 后按原公式计算压缩阈值和目标。实际请求的 `limitsFor` 使用同一容量值调用 `ContextBudget.checkOutputReserve`，并将输出预留冲突转换为携带 Provider 和 Model ID 的 SessionError。Token 模式允许显式上限恰好等于预留，零预留允许省略上限；字节模式的预留和 Provider Token 上限分开处理。原有 Llm 的输出能力校验仍适用于两种计量单位。
+
+新增 4 项测试，覆盖显式上限的精确边界、零预留、字节预算、手动压缩拒绝超额上限及保护原始历史、摘要配置启动时的校验。容量兼容用例同时验证公开的四个返回字段。容量、压缩、Llm、本地 Responses 和依赖边界的 125 项测试均通过。全仓检查通过，847 pass、14 skip、0 fail。B2.3 将逐组核对 C7 的请求和提交次数。
+
 #### B2.3 验收
 
 先用原有 capacity 用例验证迁移前后全量数值一致，并覆盖共用 API 返回的单位、有效窗口、预留和余量。重点验证无元数据、独立输入上限、明确零余量、非法预算和字节计量。随后复跑压缩及本地 Responses 用例，核对构造请求前的错误结果、模型重绑、摘要分块和溢出重试。最后逐组回放 C7，要求模型调用、工具执行和摘要提交次数与 M3.3 基线一致。

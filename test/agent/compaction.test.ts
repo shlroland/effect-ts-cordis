@@ -184,6 +184,31 @@ test("manual compaction checks both model budgets before sending any summary", a
   })))
 })
 
+test("manual compaction rejects an output cap above the reserve before spending a summary call", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { session, compact, llm } = yield* setup()
+    yield* addTurn(session, "A".repeat(1000))
+    yield* addTurn(session, "Keep")
+    const before = yield* session.records
+    const unexpected = () => Effect.die("unexpected model call")
+    yield* llm.registerProvider(selection.model.providerId, unexpected, { supportsMaxOutputTokens: true })
+    yield* llm.registerProvider(summaryId, unexpected)
+    const failure = yield* Effect.flip(compact.compact(session, { ...request, maxOutputTokens: 1001 }, budget))
+    expect(failure).toMatchObject({
+      _tag: "SessionError",
+      message: "maxOutputTokens 1001 exceeds the output reserve of 1000 for main/test"
+    })
+    expect(yield* session.records).toEqual(before)
+  })))
+})
+
+test("a summary output cap above the token reserve fails during plugin activation", async () => {
+  const failure = await Effect.runPromise(Effect.scoped(
+    Effect.flip(setup({ summaryMaxOutputTokens: options.summaryOutputReserve + 1 }))
+  ))
+  expect(failure).toMatchObject({ _tag: "ChildFailed", status: "Failed" })
+})
+
 test("byte budgets ignore token caps on both providers", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { session, loop, llm, compact } = yield* setup({
