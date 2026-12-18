@@ -5,6 +5,7 @@ import {
   type CompactionCommit,
   compactionCovers,
   type CompactionOutcome,
+  ContextBudget,
   Llm,
   type LlmRequest,
   Model,
@@ -23,12 +24,7 @@ import { Context, Effect, Fiber, Result, Schema, Struct } from "effect"
 import { Prompt } from "effect/ai"
 import { makePruner, minPreviewBytes } from "./ToolResultPruning.ts"
 
-const RequestBudget = Schema.Struct({
-  contextWindow: Schema.Number,
-  outputReserve: Schema.Number,
-  safetyMargin: Schema.optionalKey(Schema.Number)
-})
-export type RequestBudget = typeof RequestBudget.Type
+export type RequestBudget = ContextBudget.RequestBudget
 
 const CompactionConfig = Schema.Struct({
   provider: Schema.String,
@@ -42,7 +38,7 @@ const CompactionConfig = Schema.Struct({
   timeoutMs: Schema.optionalKey(Schema.Number),
   intraTurn: Schema.optionalKey(Schema.Boolean),
   toolResultPreviewBytes: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(minPreviewBytes))),
-  automatic: Schema.optionalKey(RequestBudget)
+  automatic: Schema.optionalKey(ContextBudget.RequestBudget)
 })
 export type CompactionOptions = typeof CompactionConfig.Type & TokenMeterOptions
 export const ContextCompaction = Plugin.service("@etsc/context-compaction/ContextCompaction")<{

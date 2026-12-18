@@ -97,7 +97,7 @@ export interface InputCapacity {
 }
 ```
 
-拟议调用方式如下。调用方传入已选模型的元数据及计量单位，`resolve` 通过 Effect 返回 `InputCapacity` 或类型化的 `ContextBudgetError`。输入值可以单独测试，解析过程无需注册服务或打开资源。
+调用方传入已选模型的元数据及计量单位，`resolve` 通过 Effect 返回 `InputCapacity` 或类型化的 `ContextBudgetError`。省略 options 时默认按 Token 解析。输入值可以单独测试，解析过程无需注册服务或打开资源。
 
 ```ts
 const capacity = yield * ContextBudget.resolve(budget, {
@@ -116,6 +116,8 @@ Token 模式按以下顺序计算。
 宿主窗口、预留和余量必须为非负安全整数，剩余输入必须大于零。无效模型声明沿用 Model.Info Schema 校验。未声明模型时使用宿主限制，字节单位使用宿主字节窗口。零余量和零输出预留在已有合法请求中继续有效。摘要配置自身的正整数校验由压缩保留。
 
 例如宿主窗口 16384，模型窗口 8192，独立输入上限 5000，宿主输出预留 512。有效窗口为 8192，默认余量为 410，剩余 7270，最终可用输入为 5000。ContextCompaction 会据此得到 4500 的触发阈值和 3750 的压缩目标。后续 Skills 可以使用 100 Token 作为该请求的试验目录配额。
+
+B2.1 已从 Runtime 根入口导出 [`ContextBudget`](../packages/agent-runtime/src/ContextBudget.ts)。使用 `Model.Info` 和 `Schema.Natural` 校验模型元数据及数值，ContextCompaction 的配置引用共享 Schema，TokenMeter 的 `EstimateUnit` 引用共享单位类型。新增的 [9 项测试](../test/agent/context-budget.test.ts)覆盖完整容量值、独立输入上限、字节模式、非法预算及耗尽窗口，其中 18 组有效配置与原有 `inputLimits` 的 available 和 margin 一致。B2.2 将迁移调用方并统一输出预留约束。
 
 #### B2.2 迁移已有消费者
 

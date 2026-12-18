@@ -1,4 +1,10 @@
-import { type LlmRequest, type PromptSources, requestPrefix, type UsageBaseline } from "@etsc/agent-runtime"
+import {
+  type ContextBudget,
+  type LlmRequest,
+  type PromptSources,
+  requestPrefix,
+  type UsageBaseline
+} from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Effect, Schema } from "effect"
 import type { TokenBreakdown, UsageItem } from "./Breakdown.ts"
@@ -16,7 +22,7 @@ export type TokenMeasurement =
     readonly total: number
   }
 
-export type EstimateUnit = "bytes" | "tokens"
+export type EstimateUnit = ContextBudget.Unit
 
 export interface TokenMeterOptions {
   /** Unit returned by a custom estimator. The built-in estimator returns approximate tokens. */

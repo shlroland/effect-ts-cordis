@@ -46,6 +46,7 @@ export {
 } from "./Agents.ts"
 export type { DshSession, DshSessionsOptions } from "./compat/CordisSessions.ts"
 export type { DshToolsOptions } from "./compat/CordisTools.ts"
+export * as ContextBudget from "./ContextBudget.ts"
 export {
   type ContextChange,
   ContextMessages,
