@@ -30,6 +30,12 @@ bun examples/long-task/Live.ts --live
 - `bun examples/long-task/ReserveTask.ts` 用离线模型实际执行 18 组任务。表中 `chunks` 和 `merges` 统计分块及合并调用，`commits` 统计写入会话的累计摘要，`over` 只在模拟模型报告输入量时有值。
 - `bun test test/agent/reserve*.test.ts` 检查前缀计量、对照数据和摘要后的工单号。
 
+## Skill 目录预算对照
+
+`bun --no-env-file examples/long-task/CatalogTask.ts` 在 8,192、16,384、32,768 三个主窗口分别运行静态和动态目录任务。使用 240 个合成 Skill、固定模型响应和本地模拟 Usage。报告记录初始目录名称数及估算开销、首个实际请求的展示数、主模型与摘要调用数、完整请求估算、模拟溢出与重试次数，以及原工单号和任务验收结果。容量拒绝发生在首个请求前时，首个发送名称数和请求数均为零。
+
+运行 `bun --no-env-file test test/agent/catalog-task.test.ts test/workspace-tools/catalog-budget.test.ts` 检查这些长任务和真实插件装配的目录行为。完整数据和模拟用量计算规则见 [B4.3](../../docs/CONTEXT-BUDGET-RESEARCH.md#b43-长任务对照与回归)。
+
 ## 测试
 
 `bun test test/agent/long-task*.test.ts` 覆盖证据遗漏、步数上限、Headless 中断与恢复、模型重试、请求上限及真实 Provider 的出站请求结构。HTTP 测试使用本地替身，不调用付费接口。实验结果见 [C4 记录](../../docs/LONG-TASK-VALIDATION-PLAN.md) 和 [C5 复验](../../docs/TOKEN-ESTIMATION-BIAS.md#c5-复验)。

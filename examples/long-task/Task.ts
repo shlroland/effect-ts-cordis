@@ -20,8 +20,9 @@ import { contextCompactionWithMeter } from "@etsc/context-compaction"
 import { App, Plugin } from "@etsc/core"
 import { jsonlSessionPersistencePlugin } from "@etsc/session-persistence-jsonl"
 import { TokenMeter, tokenMeterPlugin } from "@etsc/token-meter"
-import { workspaceToolsPlugin } from "@etsc/workspace-tools"
+import { skillsPlugin, workspacePlugin, workspaceToolsPlugin } from "@etsc/workspace-tools"
 import { Deferred, Effect, FileSystem, Result, Schema } from "effect"
+import { generatedSkills, writeCatalogSkill } from "./SkillCatalog.ts"
 
 export const lastPage = 16
 export const compactBudget = { contextWindow: 16384, outputReserve: 2048 } as const
@@ -87,7 +88,7 @@ export function toolActivity(records: ReadonlyArray<SessionRecord>) {
   }
 }
 
-export const fixture = Effect.fnUntraced(function*() {
+export const fixture = Effect.fnUntraced(function*(includeCatalog = false) {
   const fs = yield* FileSystem.FileSystem
   const root = yield* fs.makeTempDirectoryScoped()
   const cwd = `${root}/project`
@@ -103,6 +104,11 @@ export const fixture = Effect.fnUntraced(function*() {
     files.set(log(page), [...lines, `inspected=${page}`].join("\n"))
   }
   for (const [path, text] of files) yield* fs.writeFileString(`${cwd}/${path}`, text)
+  if (includeCatalog) {
+    yield* Effect.forEach(generatedSkills, ({ name, description }) => writeCatalogSkill(cwd, name, description), {
+      discard: true
+    })
+  }
   const host = yield* App.launch(workspaceToolsPlugin({ cwd }).pipe(Plugin.provide(toolsPlugin())))
   const native = yield* host.registry.get(Tools)
   const actions: Array<string> = []
@@ -168,7 +174,7 @@ export const fixture = Effect.fnUntraced(function*() {
     const edits = actions.filter((name) => name === "edit").length
     const checks = {
       files: changed.join() === "config.ts" && (yield* fs.readFileString(`${cwd}/config.ts`)) === expected &&
-        (yield* fs.readDirectory(cwd)).length === files.size,
+        (yield* fs.readDirectory(cwd)).length === files.size + (includeCatalog ? 1 : 0),
       once: edits === 1,
       verified: actions.includes("failed") && actions.indexOf("failed") < actions.indexOf("edit") &&
         actions.lastIndexOf("passed") > actions.indexOf("edit"),
@@ -179,7 +185,7 @@ export const fixture = Effect.fnUntraced(function*() {
     }
     return { checks, edits, success: Object.values(checks).every(Boolean) }
   })
-  return { root, ticket, register, grade, actions }
+  return { root, cwd, ticket, register, grade, actions }
 })
 
 export type Project = Effect.Success<ReturnType<typeof fixture>>
@@ -193,6 +199,8 @@ export interface Options {
   readonly maxSteps?: number
   readonly sessionId?: string
   readonly summaryWindow?: number
+  readonly mainWindow?: number
+  readonly skillCatalog?: "static" | "dynamic"
 }
 
 export const openTask = Effect.fnUntraced(function*(project: Project, provider: LlmProvider, options: Options) {
@@ -224,8 +232,15 @@ export const openTask = Effect.fnUntraced(function*(project: Project, provider: 
       keepRecentTurns: 0,
       intraTurn: mode === "compact",
       ...(mode === "original" ? {} : { toolResultPreviewBytes: 384 }),
-      automatic: mode === "original" ? { ...compactBudget, contextWindow: 131072 } : compactBudget
-    }).pipe(Plugin.provide(measurement))
+      automatic: {
+        ...compactBudget,
+        contextWindow: options.mainWindow ?? (mode === "original" ? 131072 : compactBudget.contextWindow)
+      }
+    }).pipe(Plugin.provide(measurement)),
+    ...(options.skillCatalog === undefined ? [] : [
+      workspacePlugin({ cwd: project.cwd, root: project.cwd }),
+      skillsPlugin({ dynamicCatalogBudget: options.skillCatalog === "dynamic" })
+    ])
   ))
   yield* project.register(yield* app.registry.get(Tools), options.reverseReads === true && !sessionId)
   const ref = Model.make({ providerId: "task", id: model })

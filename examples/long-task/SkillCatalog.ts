@@ -1,4 +1,5 @@
 import { Effect, FileSystem } from "effect"
+import type { Prompt } from "effect/ai"
 import { join } from "node:path"
 
 export const generatedSkills = Array.from({ length: 240 }, (_, index) => ({
@@ -9,6 +10,15 @@ export const generatedSkills = Array.from({ length: 240 }, (_, index) => ({
     "Inspect build logs and document the result. 中文校验🚀 ".repeat(6).trim()
   ][index % 3]!
 }))
+
+export const catalogTexts = (prompt: Prompt.Prompt) =>
+  prompt.content.flatMap((message) =>
+    message.role === "user"
+      ? message.content.flatMap((part) =>
+        part.type === "text" && part.text.startsWith("<context>\nAvailable skill: ") ? [part.text] : []
+      )
+      : []
+  )
 
 export const writeCatalogSkill = Effect.fnUntraced(function*(
   cwd: string,

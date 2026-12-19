@@ -65,6 +65,7 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 - [B3.3](CONTEXT-BUDGET-RESEARCH.md#b33-可见历史增量和压缩刷新) 已实现可见历史余额、增量规划、压缩后完整请求试算，并开放 `dynamicCatalogBudget`。下一步进行 B4 综合离线验收。
 - [B4.1](CONTEXT-BUDGET-RESEARCH.md#b41-容量模型切换及隔离) 已完成共享容量、模型切换、Session 隔离、字节计量和 Provider 重绑集成验收。
 - [B4.2](CONTEXT-BUDGET-RESEARCH.md#b42-大目录变更及压缩) 已完成 240 个 Skill 的目录变更、权限、JSONL 恢复、主动压缩和溢出刷新集成验收。
+- [B4.3](CONTEXT-BUDGET-RESEARCH.md#b43-长任务对照与回归) 已完成 6 组目录预算长任务对照和 C7 全部 18 组回归。动态目录在三个实验窗口均完成任务。上下文管理阶段完成，见[阶段总结](CONTEXT-MANAGEMENT-SUMMARY.md)。
 
 ## read：已要求实现的近期特性
 

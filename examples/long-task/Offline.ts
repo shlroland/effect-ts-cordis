@@ -1,8 +1,9 @@
-import { compactionRecord } from "@etsc/agent-runtime"
+import { compactionRecord, renderContextText, Tools } from "@etsc/agent-runtime"
 import { SummaryBudget } from "@etsc/context-compaction"
 import { layer } from "@etsc/loader"
 import { Console, Effect, Result, Stream } from "effect"
-import { LanguageModel, type Prompt } from "effect/ai"
+import { AiError, LanguageModel, type Prompt } from "effect/ai"
+import { catalogTexts } from "./SkillCatalog.ts"
 import { fixture, lastPage, openTask, type Options, task, toolActivity } from "./Task.ts"
 
 const usage = { inputTokens: {}, outputTokens: {} }
@@ -60,15 +61,20 @@ function simulatedInput(prompt: Prompt.Prompt, logCost: number) {
       part.type === "tool-result" && typeof part.result === "string" && part.result.includes("inspected=")
     )
   ).length
-  return 532 + logs * logCost
+  // Catalog cost is a separate synthetic assumption, not a measurement of provider tokens.
+  const directory = catalogTexts(prompt).join("\n")
+  return 532 + logs * logCost + Math.ceil(Buffer.byteLength(directory) / 3)
 }
 
-export function offline(omit = false, logCost?: number) {
+export function offline(omit = false, logCost?: number, inputLimit?: number) {
   const prompts: Array<Prompt.Prompt> = []
   const summaries: Array<string> = []
   const inputs: Array<number> = []
   const cuts: Array<number> = []
   const stages: Array<SummaryBudget["stage"]> = []
+  let rejected = 0
+  let retries = 0
+  let previousRejected = false
   const responses: Parameters<typeof LanguageModel.make>[0] = {
     generateText: ({ prompt }) =>
       Effect.map(SummaryBudget, (budget) => {
@@ -80,9 +86,22 @@ export function offline(omit = false, logCost?: number) {
       }),
     streamText: ({ prompt }) => {
       prompts.push(prompt)
-      const parts = decide(prompt)
+      if (previousRejected) retries++
+      previousRejected = false
       const total = logCost === undefined ? undefined : simulatedInput(prompt, logCost)
       if (total !== undefined) inputs.push(total)
+      if (inputLimit !== undefined && total !== undefined && total > inputLimit) {
+        rejected++
+        previousRejected = true
+        return Stream.fail(
+          new AiError.AiError({
+            module: "offline",
+            method: "streamText",
+            reason: new AiError.InvalidRequestError({ metadata: { test: { errorCode: "context_length_exceeded" } } })
+          })
+        )
+      }
+      const parts = decide(prompt)
       const reported = total === undefined ? usage : { inputTokens: { total }, outputTokens: {} }
       return Stream.fromIterable([
         ...parts,
@@ -90,20 +109,32 @@ export function offline(omit = false, logCost?: number) {
       ])
     }
   }
-  return { prompts, summaries, inputs, cuts, stages, responses, provider: () => LanguageModel.make(responses) }
+  return {
+    prompts,
+    summaries,
+    inputs,
+    cuts,
+    stages,
+    responses,
+    stats: () => ({ rejected, retries }),
+    provider: () => LanguageModel.make(responses)
+  }
 }
 
 export const runOffline = Effect.fn("longTask")(
-  function*(options: Options & { omit?: boolean; logCost?: number }) {
-    const project = yield* fixture()
-    const model = offline(options.omit, options.logCost)
-    const { agent } = yield* openTask(project, model.provider, { ...options, reverseReads: true })
+  function*(options: Options & { omit?: boolean; logCost?: number; inputLimit?: number }) {
+    const project = yield* fixture(options.skillCatalog !== undefined)
+    const model = offline(options.omit, options.logCost, options.inputLimit)
+    const { agent, app } = yield* openTask(project, model.provider, { ...options, reverseReads: true })
     const result = yield* agent.send(task).pipe(Effect.result)
     const reply = Result.isSuccess(result) ? result.success : ""
     const grade = yield* project.grade(reply)
     const records = yield* agent.session.records
     const commits = records.filter((r) => r.type === compactionRecord).length
     const outcome = Result.isFailure(result) ? result.failure.message : grade.success ? "completed" : "incomplete"
+    const initialCatalog = (yield* agent.session.history).find((event) =>
+      event.kind === "context" && event.source === "skill-catalog"
+    )
     const report = {
       outcome,
       ...grade,
@@ -114,6 +145,10 @@ export const runOffline = Effect.fn("longTask")(
     }
     return {
       report,
+      ...model.stats(),
+      model: agent.model,
+      tools: yield* (yield* app.registry.get(Tools)).list,
+      initialCatalog: initialCatalog?.kind === "context" ? renderContextText(initialCatalog.text) : "",
       prompts: model.prompts,
       inputs: model.inputs,
       stages: model.stages,
