@@ -14,9 +14,9 @@ const graph = workspaceToolsPlugin({ cwd: "/absolute/workspace" }).pipe(
 
 Launch the graph with `App.launch` in a Scope, supplying Effect `FileSystem` and `Path` services. Alternatively, load this package as a profile entry with `config.cwd` set to an absolute directory. Tools disappear when the plugin unloads.
 
-## Binding file tools to an Environment
+## Binding file and process tools to an Environment
 
-The standalone `{ cwd }` entry uses Local. To run files in a named environment, install a provider and use the following profile entries alongside Tools.
+The standalone `{ cwd }` entry uses Local. To run tools in a named environment, install a provider and use the following profile entries alongside Tools.
 
 ```toml
 [[plugins]]
@@ -34,11 +34,13 @@ id = "files"
 name = "@etsc/workspace-tools"
 ```
 
-Without its own cwd, the file plugin inherits Workspace's binding and root. Setting a tool cwd selects the standalone entry. **Include `environment = "bound"` on that entry whenever you supply a cwd for a bound environment.** For example, use `workspaceToolsPlugin({ environment: "bound", cwd: "/project/subdir" })`. Installing an Environment alone does not redirect legacy local entries. An explicit binding requires Environment and its workspace file capability. Missing services never trigger a Local retry.
+File, shell and search plugins inherit the Workspace binding and root when they omit cwd. Setting a tool cwd selects the standalone entry. **Include `environment = "bound"` on that entry whenever you supply a cwd for a bound environment.** For example, use `workspaceToolsPlugin({ environment: "bound", cwd: "/project/subdir" })`. Installing an Environment alone does not redirect legacy local entries. An explicit binding requires Environment and its workspace file capability. Missing services never trigger a Local retry.
 
-Read, write and edit share the binding used for permission checks. Grants include the binding identity. Edit supplies the original bytes as a commit condition. Local checks those bytes before rename and reports a conflict if the content changed. An independent writer can still race the final check. Direct writes replace content unconditionally.
+Read, write, edit, shell and search share the binding used for permission checks. Grants include the binding identity. Edit supplies the original bytes as a commit condition. Local checks those bytes before rename and reports a conflict if the content changed. An independent writer can still race the final check. Direct writes replace content unconditionally.
 
-Shell, search, Skills and instructions currently require a local workspace. They reject a shared bound Workspace pending migration. Do not mix standalone host tools with remote file tools if you need isolation. Local grants host access.
+Add `@etsc/workspace-tools/shell` and `@etsc/workspace-tools/search` as separate profile entries to enable processes. Shell requires merged output. Search requires split output. Each checks the selected provider at registration. The target environment resolves `shellPath`, `rgPath` and the working directory.
+
+Skills and instructions currently require a local workspace. They reject a shared bound Workspace pending migration. Do not mix standalone host tools with remote file tools if you need isolation. Local grants host access.
 
 ## Shared workspace and project instructions
 
@@ -128,7 +130,7 @@ Enable the [@etsc/agent-permissions plugin](../agent-permissions/README.md#tool-
 | `shell`           | `shell`  | Full command, with the canonical working directory included in the request and session grant |
 | `skill`, `/skill` | `skill`  | Skill name                                                                                   |
 
-A path outside the workspace root also requires `external_directory` for the same absolute target. A standalone tool configured with its own `cwd` uses that directory as the root. Configure search separately because an approved directory search can reveal matching lines from any included file. An approved command runs with host access. Use operating system isolation for untrusted processes. The policy controls tool dispatch and explicit skill expansion. Host-side discovery of configured instructions and skill metadata remains a trusted operation.
+A path outside the workspace root also requires `external_directory` for the same absolute target. A standalone tool configured with its own `cwd` uses that directory as the root. Configure search separately because an approved directory search can reveal matching lines from any included file. An approved Local command runs with host access. Use operating system isolation for untrusted processes. The policy controls tool dispatch and explicit skill expansion. Host-side discovery of configured instructions and skill metadata remains a trusted operation.
 
 ## File tools
 
@@ -154,7 +156,7 @@ All three tools use the existing Tools approval hooks. `write` and `edit` share 
 
 ## Search
 
-Enable `searchToolsPlugin({ cwd })` or add `@etsc/workspace-tools/search` as a profile entry. The plugin needs ripgrep on `PATH` or an absolute `config.rgPath`. An unavailable executable is reported when a search runs. Hosts using `App.launch` supply Effect `FileSystem`, `Path`, and `ChildProcessSpawner`. The Bun profile loader supplies them.
+Enable `searchToolsPlugin({ cwd })` or add `@etsc/workspace-tools/search` as a profile entry. The plugin needs ripgrep on `PATH` or an absolute `config.rgPath`. An unavailable executable is reported when a search runs. For Local execution, hosts using `App.launch` supply Effect `FileSystem`, `Path`, and `ChildProcessSpawner`. The Bun profile loader supplies them.
 
 `search({ pattern, path?, glob?, literal?, caseSensitive?, limit? })` searches an approved file or directory. `path` defaults to the configured workspace directory. Search uses ripgrep regular expressions by default. Set `literal: true` for exact text or `caseSensitive: false` to ignore case. Directory searches follow ripgrep's ignore rules, include hidden files, and exclude `.git`. An explicit `glob` can include files that ripgrep would ordinarily ignore.
 
@@ -162,10 +164,10 @@ Results contain `matches` with an absolute `path`, a 1-based `line`, and `text`.
 
 ## Shell
 
-Enable `shellToolsPlugin({ cwd })` alongside the file tools, or add `@etsc/workspace-tools/shell` as a profile entry with `config.cwd` set to an absolute directory. Hosts using `App.launch` directly supply Effect `Path` and `ChildProcessSpawner`. The Bun profile loader supplies both.
+Enable `shellToolsPlugin({ cwd })` alongside the file tools, or add `@etsc/workspace-tools/shell` as a profile entry with `config.cwd` set to an absolute directory. Supply a host `FileSystem` for temporary logs. Local execution also uses `Path` and `ChildProcessSpawner`. The Bun profile loader supplies these services.
 
-`shell({ command, timeoutMs? })` runs an approved command in the configured `cwd`. The host can set an absolute `shellPath` for a shell that accepts `-c`, such as `/bin/bash`. The default is `/bin/sh` for macOS and Linux. The plugin also configures the default `timeoutMs` (120,000), `maxOutputBytes` (50 KiB), and `maxOutputLines` (2,000). The process runs with the host's filesystem and network permissions.
+`shell({ command, timeoutMs? })` runs an approved command in the configured `cwd`. The host can set an absolute `shellPath` for a shell that accepts `-c`, such as `/bin/bash`. The default is `/bin/sh` for macOS and Linux. The plugin also configures the default `timeoutMs` (120,000), `maxOutputBytes` (50 KiB), and `maxOutputLines` (2,000). Local processes run with the host's filesystem and network permissions.
 
-An exited command returns `status: "exited"` and `exitCode`, including when the exit code is nonzero. A timed-out command returns `status: "timed-out"`. Both report combined `output` and a `truncated` flag. The preview keeps the tail within both configured limits. When output exceeds either limit, `fullOutputPath` points to the complete captured log until the plugin unloads. A log write failure reports `fullOutputError` and still returns the preview. Timeouts and cancellation close the process scope before the call settles.
+An exited command returns `status: "exited"` and `exitCode`, including when the exit code is nonzero. A timed-out command returns `status: "timed-out"`. Both report combined `output` and a `truncated` flag. The preview keeps the tail within both configured limits. For Local and other bindings that share host paths, when output exceeds either limit, `fullOutputPath` points to the complete captured log until the plugin unloads. A log write failure reports `fullOutputError` and still returns the preview. Other bindings receive only the preview and truncation flag for captured output. Log paths and host write errors stay private. Timeouts and cancellation close the process scope before the call settles.
 
 Run `bun test test/workspace-tools` for integration checks through the public Tools API.

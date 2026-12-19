@@ -47,6 +47,7 @@ export const project = (provider: Provider) =>
 
 - Implement acquire with scoped cleanup for each resource. Release connections on scope close. Destroy only instances owned by the binding. The provider must enforce its own cleanup deadlines and handle uncertain remote state.
 - Provide target path rules, files.stat and files.open. Process support is optional. Advertise supported output modes and return the requested streams. The spawn scope owns the process even when the caller never invokes cancel.
+- Set `Driver.sharesHostPaths` only if the target can access host temporary logs at their original absolute paths and those paths may be disclosed to the model. Local enables this. Omit the flag for remote or isolated filesystems.
 - Report a lost acknowledgement with an EnvironmentError carrying reason UnknownOutcome and the supplied operationId. The binding never retries a command. Remote recovery, protocol design and isolation enforcement remain provider responsibilities.
 - Reacquiring the same id creates a fresh bindingId. Never transfer pending approvals or cached grants across bindings. The Environment service alone does not install a permission policy.
 

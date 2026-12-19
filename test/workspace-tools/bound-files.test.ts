@@ -1,11 +1,18 @@
 import { type PermissionTarget, Tools, toolsPlugin } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { App, Plugin } from "@etsc/core"
-import { Environment, externalEnvironmentPlugin, type Files, providerPlugin } from "@etsc/environment"
+import { type Command, Environment, externalEnvironmentPlugin, type Files, providerPlugin } from "@etsc/environment"
 import { localProvider } from "@etsc/environment/local"
-import { Workspace, workspacePlugin, workspaceToolsPlugin } from "@etsc/workspace-tools"
+import {
+  searchToolsPlugin,
+  shellToolsPlugin,
+  Workspace,
+  workspacePlugin,
+  workspaceToolsPlugin
+} from "@etsc/workspace-tools"
 import { expect, test } from "bun:test"
-import { Effect, FileSystem, Path } from "effect"
+import { Effect, FileSystem, Path, Stream } from "effect"
+import { ChildProcessSpawner } from "effect/process"
 import { join } from "node:path"
 import { layer } from "../../packages/loader/src/Live.ts"
 
@@ -49,6 +56,8 @@ const fixture = Effect.gen(function*() {
     target,
     cwd,
     graph,
+    files,
+    path,
     changeBeforeCommit: () => {
       conflict = true
     }
@@ -107,7 +116,7 @@ test("an explicit cwd on bound file tools stays in the selected environment", ()
     })).pipe(Effect.provide(layer))
   ))
 
-test("missing Environment keeps bound files unavailable even with a valid host cwd", () =>
+test("missing Environment keeps bound tools unavailable even with a valid host cwd", () =>
   Effect.runPromise(
     Effect.scoped(Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
@@ -123,6 +132,14 @@ name = "@etsc/agent-runtime/tools"
 id = "files"
 name = "@etsc/workspace-tools"
 config = { environment = "bound", cwd = ${JSON.stringify(profileDir)} }
+[[plugins]]
+id = "search"
+name = "@etsc/workspace-tools/search"
+config = { environment = "bound", cwd = ${JSON.stringify(profileDir)} }
+[[plugins]]
+id = "shell"
+name = "@etsc/workspace-tools/shell"
+config = { environment = "bound", cwd = ${JSON.stringify(profileDir)} }
 `
       )
       const { launched } = yield* boot({
@@ -133,5 +150,88 @@ config = { environment = "bound", cwd = ${JSON.stringify(profileDir)} }
       expect(yield* tools.list).toEqual([])
       expect(yield* Effect.isFailure(tools.execute("write", { path: "unexpected", content: "x" }))).toBe(true)
       expect(yield* fs.exists(join(profileDir, "unexpected"))).toBe(false)
+    })).pipe(Effect.provide(layer))
+  ))
+
+test("bound processes share approval identity, preserve argv and hide host logs", () =>
+  Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { cwd, files, path } = yield* fixture
+      const requests: Array<Command> = []
+      let closed = 0
+      let hostCalls = 0
+      const host = ChildProcessSpawner.make(() => {
+        hostCalls++
+        return Effect.die("Unexpected host process")
+      })
+      const graph = externalEnvironmentPlugin("local").pipe(Plugin.provide(providerPlugin({
+        acquire: () =>
+          Effect.succeed({
+            files,
+            path,
+            spawner: {
+              modes: ["merged", "split"],
+              spawn: Effect.fnUntraced(function*(request: Command) {
+                requests.push(request)
+                yield* Effect.addFinalizer(() =>
+                  Effect.sync(() => {
+                    closed++
+                  })
+                )
+                const output = request.output === "merged"
+                  ? { mode: "merged" as const, all: Stream.make(new TextEncoder().encode("prefix-tail")) }
+                  : { mode: "split" as const, stdout: Stream.empty, stderr: Stream.empty }
+                return { output, exitCode: Effect.succeed(request.output === "merged" ? 7 : 1), cancel: Effect.void }
+              })
+            }
+          })
+      })))
+      const app = yield* App.launch(
+        Plugin.mergeAll(
+          graph,
+          toolsPlugin(),
+          workspacePlugin({ cwd, environment: "bound" }),
+          shellToolsPlugin({ shellPath: "/target/sh", maxOutputBytes: 4 }),
+          searchToolsPlugin({ cwd, environment: "bound", rgPath: "/target/rg" })
+        )
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, host))
+      const tools = yield* app.registry.get(Tools)
+      const { bindingId } = yield* app.registry.get(Environment)
+      const seen: Array<PermissionTarget> = []
+      yield* tools.registerPolicy({
+        visible: () => true,
+        authorize: ({ targets }) =>
+          Effect.sync(() => {
+            seen.push(...targets)
+          })
+      })
+      const command = "echo 'a b'"
+      expect(yield* tools.execute("shell", { command })).toEqual({
+        status: "exited",
+        exitCode: 7,
+        output: "tail",
+        truncated: true
+      })
+      expect(closed).toBe(1)
+      expect(yield* tools.execute("search", { pattern: "-a b", path: "file", literal: true })).toEqual({
+        matches: [],
+        truncated: false
+      })
+      expect(requests).toEqual([
+        { command: "/target/sh", args: ["-c", command], cwd, output: "merged" },
+        {
+          command: "/target/rg",
+          args: ["--no-config", "--json", "--hidden", "--fixed-strings", "--glob=!**/.git/**", "--", "-a b", "./file"],
+          cwd,
+          output: "split"
+        }
+      ])
+      expect(seen).toEqual([{ action: "shell", resource: command, cwd, bindingId }, {
+        action: "search",
+        resource: cwd + "/file",
+        bindingId
+      }])
+      expect(closed).toBe(2)
+      expect(hostCalls).toBe(0)
     })).pipe(Effect.provide(layer))
   ))

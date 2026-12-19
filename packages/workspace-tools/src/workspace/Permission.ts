@@ -1,30 +1,25 @@
 import { ToolError, type ToolPermission } from "@etsc/agent-runtime"
 import { type Binding, Environment } from "@etsc/environment"
 import { Effect } from "effect"
-import { accessFor, hostWorkspace, isWithinWorkspace, localBinding, Workspace, WorkspaceError } from "./Workspace.ts"
+import { accessFor, isWithinWorkspace, localBinding, Workspace, WorkspaceError } from "./Workspace.ts"
 
-export const makeWorkspacePermission = Effect.fnUntraced(function*(configuredCwd?: string) {
-  const workspace = configuredCwd === undefined ? yield* hostWorkspace : undefined
-  return yield* permissions(yield* localBinding, workspace?.cwd ?? configuredCwd!, workspace?.root, false)
-})
-
-export const makeFileWorkspace = Effect.fnUntraced(
+export const makeWorkspacePermission = Effect.fnUntraced(
   function*(options: { readonly cwd?: string | undefined; readonly environment?: "bound" | undefined }) {
     const workspace = options.cwd === undefined ? yield* Workspace : undefined
     const explicit = options.environment === "bound" ? yield* Environment : undefined
     if (explicit && workspace && workspace.binding !== explicit) {
-      return yield* new WorkspaceError({ message: "File tools and Workspace must use the same environment" })
+      return yield* new WorkspaceError({ message: "Tools and Workspace must use the same environment" })
     }
     const binding = explicit ?? workspace?.binding ?? (yield* localBinding)
-    return yield* permissions(binding, workspace?.cwd ?? options.cwd!, workspace?.root, true)
+    return yield* permissions(binding, workspace?.cwd ?? options.cwd!, workspace?.root)
   }
 )
 
 const permissions = Effect.fnUntraced(
-  function*(binding: Binding, cwd: string, workspaceRoot: string | undefined, bindTarget: boolean) {
+  function*(binding: Binding, cwd: string, workspaceRoot: string | undefined) {
     const fs = yield* accessFor(binding)
     const paths = binding.path
-    const identity = bindTarget ? { bindingId: binding.bindingId } : {}
+    const identity = { bindingId: binding.bindingId }
     const root = workspaceRoot ?? (yield* fs.realPath(cwd).pipe(
       Effect.catchIf(
         (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
@@ -73,7 +68,7 @@ const permissions = Effect.fnUntraced(
         action: "shell",
         resolve: ({ command }: { readonly command: string }) =>
           resolve(".").pipe(
-            Effect.map(({ resource, additional }) => ({ resource: command, cwd: resource, additional }))
+            Effect.map(({ resource, additional }) => ({ ...identity, resource: command, cwd: resource, additional }))
           )
       }
     }

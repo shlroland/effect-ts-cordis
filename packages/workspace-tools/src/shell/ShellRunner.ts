@@ -1,5 +1,6 @@
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema, Stream } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import type { Binding } from "@etsc/environment"
+import { Context, Effect, FileSystem, Layer, Option, Schema, Stream } from "effect"
+import { localBinding } from "../workspace/Workspace.ts"
 import { captureShellOutput } from "./ShellOutput.ts"
 
 const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
@@ -23,18 +24,23 @@ type ShellResult =
   & ({ readonly status: "exited"; readonly exitCode: number } | { readonly status: "timed-out" })
 
 export class ShellRunner extends Context.Service<ShellRunner, {
+  readonly sharesHostPaths: boolean
   readonly cwd: string
   readonly shellPath: string
   readonly timeoutMs: number
   readonly run: (request: ShellRequest) => Effect.Effect<ShellResult, ShellRunError>
 }>()("@etsc/workspace-tools/ShellRunner") {
-  static readonly layer = (options: ShellOptions) => Layer.effect(ShellRunner, makeShellRunner(options))
+  static readonly layer = (options: ShellOptions) =>
+    Layer.effect(ShellRunner, Effect.flatMap(localBinding, (binding) => makeShellRunner(options, binding)))
 }
 
-const makeShellRunner = Effect.fnUntraced(function*(options: ShellOptions) {
+export const makeShellRunner = Effect.fnUntraced(function*(options: ShellOptions, binding: Binding) {
+  if (!binding.modes.includes("merged")) {
+    return yield* new ShellRunError({ message: "Shell requires merged process output" })
+  }
+  const sharesHostPaths = binding.sharesHostPaths === true
   const fs = yield* FileSystem.FileSystem
-  const paths = yield* Path.Path
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const paths = binding.path
   const {
     cwd,
     shellPath = "/bin/sh",
@@ -50,17 +56,14 @@ const makeShellRunner = Effect.fnUntraced(function*(options: ShellOptions) {
 
   const run = ({ command, timeoutMs = defaultTimeout }: ShellRequest): Effect.Effect<ShellResult, ShellRunError> =>
     Effect.gen(function*() {
-      const output = captureShellOutput(fs, outputDirectory, maxOutputBytes, maxOutputLines)
+      const output = captureShellOutput(fs, outputDirectory, maxOutputBytes, maxOutputLines, sharesHostPaths)
       const exitCode = yield* Effect.scoped(
         Effect.gen(function*() {
-          const child = yield* spawner.spawn(ChildProcess.make(shellPath, ["-c", command], {
-            cwd,
-            stdin: "ignore",
-            forceKillAfter: "1 second"
-          }))
+          const child = yield* binding.spawn({ command: shellPath, args: ["-c", command], cwd, output: "merged" })
+          if (child.output.mode !== "merged") return yield* new ShellRunError({ message: "Expected merged output" })
           const [code] = yield* Effect.all([
             child.exitCode,
-            Stream.runForEach(child.all, output.collect)
+            Stream.runForEach(child.output.all, output.collect)
           ], { concurrency: "unbounded" })
           return code
         }).pipe(Effect.timeoutOption(timeoutMs))
@@ -69,5 +72,5 @@ const makeShellRunner = Effect.fnUntraced(function*(options: ShellOptions) {
       return { status: "exited" as const, exitCode: exitCode.value, ...output.result(true) }
     }).pipe(Effect.mapError((error) => new ShellRunError({ message: `Cannot run shell in ${cwd}: ${error.message}` })))
 
-  return ShellRunner.of({ cwd, shellPath, timeoutMs: defaultTimeout, run })
+  return ShellRunner.of({ sharesHostPaths, cwd, shellPath, timeoutMs: defaultTimeout, run })
 })

@@ -1,11 +1,15 @@
 import { makeTool, ToolError, type ToolPermission, Tools } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { makeWorkspacePermission } from "../workspace/Permission.ts"
-import { workspaceDependencies } from "../workspace/Workspace.ts"
-import { ShellOptions as RunnerOptions, ShellRunner } from "./ShellRunner.ts"
+import { bindingDependencies, BoundEnvironment, workspaceDependencies } from "../workspace/Workspace.ts"
+import { makeShellRunner, ShellOptions as RunnerOptions, type ShellRunner } from "./ShellRunner.ts"
 
-const Options = Schema.Struct({ ...RunnerOptions.fields, cwd: Schema.optional(Schema.NonEmptyString) })
+const Options = Schema.Struct({
+  ...RunnerOptions.fields,
+  environment: BoundEnvironment,
+  cwd: Schema.optional(Schema.NonEmptyString)
+})
 export type ShellOptions = typeof Options.Type
 
 const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
@@ -19,7 +23,9 @@ const makeShellTool = (runner: typeof ShellRunner.Service, permission: ToolPermi
     name: "shell",
     permission,
     description:
-      `Run a non-interactive command in ${runner.cwd} using ${runner.shellPath}. Returns combined stdout and stderr and the exit code. Large output returns a tail preview and a path to the full log. Commands stop on timeout (by default ${runner.timeoutMs} ms).`,
+      `Run a non-interactive command in ${runner.cwd} using ${runner.shellPath}. Returns combined stdout and stderr and the exit code. Large output returns a tail preview ${
+        runner.sharesHostPaths ? "and a path to the full log" : "only"
+      }. Commands stop on timeout (by default ${runner.timeoutMs} ms).`,
     inputSchema: Schema.toStandardSchemaV1(ShellInput),
     run: (input) => runner.run(input).pipe(Effect.mapError((error) => new ToolError({ message: error.message })))
   })
@@ -29,10 +35,10 @@ export const shellToolsPlugin = (options: ShellOptions = {}) => plugin({ config:
 export const plugin = (entry: { readonly config?: unknown }) =>
   Plugin.gen(function*() {
     const config = yield* Schema.decodeUnknownEffect(Options)(entry.config === undefined ? {} : entry.config)
-    const { cwd, shell } = yield* makeWorkspacePermission(config.cwd)
+    const { cwd, shell, binding } = yield* makeWorkspacePermission(config)
     const tools = yield* Tools
-    const services = yield* Layer.build(ShellRunner.layer({ ...config, cwd })).pipe(
+    const runner = yield* makeShellRunner({ ...config, cwd }, binding).pipe(
       Effect.mapError((error) => new ToolError({ message: error.message }))
     )
-    yield* tools.register(makeShellTool(Context.get(services, ShellRunner), shell))
-  }).pipe(Plugin.requires([Tools, ...workspaceDependencies(entry.config)]))
+    yield* tools.register(makeShellTool(runner, shell))
+  }).pipe(Plugin.requires([Tools, ...bindingDependencies(entry.config), ...workspaceDependencies(entry.config)]))

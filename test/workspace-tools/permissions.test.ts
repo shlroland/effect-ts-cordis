@@ -125,7 +125,7 @@ test("approval rechecks symlinks, omits file bodies, and reports shell cwd and c
       const command = "printf 'hello world'"
       const shell = yield* Effect.forkChild(tools.execute("shell", { command }))
       const call = yield* Queue.take(requests)
-      expect(call.targets).toEqual([{ action: "shell", resource: command, cwd }])
+      expect(call.targets).toEqual([{ action: "shell", resource: command, cwd, bindingId: expect.any(String) }])
       expect(yield* approval.respond({ ...call, decision: "allow-once" })).toBe(true)
       expect(yield* Fiber.join(shell)).toMatchObject({ exitCode: 0 })
     })).pipe(Effect.provide(layer))

@@ -1,9 +1,11 @@
+import { bind } from "@etsc/environment"
+import { localProvider } from "@etsc/environment/local"
 import { expect, test } from "bun:test"
 import { Effect, FileSystem, Path } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { layer } from "../../packages/loader/src/Live.ts"
 import { makeReaderWith } from "../../packages/workspace-tools/src/read/FileReader.ts"
 import { makeRipgrepWith } from "../../packages/workspace-tools/src/search/Ripgrep.ts"
+import { makeShellRunner } from "../../packages/workspace-tools/src/shell/ShellRunner.ts"
 
 const fixture = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
@@ -46,19 +48,24 @@ test.skipIf(!Bun.which("rg"))(
     Effect.runPromise(
       Effect.scoped(Effect.gen(function*() {
         const env = yield* fixture
-        const host = yield* ChildProcessSpawner.ChildProcessSpawner
-        const spawner = ChildProcessSpawner.make((command) => {
-          if (command._tag !== "StandardCommand" || command.options.cwd !== env.cwd) {
-            return Effect.die("Expected a direct rg command in the logical workspace")
-          }
-          expect(command.command).toBe("rg")
-          expect(command.args.slice(-3)).toEqual(["--", "target needle", "."])
-          return host.spawn(ChildProcess.make(command.command, command.args, {
-            ...command.options,
-            cwd: env.translate(command.options.cwd)
-          }))
-        })
-        const rg = yield* makeRipgrepWith({ cwd: env.cwd, timeoutMs: 5000 }, { ...env, spawner })
+        const local = yield* (yield* localProvider).acquire()
+        const binding = yield* bind({
+          acquire: () =>
+            Effect.succeed({
+              files: env.files,
+              path: env.path,
+              spawner: {
+                modes: ["split"],
+                spawn: (command, id) => {
+                  expect(command.cwd).toBe(env.cwd)
+                  expect(command.command).toBe("rg")
+                  expect(command.args.slice(-3)).toEqual(["--", "target needle", "."])
+                  return local.spawner!.spawn({ ...command, cwd: env.translate(command.cwd) }, id)
+                }
+              }
+            })
+        }, "test")
+        const rg = yield* makeRipgrepWith({ cwd: env.cwd, timeoutMs: 5000 }, binding)
         const result = yield* rg.search({ pattern: "target needle", literal: true, limit: 5, maxOutputBytes: 2048 })
         expect(result.matches).toEqual([{ path: env.logical, line: 1, text: "target needle" }])
         const reader = yield* makeReaderWith({ cwd: env.cwd }, env)
@@ -67,3 +74,13 @@ test.skipIf(!Bun.which("rg"))(
       })).pipe(Effect.provide(layer))
     )
 )
+
+test("file-only bindings reject both process tools before execution", () =>
+  Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { cwd, files, path } = yield* fixture
+      const binding = yield* bind({ acquire: () => Effect.succeed({ files, path }) }, "files")
+      expect((yield* Effect.flip(makeShellRunner({ cwd }, binding))).message).toContain("merged")
+      expect((yield* Effect.flip(makeRipgrepWith({ cwd, timeoutMs: 5000 }, binding))).message).toContain("split")
+    })).pipe(Effect.provide(layer))
+  ))

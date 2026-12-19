@@ -6,7 +6,7 @@ import { makeFileMutation } from "./mutation/FileMutation.ts"
 import { makeWriteTool } from "./mutation/Write.ts"
 import { makeReaderWith, ReadOptions } from "./read/FileReader.ts"
 import { makeReadTool } from "./read/Read.ts"
-import { makeFileWorkspace } from "./workspace/Permission.ts"
+import { makeWorkspacePermission } from "./workspace/Permission.ts"
 import { bindingDependencies, BoundEnvironment, workspaceDependencies } from "./workspace/Workspace.ts"
 
 const Options = Schema.Struct({
@@ -21,7 +21,7 @@ export const workspaceToolsPlugin = (options: WorkspaceToolsOptions = {}) => plu
 export const plugin = (entry: { readonly config?: unknown }) =>
   Plugin.gen(function*() {
     const config = yield* Schema.decodeUnknownEffect(Options)(entry.config === undefined ? {} : entry.config)
-    const { cwd, file, binding, access } = yield* makeFileWorkspace(config)
+    const { cwd, file, binding, access } = yield* makeWorkspacePermission(config)
     const tools = yield* Tools
     const reader = yield* makeReaderWith({ ...config, cwd }, binding).pipe(
       Effect.mapError((error) => new ToolError({ message: error.message }))

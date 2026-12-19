@@ -1,5 +1,5 @@
-import { Context, Effect, Fiber, FileSystem, Layer, Path, Schema, Stream } from "effect"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import type { Binding } from "@etsc/environment"
+import { Effect, Fiber, Schema, Stream } from "effect"
 import { Buffer } from "node:buffer"
 import { makeStrictUtf8Decoder } from "../text/Utf8.ts"
 
@@ -42,14 +42,7 @@ type Match = {
   readonly textTruncated?: true
 }
 
-type SearchResult = { readonly matches: ReadonlyArray<Match>; readonly truncated: boolean }
 type RipgrepOptions = { readonly cwd: string; readonly rgPath?: string | undefined; readonly timeoutMs: number }
-
-export class Ripgrep extends Context.Service<Ripgrep, {
-  readonly search: (request: SearchRequest) => Effect.Effect<SearchResult, RipgrepError>
-}>()("@etsc/workspace-tools/Ripgrep") {
-  static readonly layer = (options: RipgrepOptions) => Layer.effect(Ripgrep, makeRipgrep(options))
-}
 
 const failure = (message: string) => new RipgrepError({ message })
 
@@ -77,24 +70,12 @@ const preview = (data: typeof TextOrBytes.Type, matchOffset: number) => {
   }
 }
 
-const makeRipgrep = Effect.fnUntraced(function*(options: RipgrepOptions) {
-  return yield* makeRipgrepWith(options, {
-    files: yield* FileSystem.FileSystem,
-    path: yield* Path.Path,
-    spawner: yield* ChildProcessSpawner.ChildProcessSpawner
-  })
-})
-
-type SearchEnvironment = {
-  readonly path: Path.Path
-  readonly files: Pick<FileSystem.FileSystem, "stat">
-  readonly spawner: Pick<ChildProcessSpawner.ChildProcessSpawner["Service"], "spawn">
-}
-
 export const makeRipgrepWith = Effect.fnUntraced(function*(
   { cwd, rgPath, timeoutMs }: RipgrepOptions,
-  { files: fs, path: paths, spawner }: SearchEnvironment
+  binding: Binding
 ) {
+  if (!binding.modes.includes("split")) return yield* failure("Search requires split process output")
+  const { files: fs, path: paths } = binding
   if (!paths.isAbsolute(cwd)) return yield* failure("cwd must be absolute")
   if (rgPath !== undefined && !paths.isAbsolute(rgPath)) return yield* failure("rgPath must be absolute")
 
@@ -120,21 +101,20 @@ export const makeRipgrepWith = Effect.fnUntraced(function*(
         input.pattern,
         entry
       ]
-      const child = yield* spawner.spawn(ChildProcess.make(command, args, {
-        cwd: directory,
-        stdin: "ignore",
-        forceKillAfter: "1 second"
-      })).pipe(Effect.mapError((error) =>
-        failure(
-          error.reason._tag === "NotFound"
-            ? `Cannot find ripgrep (${command}). Install ripgrep on PATH or configure an absolute rgPath.`
-            : `Cannot start ripgrep (${command}): ${error.message}`
+      const child = yield* binding.spawn({ command, args, cwd: directory, output: "split" }).pipe(
+        Effect.mapError((error) =>
+          failure(
+            error._tag === "PlatformError" && error.reason._tag === "NotFound"
+              ? `Cannot find ripgrep (${command}). Install ripgrep on PATH or configure an absolute rgPath.`
+              : `Cannot start ripgrep (${command}): ${error.message}`
+          )
         )
-      ))
+      )
 
+      if (child.output.mode !== "split") return yield* failure("Expected split output")
       const stderr = new Uint8Array(MaxStderrBytes)
       let stderrSize = 0
-      const drainingStderr = yield* Stream.runForEach(child.stderr, (chunk) =>
+      const drainingStderr = yield* Stream.runForEach(child.output.stderr, (chunk) =>
         Effect.sync(() => {
           const prefix = chunk.subarray(0, stderr.length - stderrSize)
           stderr.set(prefix, stderrSize)
@@ -146,7 +126,7 @@ export const makeRipgrepWith = Effect.fnUntraced(function*(
       let outputBytes = 0
       let stdoutBytes = 0
       let truncated = false
-      const output = child.stdout.pipe(
+      const output = child.output.stdout.pipe(
         Stream.tap((chunk) => {
           stdoutBytes += chunk.byteLength
           return stdoutBytes > MaxStdoutBytes ? Effect.fail(new RipgrepOutputLimit()) : Effect.void
@@ -201,5 +181,5 @@ export const makeRipgrepWith = Effect.fnUntraced(function*(
     Effect.mapError((error) => error instanceof RipgrepError ? error : failure(error.message))
   )
 
-  return Ripgrep.of({ search })
+  return { search }
 })

@@ -1,6 +1,6 @@
 # Environment 执行环境设计与实施计划
 
-状态：E0–E2 已实施，E3–E5 待实施。对应[功能路线](AGENT-FEATURE-PLAN.md#功能路线)的沙箱前置工作，背景见[沙箱调研](SANDBOX-RESEARCH.md)。
+状态：E0–E3 已实施，E4–E5 待实施。对应[功能路线](AGENT-FEATURE-PLAN.md#功能路线)的沙箱前置工作，背景见[沙箱调研](SANDBOX-RESEARCH.md)。
 
 ## 1. 目标与完成条件
 
@@ -175,6 +175,13 @@
 - [文件能力](../packages/environment/src/Environment.ts)新增可选 files.workspace。目标端负责规范路径、检查文件类型、读出编辑快照及提交。Local 比较编辑前的字节、保留权限位并在同目录暂存后重命名。最后检查与重命名之间仍有竞态，不能保证跨进程条件写入。
 - [绑定测试](../test/workspace-tools/bound-files.test.ts)覆盖同名文件、目标 Git 根发现、审批身份、缺少服务及冲突清理。测试使用临时目录模拟两个文件系统。
 - E3 迁移 shell 与 search 时需保留相同的绑定身份和路径解析，宿主日志单独管理。E4 再迁移指令与 Skill 发现。迁移前这些插件拒绝继承显式绑定的 Workspace，单独传 cwd 的旧入口仍在宿主执行。
+
+### E3 实施结果与 E4 入口
+
+- Shell 和 search 与文件工具共用绑定选择和授权解析。共享 Workspace 可传递绑定，独立指定 cwd 时需同时设置 `environment = "bound"`。只传 cwd 仍走 Local。
+- Shell 要求 merged，rg 要求 split。注册时检查能力，每次调用单独关闭进程 Scope。测试覆盖真实本地进程取消和截断、目标端 argv 与 cwd、授权身份和宿主 spawner 零调用。
+- 完整 Shell 日志随宿主插件卸载清理。仅 `sharesHostPaths` 为真的绑定返回日志路径或写入错误。隔离环境的日志读取接口仍待设计。
+- E4 迁移指令与 Skill 发现。当前这两个入口仍拒绝继承显式绑定的 Workspace。
 
 ### 验证方法
 

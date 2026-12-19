@@ -1,9 +1,9 @@
 import { makeTool, ToolError, Tools } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { makeWorkspacePermission } from "../workspace/Permission.ts"
-import { workspaceDependencies } from "../workspace/Workspace.ts"
-import { Ripgrep } from "./Ripgrep.ts"
+import { bindingDependencies, BoundEnvironment, workspaceDependencies } from "../workspace/Workspace.ts"
+import { makeRipgrepWith } from "./Ripgrep.ts"
 
 const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 const SearchInput = Schema.Struct({
@@ -16,6 +16,7 @@ const SearchInput = Schema.Struct({
 })
 
 const Options = Schema.Struct({
+  environment: BoundEnvironment,
   cwd: Schema.optional(Schema.NonEmptyString),
   rgPath: Schema.optional(Schema.NonEmptyString),
   timeoutMs: Schema.optional(PositiveInt),
@@ -28,17 +29,13 @@ export const searchToolsPlugin = (options: SearchOptions = {}) => plugin({ confi
 
 export const plugin = (entry: { readonly config?: unknown }) =>
   Plugin.gen(function*() {
-    const { cwd: configuredCwd, rgPath, timeoutMs = 15_000, maxMatches = 100, maxOutputBytes = 50 * 1024 } =
-      yield* Schema
-        .decodeUnknownEffect(
-          Options
-        )(entry.config === undefined ? {} : entry.config)
-    const { cwd, file } = yield* makeWorkspacePermission(configuredCwd)
+    const config = yield* Schema.decodeUnknownEffect(Options)(entry.config === undefined ? {} : entry.config)
+    const { rgPath, timeoutMs = 15_000, maxMatches = 100, maxOutputBytes = 50 * 1024 } = config
+    const { cwd, file, binding } = yield* makeWorkspacePermission(config)
     const tools = yield* Tools
-    const services = yield* Layer.build(Ripgrep.layer({ cwd, rgPath, timeoutMs })).pipe(
+    const ripgrep = yield* makeRipgrepWith({ cwd, rgPath, timeoutMs }, binding).pipe(
       Effect.mapError((error) => new ToolError({ message: error.message }))
     )
-    const ripgrep = Context.get(services, Ripgrep)
     yield* tools.register(makeTool({
       name: "search",
       permission: file("search"),
@@ -51,4 +48,4 @@ export const plugin = (entry: { readonly config?: unknown }) =>
           Effect.mapError((error) => new ToolError({ message: error.message }))
         )
     }))
-  }).pipe(Plugin.requires([Tools, ...workspaceDependencies(entry.config)]))
+  }).pipe(Plugin.requires([Tools, ...bindingDependencies(entry.config), ...workspaceDependencies(entry.config)]))

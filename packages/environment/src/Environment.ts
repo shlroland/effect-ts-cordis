@@ -55,6 +55,7 @@ export interface Process {
 }
 
 export interface Driver {
+  readonly sharesHostPaths?: boolean
   readonly path: Path.Path
   readonly files: Files
   readonly spawner?: {
@@ -70,6 +71,7 @@ export interface Provider {
 export interface Binding {
   readonly id: string
   readonly bindingId: string
+  readonly sharesHostPaths?: boolean
   readonly path: Path.Path
   readonly files: Files
   readonly modes: ReadonlyArray<OutputMode>
@@ -151,7 +153,15 @@ export const bind = Effect.fn("Environment.bind")(function*(
           )
         ))
       })
-    return { id, bindingId: crypto.randomUUID(), path: driver.path, files, modes, spawn }
+    return {
+      id,
+      bindingId: crypto.randomUUID(),
+      sharesHostPaths: driver.sharesHostPaths === true,
+      path: driver.path,
+      files,
+      modes,
+      spawn
+    }
   })
   return yield* acquire.pipe(
     Scope.provide(lifetime),

@@ -6,7 +6,8 @@ export function captureShellOutput(
   fs: FileSystem.FileSystem,
   directory: string,
   maxBytes: number,
-  maxLines: number
+  maxLines: number,
+  sharesHostPaths = true
 ) {
   // Keep the preceding byte so the preview can distinguish a line boundary from a partial line.
   const limit = maxBytes + 1
@@ -89,7 +90,7 @@ export function captureShellOutput(
     return {
       output: new TextDecoder("utf-8").decode(bytes.subarray(start), { stream: !finished }),
       truncated,
-      ...(fullOutputError !== undefined
+      ...(!sharesHostPaths ? {} : fullOutputError !== undefined
         ? { fullOutputError }
         : fullOutput === undefined
         ? {}

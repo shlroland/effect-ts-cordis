@@ -36,6 +36,6 @@ export const localProvider = Effect.gen(function*() {
       }
     })
   }
-  const driver: Driver = spawner ? { path, files, spawner } : { path, files }
+  const driver: Driver = { path, files, sharesHostPaths: true, ...(spawner ? { spawner } : {}) }
   return { acquire: () => Effect.succeed(driver) } satisfies Provider
 })
