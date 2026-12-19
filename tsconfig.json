@@ -15,6 +15,7 @@
     "packages/app-boot/src",
     "packages/bun-plugin/src",
     "packages/core/src",
+    "packages/environment/src",
     "packages/event/src",
     "packages/effect-ts-cordis/src",
     "packages/loader/src",

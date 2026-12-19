@@ -77,10 +77,24 @@ const preview = (data: typeof TextOrBytes.Type, matchOffset: number) => {
   }
 }
 
-const makeRipgrep = Effect.fnUntraced(function*({ cwd, rgPath, timeoutMs }: RipgrepOptions) {
-  const fs = yield* FileSystem.FileSystem
-  const paths = yield* Path.Path
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+const makeRipgrep = Effect.fnUntraced(function*(options: RipgrepOptions) {
+  return yield* makeRipgrepWith(options, {
+    files: yield* FileSystem.FileSystem,
+    path: yield* Path.Path,
+    spawner: yield* ChildProcessSpawner.ChildProcessSpawner
+  })
+})
+
+type SearchEnvironment = {
+  readonly path: Path.Path
+  readonly files: Pick<FileSystem.FileSystem, "stat">
+  readonly spawner: Pick<ChildProcessSpawner.ChildProcessSpawner["Service"], "spawn">
+}
+
+export const makeRipgrepWith = Effect.fnUntraced(function*(
+  { cwd, rgPath, timeoutMs }: RipgrepOptions,
+  { files: fs, path: paths, spawner }: SearchEnvironment
+) {
   if (!paths.isAbsolute(cwd)) return yield* failure("cwd must be absolute")
   if (rgPath !== undefined && !paths.isAbsolute(rgPath)) return yield* failure("rgPath must be absolute")
 

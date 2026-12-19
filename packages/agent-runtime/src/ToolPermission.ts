@@ -6,6 +6,7 @@ export interface ToolPermission<A> {
   readonly resolve: (input: A) => Effect.Effect<{
     readonly resource: string
     readonly cwd?: string
+    readonly bindingId?: string
     readonly additional?: ReadonlyArray<PermissionTarget>
   }, ToolError>
 }
@@ -14,6 +15,7 @@ export interface PermissionTarget {
   readonly action: string
   readonly resource: string
   readonly cwd?: string
+  readonly bindingId?: string
 }
 
 export interface PermissionRequest {
@@ -33,5 +35,9 @@ export interface PermissionPolicy {
 }
 
 export function permissionTargetKey(targets: PermissionRequest["targets"]) {
-  return JSON.stringify(targets.map(({ action, resource, cwd }) => [action, resource, cwd]))
+  return JSON.stringify(
+    targets.map(({ action, resource, cwd, bindingId }) =>
+      bindingId === undefined ? [action, resource, cwd] : [action, resource, cwd, bindingId]
+    )
+  )
 }

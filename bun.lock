@@ -14,6 +14,7 @@
         "@etsc/bun-plugin": "workspace:*",
         "@etsc/context-compaction": "workspace:*",
         "@etsc/core": "workspace:*",
+        "@etsc/environment": "workspace:*",
         "@etsc/event": "workspace:*",
         "@etsc/loader": "workspace:*",
         "@etsc/mcp-tools": "workspace:*",
@@ -213,6 +214,16 @@
         "effect": "^4.1.4",
       },
     },
+    "packages/environment": {
+      "name": "@etsc/environment",
+      "version": "0.1.0-alpha.1",
+      "dependencies": {
+        "@etsc/core": "workspace:*",
+      },
+      "peerDependencies": {
+        "effect": "^4.1.4",
+      },
+    },
     "packages/event": {
       "name": "@etsc/event",
       "version": "2.0.0-alpha.0",
@@ -303,6 +314,7 @@
       "dependencies": {
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/core": "workspace:*",
+        "@etsc/environment": "workspace:*",
         "gray-matter": "4.0.3",
         "yaml": "^2.8.2",
       },
@@ -559,6 +571,8 @@
     "@etsc/docs": ["@etsc/docs@workspace:packages/docs"],
 
     "@etsc/effect-oxc": ["@etsc/effect-oxc@workspace:packages/effect-oxc"],
+
+    "@etsc/environment": ["@etsc/environment@workspace:packages/environment"],
 
     "@etsc/event": ["@etsc/event@workspace:packages/event"],
 

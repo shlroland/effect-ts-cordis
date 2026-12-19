@@ -14,6 +14,7 @@
   "dependencies": {
     "@etsc/agent-runtime": "workspace:*",
     "@etsc/core": "workspace:*",
+    "@etsc/environment": "workspace:*",
     "gray-matter": "4.0.3",
     "yaml": "^2.8.2"
   },

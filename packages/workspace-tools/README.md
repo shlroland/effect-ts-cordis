@@ -14,6 +14,32 @@ const graph = workspaceToolsPlugin({ cwd: "/absolute/workspace" }).pipe(
 
 Launch the graph with `App.launch` in a Scope, supplying Effect `FileSystem` and `Path` services. Alternatively, load this package as a profile entry with `config.cwd` set to an absolute directory. Tools disappear when the plugin unloads.
 
+## Binding file tools to an Environment
+
+The standalone `{ cwd }` entry uses Local. To run files in a named environment, install a provider and use the following profile entries alongside Tools.
+
+```toml
+[[plugins]]
+id = "environment"
+name = "@etsc/environment"
+config = { provider = "external", id = "project-a" }
+
+[[plugins]]
+id = "workspace"
+name = "@etsc/workspace-tools/workspace"
+config = { environment = "bound", cwd = "/project/app" }
+
+[[plugins]]
+id = "files"
+name = "@etsc/workspace-tools"
+```
+
+Without its own cwd, the file plugin inherits Workspace's binding and root. Setting a tool cwd selects the standalone entry. **Include `environment = "bound"` on that entry whenever you supply a cwd for a bound environment.** For example, use `workspaceToolsPlugin({ environment: "bound", cwd: "/project/subdir" })`. Installing an Environment alone does not redirect legacy local entries. An explicit binding requires Environment and its workspace file capability. Missing services never trigger a Local retry.
+
+Read, write and edit share the binding used for permission checks. Grants include the binding identity. Edit supplies the original bytes as a commit condition. Local checks those bytes before rename and reports a conflict if the content changed. An independent writer can still race the final check. Direct writes replace content unconditionally.
+
+Shell, search, Skills and instructions currently require a local workspace. They reject a shared bound Workspace pending migration. Do not mix standalone host tools with remote file tools if you need isolation. Local grants host access.
+
 ## Shared workspace and project instructions
 
 Set `cwd` once with `@etsc/workspace-tools/workspace`. File, search, and shell plugins inherit it when their own config omits `cwd`. An explicit tool `cwd` still takes precedence. The workspace can also set an absolute `root`. Otherwise it uses the closest Git root at or above `cwd`, including worktrees with a `.git` file. A plain directory uses `cwd` as its root.

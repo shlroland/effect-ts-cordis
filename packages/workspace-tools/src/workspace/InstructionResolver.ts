@@ -2,10 +2,10 @@ import { Effect, FileSystem, Path, type PlatformError } from "effect"
 import { failure, makeInstructionReader, type WorkspaceInstructionsError } from "./InstructionReader.ts"
 import { applicableRule, type RuleFormat } from "./InstructionRules.ts"
 import type { WorkspaceInstructionsOptions } from "./Instructions.ts"
-import { isWithinWorkspace, Workspace } from "./Workspace.ts"
+import { hostWorkspace, isWithinWorkspace } from "./Workspace.ts"
 
 export const makeInstructionResolver = Effect.fnUntraced(function*(options: WorkspaceInstructionsOptions) {
-  const { cwd, root } = yield* Workspace
+  const { cwd, root } = yield* hostWorkspace
   const fs = yield* FileSystem.FileSystem
   const paths = yield* Path.Path
   const { instructions = [], maxFileBytes = 16 * 1024, maxTotalBytes = 64 * 1024 } = options

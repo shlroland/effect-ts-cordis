@@ -1,3 +1,4 @@
+import type { Binding } from "@etsc/environment"
 import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { makeStrictUtf8Decoder } from "../text/Utf8.ts"
 
@@ -36,8 +37,13 @@ export class FileReader extends Context.Service<FileReader, {
 }
 
 const makeFileReader = Effect.fnUntraced(function*(options: ReadOptions) {
-  const fs = yield* FileSystem.FileSystem
-  const paths = yield* Path.Path
+  return yield* makeReaderWith(options, { files: yield* FileSystem.FileSystem, path: yield* Path.Path })
+})
+
+type ReaderEnvironment = Pick<Binding, "path" | "files">
+
+export const makeReaderWith = Effect.fnUntraced(function*(options: ReadOptions, env: ReaderEnvironment) {
+  const { files: fs, path: paths } = env
   const { cwd, maxLines = 2000, maxBytes = 50 * 1024 } = options
   if (!paths.isAbsolute(cwd)) return yield* new FileReadError({ message: "cwd must be absolute" })
   const encoder = new TextEncoder()

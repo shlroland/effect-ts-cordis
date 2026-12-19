@@ -1,5 +1,5 @@
 import { Effect, FileSystem, Path, Result, Schema } from "effect"
-import { isWithinWorkspace, Workspace } from "../workspace/Workspace.ts"
+import { hostWorkspace, isWithinWorkspace } from "../workspace/Workspace.ts"
 import { makeSkillReader, SkillError } from "./SkillFile.ts"
 import { makeSkillResources } from "./SkillResources.ts"
 
@@ -26,7 +26,7 @@ export interface SkillMetadata {
 export const makeSkillCatalog = Effect.fnUntraced(function*(options: SkillsOptions) {
   const fs = yield* FileSystem.FileSystem
   const paths = yield* Path.Path
-  const { root, cwd } = yield* Workspace
+  const { root, cwd } = yield* hostWorkspace
   const resources = yield* makeSkillResources()
   const reader = yield* makeSkillReader(options.maxFileBytes ?? 64 * 1024)
   const diagnostics: Array<string> = []

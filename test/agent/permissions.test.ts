@@ -298,3 +298,35 @@ test("disposing the approval service releases all concurrent waiters", () =>
     expect(yield* approval.pending).toEqual([])
     expect(yield* approval.respond({ ...first, decision: "allow-once" })).toBe(false)
   }))))
+
+test("changing only the environment binding invalidates session grants and pending approvals", () =>
+  Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const app = yield* App.launch(Plugin.mergeAll(toolsPlugin(), permissionsPlugin({ interactive: true })))
+    const policy = yield* app.registry.get(Permission)
+    const approval = yield* app.registry.get(Approval)
+    const tools = yield* app.registry.get(Tools)
+    const next = yield* listen(app.events)
+    let bindingId = "first"
+    const target = () => ({ action: "read", resource: "/repo/a", bindingId })
+    const check = () => policy.authorize({ tool: "read", sessionId: "same", targets: [target()] })
+    const first = yield* Effect.forkChild(check())
+    expect(yield* approval.respond({ ...yield* next, decision: "allow-session" })).toBe(true)
+    yield* Fiber.join(first)
+    yield* check()
+    bindingId = "second"
+    const second = yield* Effect.forkChild(Effect.flip(check()))
+    expect(yield* approval.respond({ ...yield* next, decision: "reject" })).toBe(true)
+    expect((yield* Fiber.join(second)).message).toContain("rejected")
+    yield* tools.register({
+      name: "read",
+      description: "Read",
+      inputSchema: Schema.toStandardSchemaV1(Schema.String),
+      permission: { action: "read", resolve: () => Effect.succeed({ resource: "/repo/a", bindingId }) },
+      run: () => Effect.die("stale approval executed")
+    })
+    const pending = yield* Effect.forkChild(Effect.flip(tools.execute("read", "a")))
+    const request = yield* next
+    bindingId = "third"
+    expect(yield* approval.respond({ ...request, decision: "allow-once" })).toBe(true)
+    expect((yield* Fiber.join(pending)).message).toContain("target changed")
+  }))))

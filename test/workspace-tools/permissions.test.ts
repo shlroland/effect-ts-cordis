@@ -111,7 +111,11 @@ test("approval rechecks symlinks, omits file bodies, and reports shell cwd and c
         Effect.flip(tools.execute("write", { path: "link/file", content: "secret" }))
       )
       const request = yield* Queue.take(requests)
-      expect(request.targets).toEqual([{ action: "edit", resource: join(cwd, "real/file") }])
+      expect(request.targets).toEqual([{
+        action: "edit",
+        resource: join(cwd, "real/file"),
+        bindingId: expect.any(String)
+      }])
       expect(JSON.stringify(request)).not.toContain("secret")
       yield* fs.remove(join(cwd, "link"))
       yield* fs.symlink(root, join(cwd, "link"))
