@@ -1,4 +1,5 @@
-import { Effect, FileSystem, Schema } from "effect"
+import type { Files, WorkspaceAccess } from "@etsc/environment"
+import { Effect, Schema } from "effect"
 import matter from "gray-matter"
 import { Buffer } from "node:buffer"
 import { parse } from "yaml"
@@ -45,14 +46,16 @@ function parseSkill(bytes: Buffer, mode: "discover" | "load") {
   return { metadata, content }
 }
 
-export const makeSkillReader = Effect.fnUntraced(function*(maxFileBytes: number) {
-  const fs = yield* FileSystem.FileSystem
+export function makeSkillReader(
+  maxFileBytes: number,
+  fs: Pick<Files, "stat"> & Pick<WorkspaceAccess, "realPath"> & { openNoFollow: Files["open"] }
+) {
   const read = Effect.fnUntraced(function*(path: string, mode: "discover" | "load") {
     const fail = (message: string) => new SkillError({ message: `${path}: ${message}` })
     if ((yield* fs.realPath(path)) !== path || (yield* fs.stat(path)).type !== "File") {
       return yield* fail("Expected a regular file at the discovered path")
     }
-    const file = yield* fs.open(path, { noFollow: true })
+    const file = yield* fs.openNoFollow(path)
     const info = yield* file.stat
     if (info.type !== "File") return yield* fail("Expected a regular file")
     const size = Number(info.size)
@@ -74,4 +77,4 @@ export const makeSkillReader = Effect.fnUntraced(function*(maxFileBytes: number)
     discover: (path: string) => read(path, "discover").pipe(Effect.map(({ metadata }) => metadata)),
     load: (path: string) => read(path, "load")
   }
-})
+}

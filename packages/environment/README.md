@@ -1,6 +1,6 @@
 # @etsc/environment
 
-An Environment binds file reads and process execution to one provider for the lifetime of a plugin instance. Local uses the host's permissions. It provides **no sandbox isolation**. Workspace discovery, read, write and edit can use this service. See [workspace bindings](../workspace-tools/README.md#binding-file-tools-to-an-environment).
+An Environment binds file access and process execution to one provider for the lifetime of a plugin instance. Local uses the host's permissions. It provides **no sandbox isolation**. See [workspace bindings](../workspace-tools/README.md#binding-file-and-process-tools-to-an-environment).
 
 ## Local
 
@@ -56,3 +56,9 @@ export const project = (provider: Provider) =>
 Workspace plugins require the optional `files.workspace` capability. Provide realPath and lstat on the same namespace as stat and open. Return original bytes from snapshot and implement commit at the target. A replacement with expected bytes must report Conflict on stale content. Refuse non-regular targets and clean up staging on failure. Keep all operations in the selected environment. The binding never replays a failed commit.
 
 Local serializes commits per driver, stages in the destination directory, preserves existing permission bits and publishes via rename. Its content check does not provide cross-process compare-and-swap or protection against hostile path changes.
+
+## Instructions and Skill discovery
+
+Workspace instructions and Skills also require `files.readDirectoryEntries`. Return bare child names and entry types. Report symbolic links as links. Skill discovery and loading also require `files.openNoFollow`, a scoped read-only open that rejects symbolic links at the final path component. Local delegates to the platform implementation. Backends enforce their filesystem boundaries, including resolution of parent directories.
+
+Make personal Skill directories available inside the target environment through the provider. Configure the target path with `skillsPlugin({ directories: ["/mnt/skills"] })`.

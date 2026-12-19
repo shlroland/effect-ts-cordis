@@ -1,15 +1,18 @@
-import { Effect, FileSystem, Path, type PlatformError } from "effect"
+import type { OperationError } from "@etsc/environment"
+import { Effect } from "effect"
 import { failure, makeInstructionReader, type WorkspaceInstructionsError } from "./InstructionReader.ts"
 import { applicableRule, type RuleFormat } from "./InstructionRules.ts"
 import type { WorkspaceInstructionsOptions } from "./Instructions.ts"
-import { hostWorkspace, isWithinWorkspace } from "./Workspace.ts"
+import { discoveryFiles, isWithinWorkspace, localBinding, Workspace } from "./Workspace.ts"
 
 export const makeInstructionResolver = Effect.fnUntraced(function*(options: WorkspaceInstructionsOptions) {
-  const { cwd, root } = yield* hostWorkspace
-  const fs = yield* FileSystem.FileSystem
-  const paths = yield* Path.Path
+  const workspace = yield* Workspace
+  const { cwd, root } = workspace
+  const binding = workspace.binding ?? (yield* localBinding)
+  const fs = yield* discoveryFiles(binding)
+  const paths = binding.path
   const { instructions = [], maxFileBytes = 16 * 1024, maxTotalBytes = 64 * 1024 } = options
-  const { resolve, read } = yield* makeInstructionReader(root, maxFileBytes)
+  const { resolve, read } = makeInstructionReader(root, maxFileBytes, paths, fs)
   const encoder = new TextEncoder()
   const relative = (path: string) => paths.relative(root, path).split(paths.sep).join("/")
 
@@ -28,7 +31,10 @@ export const makeInstructionResolver = Effect.fnUntraced(function*(options: Work
     const resolvedFiles = yield* Effect.forEach(files ?? [], (file) =>
       paths.isAbsolute(file) ?
         fs.realPath(file).pipe(
-          Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.void)
+          Effect.catchIf(
+            (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
+            () => Effect.void
+          )
         ) :
         Effect.void, { concurrency: 8 })
     for (const target of resolvedFiles) {
@@ -76,7 +82,7 @@ export const makeInstructionResolver = Effect.fnUntraced(function*(options: Work
 
     const addRules = Effect.fnUntraced(function*(directory: string, format: RuleFormat): Effect.fn.Return<
       void,
-      WorkspaceInstructionsError | PlatformError.PlatformError
+      WorkspaceInstructionsError | OperationError
     > {
       const resolved = yield* resolve(directory)
       if (resolved === undefined) return

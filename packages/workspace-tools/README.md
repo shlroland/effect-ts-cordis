@@ -40,7 +40,7 @@ Read, write, edit, shell and search share the binding used for permission checks
 
 Add `@etsc/workspace-tools/shell` and `@etsc/workspace-tools/search` as separate profile entries to enable processes. Shell requires merged output. Search requires split output. Each checks the selected provider at registration. The target environment resolves `shellPath`, `rgPath` and the working directory.
 
-Skills and instructions currently require a local workspace. They reject a shared bound Workspace pending migration. Do not mix standalone host tools with remote file tools if you need isolation. Local grants host access.
+Instructions and Skills use the Workspace binding for discovery and reads. Both require typed directory listing. Skills also require scoped file opening that rejects symbolic links at the final path component. Binding a Workspace to a provider that lacks these capabilities leaves the corresponding plugin unavailable. Local grants host access.
 
 ## Shared workspace and project instructions
 
@@ -103,7 +103,7 @@ description: Review a change for regressions and missing tests.
 Read references/checklist.md and report the most important findings first.
 ```
 
-The plugin recursively scans `.agents/skills`, `.claude/skills`, `.opencode/skills`, and `.pi/skills` at each directory from `cwd` up to the workspace root. It stops descending at a directory with `SKILL.md` and skips hidden subdirectories and `node_modules`. Add extra roots with `config.directories`. Relative paths resolve inside the workspace root. An absolute directory explicitly opts into a separate tree, such as a trusted personal skills directory. Nested links must stay within their skill tree. The plugin deduplicates real directories and rejects symlinked `SKILL.md` files.
+The plugin recursively scans `.agents/skills`, `.claude/skills`, `.opencode/skills`, and `.pi/skills` at each directory from `cwd` up to the workspace root. It stops descending at a directory with `SKILL.md` and skips hidden subdirectories and `node_modules`. Add extra roots with `config.directories`. Relative paths resolve inside the workspace root. Absolute paths select a separate tree in the same environment. For personal Skills, configure a local directory with Local or have the provider make the directory available at a target path such as `/mnt/skills`. Nested links must stay within their skill tree. The plugin deduplicates real directories and rejects symlinked `SKILL.md` files.
 
 The YAML header must fit in 8 KiB. Use a name of up to 64 lowercase ASCII letters and digits with optional single hyphens between words, and a nonempty description of up to 1024 characters. Inspect `Skills.catalog` and `Skills.diagnostics` on the registered service for paths, invocation settings, and invalid files. Reload the plugin after changing metadata or adding or removing skills.
 
@@ -130,7 +130,7 @@ Enable the [@etsc/agent-permissions plugin](../agent-permissions/README.md#tool-
 | `shell`           | `shell`  | Full command, with the canonical working directory included in the request and session grant |
 | `skill`, `/skill` | `skill`  | Skill name                                                                                   |
 
-A path outside the workspace root also requires `external_directory` for the same absolute target. A standalone tool configured with its own `cwd` uses that directory as the root. Configure search separately because an approved directory search can reveal matching lines from any included file. An approved Local command runs with host access. Use operating system isolation for untrusted processes. The policy controls tool dispatch and explicit skill expansion. Host-side discovery of configured instructions and skill metadata remains a trusted operation.
+A path outside the workspace root also requires `external_directory` for the same absolute target. A standalone tool configured with its own `cwd` uses that directory as the root. Configure search separately because an approved directory search can reveal matching lines from any included file. An approved Local command runs with host access. Use operating system isolation for untrusted processes. The policy controls tool dispatch and explicit skill expansion. Configured instructions and Skill discovery roots are selected by the host and resolved in the Workspace environment.
 
 ## File tools
 

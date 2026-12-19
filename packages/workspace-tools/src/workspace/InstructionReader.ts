@@ -1,4 +1,5 @@
-import { Effect, FileSystem, Path, Schema } from "effect"
+import type { Files, WorkspaceAccess } from "@etsc/environment"
+import { Effect, type Path, Schema } from "effect"
 import { makeStrictUtf8Decoder } from "../text/Utf8.ts"
 import { isWithinWorkspace } from "./Workspace.ts"
 
@@ -10,12 +11,15 @@ export class WorkspaceInstructionsError
 
 export const failure = (message: string) => new WorkspaceInstructionsError({ message })
 
-export const makeInstructionReader = Effect.fnUntraced(function*(root: string, maxFileBytes: number) {
-  const fs = yield* FileSystem.FileSystem
-  const paths = yield* Path.Path
+export function makeInstructionReader(
+  root: string,
+  maxFileBytes: number,
+  paths: Path.Path,
+  fs: Pick<Files, "stat" | "open"> & Pick<WorkspaceAccess, "realPath">
+) {
   const resolve = Effect.fnUntraced(function*(path: string) {
     const resolved = yield* fs.realPath(path).pipe(
-      Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.void)
+      Effect.catchIf((error) => error._tag === "PlatformError" && error.reason._tag === "NotFound", () => Effect.void)
     )
     if (!isWithinWorkspace(paths, root, resolved ?? path)) {
       return yield* failure(`Instruction path is outside workspace root: ${path}`)
@@ -46,4 +50,4 @@ export const makeInstructionReader = Effect.fnUntraced(function*(root: string, m
   }, Effect.scoped)
 
   return { resolve, read }
-})
+}

@@ -1,5 +1,6 @@
-import { Effect, FileSystem, Path, Result, Schema } from "effect"
-import { hostWorkspace, isWithinWorkspace } from "../workspace/Workspace.ts"
+import { EnvironmentError } from "@etsc/environment"
+import { Effect, Result, Schema } from "effect"
+import { discoveryFiles, isWithinWorkspace, localBinding, Workspace } from "../workspace/Workspace.ts"
 import { makeSkillReader, SkillError } from "./SkillFile.ts"
 import { makeSkillResources } from "./SkillResources.ts"
 
@@ -24,11 +25,20 @@ export interface SkillMetadata {
 }
 
 export const makeSkillCatalog = Effect.fnUntraced(function*(options: SkillsOptions) {
-  const fs = yield* FileSystem.FileSystem
-  const paths = yield* Path.Path
-  const { root, cwd } = yield* hostWorkspace
-  const resources = yield* makeSkillResources()
-  const reader = yield* makeSkillReader(options.maxFileBytes ?? 64 * 1024)
+  const workspace = yield* Workspace
+  const { root, cwd } = workspace
+  const binding = workspace.binding ?? (yield* localBinding)
+  const fs = yield* discoveryFiles(binding)
+  const paths = binding.path
+  const { openNoFollow } = fs
+  if (!openNoFollow) {
+    return yield* new EnvironmentError({
+      reason: "Unsupported",
+      message: "Environment cannot open files without following symbolic links"
+    })
+  }
+  const resources = makeSkillResources(paths, fs)
+  const reader = makeSkillReader(options.maxFileBytes ?? 64 * 1024, { ...fs, openNoFollow })
   const diagnostics: Array<string> = []
   const visited = new Set<string>()
   const byName = new Map<string, SkillMetadata>()
@@ -37,9 +47,10 @@ export const makeSkillCatalog = Effect.fnUntraced(function*(options: SkillsOptio
     directory: string,
     boundary: string | undefined,
     kind: "default" | "configured" | "nested"
-  ): Effect.fn.Return<void> {
+  ): Effect.fn.Return<void, EnvironmentError> {
     const resolved = yield* Effect.result(fs.realPath(directory))
     if (Result.isFailure(resolved)) {
+      if (resolved.failure._tag === "EnvironmentError") return yield* resolved.failure
       if (kind !== "default" || resolved.failure.reason._tag !== "NotFound") diagnostics.push(resolved.failure.message)
       return
     }
@@ -52,6 +63,7 @@ export const makeSkillCatalog = Effect.fnUntraced(function*(options: SkillsOptio
     visited.add(baseDir)
     const entries = yield* Effect.result(fs.readDirectoryEntries(baseDir))
     if (Result.isFailure(entries)) {
+      if (entries.failure._tag === "EnvironmentError") return yield* entries.failure
       diagnostics.push(entries.failure.message)
       return
     }
@@ -59,6 +71,7 @@ export const makeSkillCatalog = Effect.fnUntraced(function*(options: SkillsOptio
       const path = paths.join(baseDir, "SKILL.md")
       const result = yield* Effect.result(reader.discover(path))
       if (Result.isFailure(result)) {
+        if (result.failure._tag === "EnvironmentError") return yield* result.failure
         diagnostics.push(result.failure.message)
         return
       }
@@ -112,5 +125,5 @@ export const makeSkillCatalog = Effect.fnUntraced(function*(options: SkillsOptio
     }
     return { name, path: skill.path, baseDir: skill.baseDir, content, ...yield* resources(skill.baseDir) }
   })
-  return { catalog, diagnostics, permitted, load }
+  return { catalog, diagnostics, permitted, load, bindingId: binding.bindingId }
 })

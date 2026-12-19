@@ -7,14 +7,17 @@ export const localProvider = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const host = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner)
+  const open = (target: string, noFollow: boolean) =>
+    fs.open(target, { noFollow }).pipe(Effect.map((file) => ({
+      stat: file.stat,
+      read: (buffer: Uint8Array) => file.read(buffer)
+    })))
   const files: Driver["files"] = {
     workspace: yield* localWorkspace(fs, path),
     stat: (target) => fs.stat(target),
-    open: (target) =>
-      fs.open(target).pipe(Effect.map((file) => ({
-        stat: file.stat,
-        read: (buffer: Uint8Array) => file.read(buffer)
-      })))
+    open: (target) => open(target, false),
+    openNoFollow: (target) => open(target, true),
+    readDirectoryEntries: (target) => fs.readDirectoryEntries(target)
   }
   const spawner: Driver["spawner"] = Option.isNone(host) ? undefined : {
     modes: ["merged", "split"],

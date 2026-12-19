@@ -41,12 +41,13 @@ export const accessFor = (binding: Binding) =>
       new EnvironmentError({ reason: "Unsupported", message: "Environment lacks workspace file operations" })
     )
 
-export const hostWorkspace = Effect.gen(function*() {
-  const workspace = yield* Workspace
-  if (workspace.binding) {
-    return yield* new WorkspaceError({ message: "This plugin requires an unbound local workspace" })
+export const discoveryFiles = Effect.fnUntraced(function*(binding: Binding) {
+  const { readDirectoryEntries } = binding.files
+  if (!readDirectoryEntries) {
+    return yield* new EnvironmentError({ reason: "Unsupported", message: "Environment lacks typed directory listing" })
   }
-  return workspace
+  const { realPath } = yield* accessFor(binding)
+  return { ...binding.files, realPath, readDirectoryEntries }
 })
 
 export const workspacePlugin = (options: WorkspaceOptions) => plugin({ config: options })

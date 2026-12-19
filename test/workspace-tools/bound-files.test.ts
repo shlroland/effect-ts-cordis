@@ -1,12 +1,22 @@
-import { type PermissionTarget, Tools, toolsPlugin } from "@etsc/agent-runtime"
+import { ContextMessages, contextMessagesPlugin, type PermissionTarget, Tools, toolsPlugin } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { App, Plugin } from "@etsc/core"
-import { type Command, Environment, externalEnvironmentPlugin, type Files, providerPlugin } from "@etsc/environment"
+import {
+  type Command,
+  Environment,
+  EnvironmentError,
+  externalEnvironmentPlugin,
+  type Files,
+  providerPlugin
+} from "@etsc/environment"
 import { localProvider } from "@etsc/environment/local"
 import {
   searchToolsPlugin,
   shellToolsPlugin,
+  Skills,
+  skillsPlugin,
   Workspace,
+  workspaceInstructionsPlugin,
   workspacePlugin,
   workspaceToolsPlugin
 } from "@etsc/workspace-tools"
@@ -32,12 +42,16 @@ const fixture = Effect.gen(function*() {
   const local = yield* (yield* localProvider).acquire()
   const access = local.files.workspace!
   let conflict = false
+  let disconnected = false
+  const unavailable = new EnvironmentError({ reason: "Unavailable", message: "Target disconnected" })
   const files: Files = {
     stat: (p) => local.files.stat(physical(p)),
     open: (p) => local.files.open(physical(p)),
+    openNoFollow: (p) => disconnected ? Effect.fail(unavailable) : local.files.openNoFollow!(physical(p)),
+    readDirectoryEntries: (p) => local.files.readDirectoryEntries!(physical(p)),
     workspace: {
       lstat: (p) => access.lstat(physical(p)),
-      realPath: (p) => access.realPath(physical(p)).pipe(Effect.map(logical)),
+      realPath: (p) => disconnected ? Effect.fail(unavailable) : access.realPath(physical(p)).pipe(Effect.map(logical)),
       snapshot: (p) => access.snapshot(physical(p)),
       commit: (change) =>
         Effect.gen(function*() {
@@ -58,6 +72,9 @@ const fixture = Effect.gen(function*() {
     graph,
     files,
     path,
+    disconnect: () => {
+      disconnected = true
+    },
     changeBeforeCommit: () => {
       conflict = true
     }
@@ -233,5 +250,122 @@ test("bound processes share approval identity, preserve argv and hide host logs"
       }])
       expect(closed).toBe(2)
       expect(hostCalls).toBe(0)
+    })).pipe(Effect.provide(layer))
+  ))
+
+test("bound instructions and skills read the target namespace during discovery, refresh and invocation", () =>
+  Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { fs, host, target, cwd, graph, disconnect } = yield* fixture
+      const skillDir = ".agents/skills/review"
+      const skillHeader = (description: string) => `---\nname: review\ndescription: ${description}\n---\n`
+      for (const [root, label] of [[host, "Host"], [target, "Target"]] as const) {
+        yield* fs.writeFileString(join(root, "AGENTS.md"), `${label} root instructions`)
+        yield* fs.makeDirectory(join(root, "app", "nested"))
+        yield* fs.writeFileString(join(root, "app", "nested", "AGENTS.md"), `${label} nested instructions`)
+        yield* fs.writeFileString(join(root, "app", "nested", "file.txt"), label)
+        yield* fs.makeDirectory(join(root, ".claude/rules"), { recursive: true })
+        yield* fs.writeFileString(join(root, ".claude/rules/base.md"), `${label} rule`)
+        yield* fs.makeDirectory(join(root, skillDir), { recursive: true })
+        yield* fs.writeFileString(join(root, skillDir, "SKILL.md"), skillHeader(`${label} description`) + label)
+        yield* fs.writeFileString(join(root, skillDir, `${label}.md`), `${label} resource`)
+      }
+      yield* fs.makeDirectory(join(target, "extra-skills", "extra"), { recursive: true })
+      yield* fs.writeFileString(
+        join(target, "extra-skills", "extra", "SKILL.md"),
+        "---\nname: extra\ndescription: Configured target skill\n---\nExtra"
+      )
+
+      const app = yield* App.launch(Plugin.mergeAll(
+        graph,
+        contextMessagesPlugin(),
+        toolsPlugin(),
+        workspacePlugin({ cwd, environment: "bound" }),
+        workspaceToolsPlugin(),
+        workspaceInstructionsPlugin(),
+        skillsPlugin({ directories: [join(host, "extra-skills")] })
+      ))
+      const tools = yield* app.registry.get(Tools)
+      const contexts = yield* app.registry.get(ContextMessages)
+      const { catalog } = yield* app.registry.get(Skills)
+      const { bindingId } = yield* app.registry.get(Environment)
+      expect(catalog.map(({ name, description }) => [name, description])).toEqual([
+        ["extra", "Configured target skill"],
+        ["review", "Target description"]
+      ])
+      const input = { sessionId: "bound" }
+      const baseline = yield* contexts.prepare({ ...input, history: [] })
+      expect(baseline.map(({ source }) => source)).toEqual(["workspace-instructions", "skill-catalog"])
+      const instructions = baseline[0]!.text
+      expect(instructions).toContain("Target root instructions")
+      expect(instructions).toContain("Target rule")
+      expect(instructions.indexOf("Target root instructions")).toBeLessThan(instructions.indexOf("Target rule"))
+      expect(instructions).not.toContain("Host")
+      expect(instructions).not.toContain("nested")
+
+      const history = [
+        ...baseline,
+        {
+          kind: "tool-result",
+          name: "read",
+          result: { kind: "success", value: { path: join(cwd, "nested/file.txt") } }
+        }
+      ] as const
+      const refreshed = yield* contexts.prepare({ ...input, history })
+      expect(refreshed).toMatchObject([{
+        source: "workspace-instructions",
+        text: expect.stringContaining("Target nested instructions")
+      }])
+
+      yield* fs.writeFileString(join(target, skillDir, "SKILL.md"), skillHeader("Target description") + "Fresh body")
+      const seen: Array<PermissionTarget> = []
+      yield* tools.registerPolicy({
+        visible: () => true,
+        authorize: ({ targets }) =>
+          Effect.sync(() => {
+            seen.push(...targets)
+          })
+      })
+      const baseDir = join(host, skillDir)
+      expect(yield* tools.execute("skill", { name: "review" })).toMatchObject({
+        path: join(baseDir, "SKILL.md"),
+        baseDir,
+        content: "Fresh body",
+        files: ["Target.md"]
+      })
+      expect(yield* contexts.prepare({ ...input, history: [...history, ...refreshed], inputs: ["/skill:review"] }))
+        .toMatchObject([{ source: "skills", text: expect.stringContaining("Fresh body") }])
+      expect(seen).toEqual(Array.from({ length: 2 }, () => ({ action: "skill", resource: "review", bindingId })))
+      expect(yield* tools.execute("read", { path: join(baseDir, "Target.md") })).toMatchObject({
+        content: "Target resource"
+      })
+
+      disconnect()
+      expect((yield* Effect.flip(tools.execute("skill", { name: "review" }))).message).toContain("Target disconnected")
+      expect((yield* Effect.flip(contexts.prepare({ ...input, history }))).message).toContain("Target disconnected")
+    })).pipe(Effect.provide(layer))
+  ))
+
+test("implicit readers require their target file capabilities at registration", () =>
+  Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { cwd, files, path } = yield* fixture
+      const launch = (
+        configuredFiles: Files,
+        plugin: ReturnType<typeof workspaceInstructionsPlugin | typeof skillsPlugin>
+      ) =>
+        App.launch(Plugin.mergeAll(
+          externalEnvironmentPlugin("limited").pipe(
+            Plugin.provide(providerPlugin({ acquire: () => Effect.succeed({ path, files: configuredFiles }) }))
+          ),
+          contextMessagesPlugin(),
+          toolsPlugin(),
+          workspacePlugin({ cwd, environment: "bound" }),
+          plugin
+        ))
+      const basic: Files = { stat: files.stat, open: files.open, workspace: files.workspace! }
+      expect(yield* Effect.flip(launch(basic, workspaceInstructionsPlugin()))).toMatchObject({ _tag: "ChildFailed" })
+      const lists: Files = { ...basic, readDirectoryEntries: files.readDirectoryEntries! }
+      expect(yield* Effect.flip(launch(lists, skillsPlugin()))).toMatchObject({ _tag: "ChildFailed" })
     })).pipe(Effect.provide(layer))
   ))

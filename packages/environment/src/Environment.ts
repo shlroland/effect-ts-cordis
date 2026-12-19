@@ -33,6 +33,12 @@ export interface Files {
   readonly workspace?: WorkspaceAccess
   readonly stat: (path: string) => Effect.Effect<Metadata, OperationError>
   readonly open: (path: string) => Effect.Effect<Reader, OperationError, Scope.Scope>
+  /** Opens a file for reading and rejects a symbolic link at the final component. */
+  readonly openNoFollow?: Files["open"]
+  /** Returns bare child names and their entry types, without following symbolic links. */
+  readonly readDirectoryEntries?: (
+    path: string
+  ) => Effect.Effect<ReadonlyArray<FileSystem.DirectoryEntry>, OperationError>
 }
 
 export type OutputMode = "merged" | "split"
@@ -128,7 +134,8 @@ export const bind = Effect.fn("Environment.bind")(function*(
         )
       })
 
-    const access = driver.files.workspace
+    const { files: driverFiles } = driver
+    const { workspace: access, openNoFollow, readDirectoryEntries } = driverFiles
     const workspace: WorkspaceAccess | undefined = access && {
       realPath: (path) => run(() => access.realPath(path)),
       lstat: (path) => run(() => access.lstat(path)),
@@ -137,8 +144,10 @@ export const bind = Effect.fn("Environment.bind")(function*(
     }
     const files: Files = {
       ...(workspace ? { workspace } : {}),
-      stat: (path) => run(() => driver.files.stat(path)),
-      open: (path) => scoped(() => driver.files.open(path))
+      stat: (path) => run(() => driverFiles.stat(path)),
+      open: (path) => scoped(() => driverFiles.open(path)),
+      ...(openNoFollow ? { openNoFollow: (path) => scoped(() => openNoFollow(path)) } : {}),
+      ...(readDirectoryEntries ? { readDirectoryEntries: (path) => run(() => readDirectoryEntries(path)) } : {})
     }
 
     const spawn: Binding["spawn"] = (command) =>

@@ -6,7 +6,7 @@ import { Effect, FileSystem, Stream } from "effect"
 import { join } from "node:path"
 import { layer } from "../../packages/loader/src/Live.ts"
 
-test("Local reads scoped files and preserves both process output modes", () =>
+test("Local reads scoped files, lists typed entries and preserves both process output modes", () =>
   Effect.runPromise(
     Effect.scoped(Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
@@ -19,6 +19,15 @@ test("Local reads scoped files and preserves both process output modes", () =>
       const bytes = new Uint8Array(6)
       expect(yield* reader.read(bytes)).toBe(6)
       expect(new TextDecoder().decode(bytes)).toBe("target")
+      const link = env.path.join(cwd, "link")
+      yield* fs.symlink(path, link)
+      expect(yield* env.files.readDirectoryEntries!(cwd)).toEqual(expect.arrayContaining([
+        { name: "a b", type: "File" },
+        { name: "link", type: "SymbolicLink" }
+      ]))
+      expect(yield* Effect.isFailure(env.files.openNoFollow!(link))).toBe(true)
+      const regular = yield* env.files.openNoFollow!(path)
+      expect((yield* regular.stat).type).toBe("File")
       const args = ["-c", "cat \"$1\" && printf tail >&2; exit 7", "test", "a b"]
       const command = { command: "/bin/sh", args, cwd }
       const first = yield* env.spawn({ ...command, output: "merged" })
@@ -42,6 +51,7 @@ test("Local reads scoped files and preserves both process output modes", () =>
       ).toEqual([7, "target", "tail"])
       yield* Instance.dispose(app.root)
       expect((yield* Effect.flip(env.files.stat(path))).reason).toBe("Unavailable")
+      expect((yield* Effect.flip(env.files.readDirectoryEntries!(cwd))).reason).toBe("Unavailable")
     })).pipe(Effect.provide(layer))
   ))
 
