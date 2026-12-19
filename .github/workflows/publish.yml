@@ -98,5 +98,7 @@ jobs:
             wait_for_download "$package@$version"
           }
 
+          publish @etsc/event ./dist/release/etsc-event.tgz
+          npm view "@etsc/event@$version" version --prefer-online
           publish @etsc/core ./dist/release/etsc-core.tgz
           publish effect-ts-cordis ./dist/release/effect-ts-cordis.tgz

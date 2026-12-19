@@ -108,6 +108,16 @@ The tool definitions available to an agent for a model step after applying scope
 **AgentLoop**:
 The coordination of model requests, tool calls, and tool results across steps. One driver; tool start and input admission are the loop strategy. See [AGENT-LOOP.md](docs/AGENT-LOOP.md).
 
+**Model reference**:
+A [Model.Ref](docs/adr/0009-model-reference.md) identifies an application provider route, a model ID on that route, and an optional reasoning effort. A native Agent captures its selection at creation. A summary request has its own selection.
+
+**Model catalog**
+
+A [Model.Catalog](packages/agent-runtime/src/Model.ts) lists the models advertised by one provider. Each `Model.Info` has a unique ID within that catalog and may describe token limits and reasoning efforts. The provider decides whether it accepts an unlisted ID.
+
+**Token measurement**:
+An estimate of the input size of one model request, including the assembled prompt and the resolved tool definitions. [TokenMeter](docs/adr/0008-token-meter.md) computes it. ContextCompaction decides whether it fits the available budget.
+
 **Inbox**:
 The pending inputs for one Agent. Each input has a target that determines the boundary at which the AgentLoop can claim it.
 

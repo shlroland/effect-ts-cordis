@@ -7,3 +7,4 @@ export {
   type AgentSubmission,
   type CreateAgentOptions
 } from "../Agents.ts"
+export { RuntimeEvent } from "../RuntimeEvent.ts"

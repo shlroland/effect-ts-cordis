@@ -45,6 +45,8 @@ bun examples/dsh-web/RunNative.ts "$HOME/.local/share/etsc/dsh-web/package.json"
 
 The native profile registers an ETSC-backed AgentFactory with the DSH Agent Registry. The official Web App and DSH session storage consume DSH messages and stream frames. ETSC runs each text turn through its AgentLoop and calls a Responses endpoint. Set `DEEPSEEK_BASE_URL` if you use a custom endpoint.
 
+The Web plugin registers the ETSC route once. Each turn reads the current DSH selection and uses its model ID for both the request and the saved reply. If DSH has no selection, the plugin uses its configured default model. The DSH provider name stays in the session record.
+
 Use the model menu to change the reasoning effort for the next turn. DeepSeek receives Low, High, and Max as `low`, `high`, and `max`. DSH `0.2.3-alpha.4` only offers Off for a DeepSeek model whose default effort is Off.
 
 This example supports one text prompt at a time. It uses an empty native tool registry.

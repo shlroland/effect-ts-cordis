@@ -1,0 +1,30 @@
+{
+  "name": "@etsc/workspace-tools",
+  "version": "0.1.0-alpha.1",
+  "type": "module",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./instructions": "./src/workspace/Instructions.ts",
+    "./search": "./src/search/Search.ts",
+    "./shell": "./src/shell/Shell.ts",
+    "./skills": "./src/skills/Skills.ts",
+    "./workspace": "./src/workspace/Workspace.ts"
+  },
+  "dependencies": {
+    "@etsc/agent-runtime": "workspace:*",
+    "@etsc/core": "workspace:*",
+    "gray-matter": "4.0.3",
+    "yaml": "^2.8.2"
+  },
+  "peerDependencies": {
+    "effect": "^4.1.4"
+  },
+  "files": [
+    "src"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "tag": "alpha"
+  }
+}

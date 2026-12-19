@@ -1,12 +1,24 @@
-import { AgentLoop, Llm, SessionManager, Tools } from "@etsc/agent-runtime"
+import { AgentLoop, Llm, Model, SessionManager, Tools, withOutput } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
-import { ConfigProvider, Effect, Schema } from "effect"
+import { Cause, ConfigProvider, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect"
 import { join } from "node:path"
 import { deepSeek } from "../../examples/chatbot/DeepSeek.ts"
 
-test("the default DeepSeek model can run a Responses tool before response.completed", async () => {
+test("the default DeepSeek model can run a Responses tool before response.completed", () => runToolTurn())
+
+test("closing the registration scope rejects new requests while the active Responses stream finishes", () =>
+  runToolTurn("registration"))
+
+test("closing the request scope aborts the Responses stream and records the interrupted turn", () =>
+  runToolTurn("request"))
+
+async function runToolTurn(close?: "registration" | "request") {
   const ran = Promise.withResolvers<void>()
+  const firstText = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const disconnected = Promise.withResolvers<void>()
+  const output: Array<string> = []
   let responseCompleted = false
   let executions = 0
   let requests = 0
@@ -14,18 +26,26 @@ test("the default DeepSeek model can run a Responses tool before response.comple
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
+      const step = ++requests
+      if (step > 2) return new Response("Unexpected extra request", { status: 400 })
       expect(new URL(request.url).pathname).toBe("/responses")
       expect(request.headers.get("authorization")).toBe("Bearer test-key")
       const body = Schema.decodeUnknownSync(Schema.Struct({
         stream: Schema.Boolean,
         model: Schema.String,
         store: Schema.Boolean,
+        max_output_tokens: Schema.Number,
         reasoning: Schema.Struct({ effort: Schema.String }),
         tools: Schema.Array(Schema.Unknown),
         input: Schema.Array(Schema.Unknown)
       }))(await request.json())
-      expect(body).toMatchObject({ stream: true, model: "deepseek-flash", store: false, reasoning: { effort: "none" } })
-      const step = ++requests
+      expect(body).toMatchObject({
+        stream: true,
+        model: "deepseek-flash",
+        store: false,
+        reasoning: { effort: "none" },
+        max_output_tokens: 256
+      })
       const response = { id: `resp_${step}`, model: "deepseek-flash", created_at: 1 }
       const encoder = new TextEncoder()
       return new Response(
@@ -55,7 +75,12 @@ test("the default DeepSeek model can run a Responses tool before response.comple
                 call_id: "call_1",
                 output: "tool result"
               })
-              send("response.output_text.delta", { item_id: "msg_2", output_index: 0, content_index: 0, delta: "Done" })
+              const message = { item_id: "msg_2", output_index: 0, content_index: 0 }
+              request.signal.addEventListener("abort", () => disconnected.resolve(), { once: true })
+              send("response.output_text.delta", { ...message, delta: "Do" })
+              await resume.promise
+              if (request.signal.aborted) return
+              send("response.output_text.delta", { ...message, delta: "ne" })
             }
             send("response.completed", { response })
             controller.close()
@@ -82,7 +107,12 @@ test("the default DeepSeek model can run a Responses tool before response.comple
             })
           )
         )
-        yield* llm.registerProvider("deepseek", provider)
+        const ref = Model.make({ providerId: "deepseek", id: model })
+        const owner = yield* Effect.scope
+        const registration = yield* Scope.fork(owner)
+        const request = yield* Scope.fork(owner)
+        yield* llm.registerProvider(ref.providerId, provider, { supportsMaxOutputTokens: true })
+          .pipe(Scope.provide(registration))
         yield* tools.register({
           name: "signal",
           description: "Signal the test server",
@@ -99,15 +129,43 @@ test("the default DeepSeek model can run a Responses tool before response.comple
               return "tool result"
             })
         })
-        expect(yield* loop.runTurn({ provider: "deepseek", model, session, text: "Run signal." })).toBe(
-          "Done"
+        const turn = yield* loop.runTurn({ model: ref, session, text: "Run signal.", maxOutputTokens: 256 }).pipe(
+          withOutput(({ text }) => {
+            output.push(text)
+            firstText.resolve()
+          }),
+          Effect.forkIn(request)
         )
+        yield* Effect.raceFirst(Effect.promise(() => firstText.promise), Fiber.join(turn))
+        expect(output).toEqual(["Do"])
+        if (close === "registration") {
+          yield* Scope.close(registration, Exit.void)
+          const error = yield* llm.stream({ model: ref, prompt: "New request." }).pipe(Stream.runDrain, Effect.flip)
+          expect(error).toMatchObject({ _tag: "LlmError", message: "Unknown provider: deepseek" })
+        }
+        if (close === "request") {
+          yield* Scope.close(request, Exit.void)
+          const exit = yield* Fiber.await(turn)
+          expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+          yield* Effect.promise(() => disconnected.promise)
+          expect(output).toEqual(["Do"])
+          expect((yield* session.records).slice(-2).map(({ data }) => data)).toMatchObject([
+            { kind: "assistant", text: "Do", interrupted: true },
+            { kind: "turn-ended", status: "interrupted" }
+          ])
+        } else {
+          resume.resolve()
+          expect(yield* Fiber.join(turn)).toBe("Done")
+          expect(output).toEqual(["Do", "ne"])
+          expect((yield* session.records).at(-1)?.data).toMatchObject({ kind: "turn-ended", status: "completed" })
+        }
         expect(requests).toBe(2)
         expect(executions).toBe(1)
       })).pipe(Effect.timeout("3 seconds"))
     )
   } finally {
     ran.resolve()
+    resume.resolve()
     await server.stop(true)
   }
-})
+}

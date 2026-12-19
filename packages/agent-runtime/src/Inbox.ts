@@ -1,18 +1,20 @@
-import { Brand, Clock, Effect, Queue, Ref } from "effect"
+import { Brand, Clock, Effect, Queue, Ref, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 
 export type PendingMessageId = string & Brand.Brand<"PendingMessageId">
 
 export const PendingMessageId = Brand.nominal<PendingMessageId>()
 
-export type InboxTarget = "next-turn" | "next-step"
+export const InboxTarget = Schema.Literals(["next-turn", "next-step"])
+export type InboxTarget = typeof InboxTarget.Type
 
-export interface PendingMessage {
-  readonly id: PendingMessageId
-  readonly text: string
-  readonly target: InboxTarget
-  readonly createdAt: number
-}
+export const PendingMessage = Schema.Struct({
+  id: Schema.String.check(Schema.isUUID()).pipe(Schema.fromBrand("PendingMessageId", PendingMessageId)),
+  text: Schema.String,
+  target: InboxTarget,
+  createdAt: Schema.Number
+})
+export type PendingMessage = typeof PendingMessage.Type
 
 export interface Inbox {
   readonly list: Effect.Effect<ReadonlyArray<PendingMessage>>

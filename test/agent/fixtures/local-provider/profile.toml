@@ -1,0 +1,23 @@
+[[plugins]]
+id = "runtime"
+name = "@etsc/agent-runtime"
+
+[[plugins]]
+id = "session-persistence"
+name = "@etsc/session-persistence"
+
+[[plugins]]
+id = "local-models"
+name = "local-models-test-plugin"
+config = { route = "company" }
+
+[[plugins]]
+id = "compaction"
+name = "@etsc/context-compaction"
+
+[plugins.config]
+provider = "company"
+model = "brief"
+summaryWindow = 4096
+summaryOutputReserve = 256
+keepRecentTurns = 0

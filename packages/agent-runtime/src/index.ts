@@ -26,7 +26,16 @@ export {
   type RunTurnOptions,
   withOutput
 } from "./AgentLoop.ts"
-export type { AgentLoopEvents, ModelRequestError, ModelStep } from "./AgentLoopEvents.ts"
+export {
+  AgentEvents,
+  type AgentLoopEvents,
+  type CompletedStep,
+  type ModelRequestError,
+  type ModelStep,
+  type RequestCapacityCheck,
+  type StepDecision,
+  type UsageBaseline
+} from "./AgentLoopEvents.ts"
 export {
   type Agent,
   AgentError,
@@ -38,16 +47,39 @@ export {
 } from "./Agents.ts"
 export type { DshSession, DshSessionsOptions } from "./compat/CordisSessions.ts"
 export type { DshToolsOptions } from "./compat/CordisTools.ts"
+export * as ContextBudget from "./ContextBudget.ts"
+export * as ContextBudgets from "./ContextBudgets.ts"
+export {
+  type ContextChange,
+  type ContextEntry,
+  ContextMessages,
+  contextMessagesPlugin,
+  type ContextPlan,
+  type ContextPreparation,
+  type ContextProvider,
+  type ContextProviderState,
+  type InputContextProvider,
+  type PlannedContextProvider,
+  type PrepareContext
+} from "./ContextMessages.ts"
 export { type Inbox, type InboxTarget, makeInbox, type PendingMessage, PendingMessageId } from "./Inbox.ts"
 export { Llm, LlmError, llmPlugin, type LlmProvider, type LlmRequest, type LlmResponse } from "./Llm.ts"
+export * as Model from "./Model.ts"
+export * as Provider from "./Provider.ts"
+export { ProviderUsage, requestPrefix } from "./ProviderUsage.ts"
+export { RuntimeEvent } from "./RuntimeEvent.ts"
 export {
+  ContextMessage,
   type HistorySegment,
   HistorySegmentId,
+  type PendingTool,
   type Session,
   SessionError,
   type SessionEvent,
   SessionManager,
+  SessionPosition,
   type SessionRecord,
+  type SessionSnapshot,
   type SessionState,
   type ToolResult,
   TurnId
@@ -55,11 +87,19 @@ export {
 export {
   type PromptContext,
   type PromptSection,
+  type RenderedPrompt,
   SystemPrompt,
   SystemPromptError,
   systemPromptPlugin
 } from "./SystemPrompt.ts"
-export { type Tool, type ToolCall, type ToolDefinition, ToolError, type ToolEvents, Tools } from "./Tools.ts"
+export {
+  type PermissionPolicy,
+  type PermissionRequest,
+  type PermissionTarget,
+  permissionTargetKey,
+  type ToolPermission
+} from "./ToolPermission.ts"
+export { makeTool, type Tool, type ToolCall, type ToolDefinition, ToolError, ToolEvents, Tools } from "./Tools.ts"
 
 export function sessionManagerPlugin(): ReturnType<typeof nativeSessionManagerPlugin>
 export function sessionManagerPlugin(options: DshSessionsOptions): ReturnType<typeof cordisSessions>
@@ -87,8 +127,9 @@ export const plugin = (entry?: { readonly config?: unknown }) => {
 
 export { CompactionCommit, type CompactionOutcome, type CompactionSnapshot } from "./ContextCompaction.ts"
 
-export { toPrompt } from "./AgentPrompt.ts"
+export { type PromptSources, renderContextText, toPrompt } from "./AgentPrompt.ts"
 export { compactionRecord } from "./ContextCompaction.ts"
 export { decodeSessionEvent, nativeEventRecord } from "./Session.ts"
 
-export { projectSessionHistory } from "./Session.ts"
+export { type CompactionBoundary, covers as compactionCovers, type StepBoundary } from "./CompactionBoundaries.ts"
+export { projectSessionHistory, scanCompactionHistory } from "./Session.ts"

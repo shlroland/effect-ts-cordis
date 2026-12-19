@@ -1,0 +1,13 @@
+{
+  "name": "local-models-test-plugin",
+  "private": true,
+  "type": "module",
+  "main": "./Provider.ts",
+  "dependencies": {
+    "@etsc/agent-runtime": "workspace:*",
+    "@etsc/context-compaction": "workspace:*",
+    "@etsc/core": "workspace:*",
+    "@etsc/session-persistence": "workspace:*",
+    "effect": "^4.1.4"
+  }
+}

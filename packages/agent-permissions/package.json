@@ -1,0 +1,25 @@
+{
+  "name": "@etsc/agent-permissions",
+  "version": "0.1.0-alpha.1",
+  "type": "module",
+  "main": "./src/index.ts",
+  "dependencies": {
+    "@etsc/agent-runtime": "workspace:*",
+    "@etsc/core": "workspace:*",
+    "@etsc/event": "workspace:*",
+    "@etsc/shared": "workspace:*"
+  },
+  "peerDependencies": {
+    "effect": "^4.1.4"
+  },
+  "files": [
+    "src"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "tag": "alpha"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

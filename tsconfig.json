@@ -8,16 +8,21 @@
   },
   "include": [
     "packages/shared/src",
+    "packages/agent-headless/src",
+    "packages/agent-permissions/src",
     "packages/agent-runtime/src",
     "packages/context-compaction/src",
     "packages/app-boot/src",
     "packages/bun-plugin/src",
     "packages/core/src",
+    "packages/event/src",
     "packages/effect-ts-cordis/src",
     "packages/loader/src",
     "packages/session-persistence/src",
     "packages/session-persistence-jsonl/src",
+    "packages/token-meter/src",
     "test",
-    "examples"
+    "examples",
+    "packages/workspace-tools/src"
   ]
 }

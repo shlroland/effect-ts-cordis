@@ -5,6 +5,7 @@
   "main": "./src/index.ts",
   "dependencies": {
     "@etsc/core": "workspace:*",
+    "@etsc/event": "workspace:*",
     "@etsc/session-persistence": "workspace:*",
     "@etsc/shared": "workspace:*"
   },

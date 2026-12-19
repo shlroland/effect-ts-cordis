@@ -10,7 +10,7 @@
 
 后续实现原生能力时，以 DSH 固定提交 `da0d9842` 为行为对照。先看 DSH 如何从工具注册走到模型请求和执行，再用 Effect 接口表达原生侧需要的行为。重点对照注册和卸载、scope 继承与覆盖、`allow` / `deny`、步骤声明校验、调用前检查和结果回填。DSH 插件继续通过兼容入口使用这些能力。[DSH Tools](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/core/tools/src/index.ts) · [DSH 执行流水线](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/core/tools/src/pipeline.ts) · [DSH AgentLoop](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/core/agent-loop/src/index.ts)
 
-1. 第一版 `AgentLoop.runTurn` 接收一个 `Session` 和用户消息，每步从会话日志重建对话，组装系统提示并向模型提供工具描述。工具调用串行执行，结果按调用 ID 写回会话，供下一步和后续轮次使用。`maxSteps` 默认 16。[原生 AgentLoop](../packages/agent-runtime/src/AgentLoop.ts) · [轮次测试](../test/agent/agent-loop.test.ts)
+1. 第一版 `AgentLoop.runTurn` 接收一个 `Session` 和用户消息，每步从会话日志重建对话，组装系统提示并向模型提供工具描述。工具调用串行执行，结果按调用 ID 写回会话，供下一步和后续轮次使用。`maxSteps` 默认不限步数，可显式设置正安全整数。[原生 AgentLoop](../packages/agent-runtime/src/AgentLoop.ts) · [轮次测试](../test/agent/agent-loop.test.ts)
 2. 子 agent 需要不同的工具权限时，给原生侧增加按 agent 解析的工具集。模型请求和执行查询使用同一份已解析工具集。对标 DSH 验证工具继承、限制、生效条件和卸载后的可见性。[共享工具集解析](../packages/agent-runtime/src/Tools.ts#L143)
 3. ETSC 发起的工具调用通过 `etsc/tools/pre-execute` 等待审批。审批插件用 `Events.as<ToolEvents>()` 在自己的 Scope 注册监听器，成功继续，返回 `ToolError` 拒绝当次调用。模型调用会传入 Session ID、Turn ID、step 和 call ID。混跑时，ETSC 在 DSH 的前置策略和 guard 放行、流水线进入工具定义时调用共享钩子。原版 DSH AgentLoop 经 `ctx.tools` 执行时使用 DSH 自己的策略入口。[共享钩子](../packages/agent-runtime/src/Tools.ts) · [DSH 适配](../packages/agent-runtime/src/compat/CordisTools.ts) · [审批测试](../test/agent/tool-approval.test.ts)
 

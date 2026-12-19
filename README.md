@@ -12,17 +12,29 @@ bun add @etsc/core@alpha 'effect@^4.1.4'
 
 Existing projects can keep importing from `effect-ts-cordis`. That package forwards the original entry points to the same version of `@etsc/core`.
 
-New plugins can declare events with `declare module "@etsc/core/event-map"`. Existing declarations at `effect-ts-cordis/engine/Events/EventMap` still contribute to `Events`.
+The standalone [@etsc/event](packages/event/README.md) package exports `Events`, `SubscriptionRef` and `EventFeed`. New plugins can declare events with `declare module "@etsc/core/event-map"`. Existing declarations at `effect-ts-cordis/engine/Events/EventMap` still contribute to `Events`.
 
 ## Develop
 
 - `bun install` installs the workspace dependencies.
 - `bun run check` runs lint, type checking, and tests.
-- `bun run pack:release` prepares the npm tarballs in `dist/release` and checks them in a separate Bun project.
+- `bun run pack:release` prepares the npm tarballs in `dist/release` and checks them in separate Bun projects with and without the permissions plugin.
 
 Run `bun examples/minimal-app/Run.ts` to start the empty TOML profile and close it at the end of the command. An application can call `boot` from `@etsc/app-boot` inside its Effect Scope to keep the profile running for the lifetime of that Scope.
 
 Run `bun examples/bun-plugin/Run.ts` for a minimal example or `bun examples/native-plugin-lifecycle.ts` to see consumers pause and resume as a provider is replaced. The repository enables the [Bun plugin](packages/bun-plugin/README.md) for `examples/` so each native plugin can read services with `yield* Tag` and let Bun infer its runtime dependencies.
+
+### Headless Agent examples
+
+Run the [headless hosts](examples/agent-headless/README.md) with the same simulated model and in-memory tool. No model credentials are required.
+
+```sh
+bun examples/agent-headless/OneShot.ts
+bun examples/agent-headless/LongLived.ts
+bun examples/agent-headless/LongLived.ts --reject
+```
+
+The [Headless API](packages/agent-headless/README.md) supports live output, reconnection, turn controls and optional approvals.
 
 ## Documentation
 
@@ -37,11 +49,11 @@ The site source lives in [`packages/docs`](packages/docs).
 
 ## Release
 
-The [publish workflow](.github/workflows/publish.yml) verifies the npm tarballs and publishes `@etsc/core` and `effect-ts-cordis` in dependency order to the npm `alpha` tag through trusted publishing.
+The [publish workflow](.github/workflows/publish.yml) verifies the npm tarballs and publishes `@etsc/event`, `@etsc/core` and `effect-ts-cordis` in dependency order to the npm `alpha` tag through trusted publishing.
 
-1. Set the same version in both public workspace manifests and run `bun install` to update the lockfile.
-2. To submit the core tarball for manual approval, run `bun run pack:release` and `npm stage publish ./dist/release/etsc-core.tgz --access public --tag alpha` with an npm account that has write access to `@etsc`.
-3. In both npm packages' settings, authorize the GitHub Actions trusted publisher for owner `shlroland`, repository `effect-ts-cordis`, and workflow `publish.yml`. Allow `npm publish`.
+1. Set the same version in the event, core and legacy workspace manifests and run `bun install` to update the lockfile.
+2. For manual releases, stage `etsc-event.tgz` before `etsc-core.tgz`. To submit the core tarball for manual approval, run `bun run pack:release` and `npm stage publish ./dist/release/etsc-core.tgz --access public --tag alpha` with an npm account that has write access to `@etsc`.
+3. In the settings for all three npm packages, authorize the GitHub Actions trusted publisher for owner `shlroland`, repository `effect-ts-cordis`, and workflow `publish.yml`. Allow `npm publish`.
 4. Commit the release changes, then create and push the matching `vX.Y.Z` tag. The workflow skips versions already published.
 
 ### Agent runtime preview

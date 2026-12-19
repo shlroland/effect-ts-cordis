@@ -2,7 +2,7 @@ import { createAssistantMessage, createToolResultMessage, createUserMessage, Too
 import { SessionId } from "@deepseek-ai/dsh-session"
 import { SessionProjectionRegistry } from "@deepseek-ai/dsh-session-projection"
 import { SessionStore } from "@deepseek-ai/dsh-session-store"
-import { AgentLoop, Llm, SessionManager, Tools, TurnId } from "@etsc/agent-runtime"
+import { AgentLoop, Llm, Model, SessionManager, Tools, TurnId } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Plugin } from "@etsc/bun-plugin/auto"
 import { Cordis, Instance } from "@etsc/core"
@@ -130,17 +130,17 @@ export function verifyMixedRuntime(format: "toml" | "dsh") {
               role === "system" ? [] : [[role, content.map((part) => part.type === "text" ? part.text : part.type)]]
             )
             assert.deepEqual(conversation, [
-              ["user", ["from Effect"]],
-              ["user", ["from DSH"]],
+              ["user", ["from Effect", "from DSH"]],
               ["assistant", ["from the native handler"]],
               ["user", ["New input"]]
             ])
             return Stream.make({ type: "text-delta", id: "reply", delta: "New reply" })
           }))
       })
-      yield* llm.registerProvider("example", () => Effect.succeed(model))
+      const ref = Model.make({ providerId: "example", id: "example" })
+      yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
       assert.equal(
-        yield* loop.runTurn({ provider: "example", model: "example", session: continuation, text: "New input" }),
+        yield* loop.runTurn({ model: ref, session: continuation, text: "New input" }),
         "New reply"
       )
       assert.deepEqual(yield* session.records, original)

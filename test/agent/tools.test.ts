@@ -1,4 +1,5 @@
 import { ToolError, type ToolEvents, Tools } from "@etsc/agent-runtime"
+import { makeTool } from "@etsc/agent-runtime/tools"
 import { boot } from "@etsc/app-boot"
 import { Events, Instance } from "@etsc/core"
 import { expect, test } from "bun:test"
@@ -43,7 +44,7 @@ test("tool handlers receive only validated inputs, including transformed async r
       run: () => Effect.succeed(null)
     }))
     expect(invalid.message).toContain("Standard Schema V1")
-    yield* tools.register({
+    const trim = makeTool({
       name: "trim",
       description: "Trim a string",
       jsonSchema: { type: "string" },
@@ -61,6 +62,7 @@ test("tool handlers receive only validated inputs, including transformed async r
         return Effect.succeed(text.toUpperCase())
       }
     })
+    yield* tools.register(trim)
     expect((yield* Effect.flip(tools.execute("trim", 42))).message).toContain("expected string")
     expect((yield* Effect.flip(tools.execute("trim", "  blocked  "))).message).toBe("Tool denied")
     expect(yield* tools.execute("trim", "  hello ")).toBe("HELLO")

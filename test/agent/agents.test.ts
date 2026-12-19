@@ -1,10 +1,52 @@
-import { Agents, type AgentState, Llm, SessionManager, Tools, TurnId, withOutput } from "@etsc/agent-runtime"
+import {
+  AgentEvents,
+  Agents,
+  type AgentState,
+  Llm,
+  Model,
+  SessionManager,
+  Tools,
+  TurnId,
+  withOutput
+} from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { expect, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Option, Queue, Schema, Scope, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 import { join } from "node:path"
 import { modelStream } from "./model-stream.ts"
+
+const selection = { model: Model.make({ providerId: "test", id: "test-model" }) }
+
+test("agents keep model and effort together across refreshes and provider resolution", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { launched } = yield* boot({ profileDir: join(import.meta.dir, "profile") })
+    const agents = yield* launched.registry.get(Agents)
+    const llm = yield* launched.registry.get(Llm)
+    const ref = Model.make({ providerId: "company", id: "internal", reasoningEffort: "high" })
+    yield* launched.events.on(
+      AgentEvents.PreStep,
+      Effect.fnUntraced(function*(step) {
+        expect(step.request.model).toStrictEqual(ref)
+        expect((yield* step.refreshRequest).model).toStrictEqual(ref)
+      })
+    )
+    yield* llm.registerProvider(ref.providerId, (id, options) =>
+      LanguageModel.make({
+        generateText: () => Effect.die("Expected streaming"),
+        streamText: () =>
+          modelStream(Effect.succeed([
+            { type: "text-delta", id: "reply", delta: `${id}/${options?.reasoningEffort}` }
+          ]))
+      }))
+    const input = { ...ref }
+    const agent = yield* agents.create({ model: input })
+    input.id = Model.Id.make("changed")
+    expect(agent.model).toStrictEqual(ref)
+    expect(Object.isFrozen(agent.model)).toBe(true)
+    expect(yield* agent.send("Hello")).toBe("internal/high")
+  })))
+})
 
 test("agents send turns to their own sessions and stop work when disposed", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
@@ -24,8 +66,7 @@ test("agents send turns to their own sessions and stop work when disposed", asyn
             : Effect.succeed([{ type: "text-delta", id: "reply", delta: "hello" }])
         }))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(provider))
-    const selection = { provider: "test", model: "test-model" }
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(provider))
     const first = yield* agents.create(selection)
     const owner = yield* Scope.fork(yield* Effect.scope)
     const second = yield* agents.create(selection).pipe(Scope.provide(owner))
@@ -82,8 +123,8 @@ test("the driver admits queued submissions in order with their own output callba
           return [{ type: "text-delta", id: "reply", delta: text }]
         }))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(provider))
-    const agent = yield* agents.create({ provider: "test", model: "test-model" })
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(provider))
+    const agent = yield* agents.create(selection)
     const first = yield* agent.submit("first")
     yield* Deferred.await(entered)
     const secondOutput: Array<string> = []
@@ -132,8 +173,8 @@ test("agent observers see queue edits and an atomic transition from pending mess
           )
         )
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(provider))
-    const agent = yield* agents.create({ provider: "test", model: "test-model" })
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(provider))
+    const agent = yield* agents.create(selection)
     const states = yield* Queue.unbounded<AgentState>()
     const observer = yield* agent.observeState.pipe(
       Stream.runForEach((state) => Queue.offer(states, state)),
@@ -214,8 +255,8 @@ test("new and promoted steering enter the current turn after its tool results", 
           return [{ type: "text-delta", id: "reply", delta: `reply ${requests.length}` }]
         }))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(provider))
-    const agent = yield* agents.create({ provider: "test", model: "test-model" })
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(provider))
+    const agent = yield* agents.create(selection)
     expect(yield* Effect.flip(agent.steer("idle"))).toMatchObject({ _tag: "AgentError" })
     const first = yield* agent.submit("first")
     yield* Deferred.await(toolStarted)
@@ -266,8 +307,8 @@ test("steering can continue a text reply within the turn's step limit", async ()
           return [{ type: "text-delta", id: "reply", delta: `reply ${step + 1}` }]
         }))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(provider))
-    const agent = yield* agents.create({ provider: "test", model: "test-model", maxSteps: 2 })
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(provider))
+    const agent = yield* agents.create({ ...selection, maxSteps: 2 })
     const first = yield* agent.submit("first")
     yield* Deferred.await(entered[0])
     const steering = yield* agent.steer("continue")

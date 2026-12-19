@@ -1,5 +1,7 @@
 # effect-ts-cordis 架构（Effect 内核优先）
 
+按主题查阅[架构决策记录](adr/README.md)。领域术语见 [CONTEXT.md](../CONTEXT.md)。
+
 > 状态：设计基线。实现按文末垂直切片推进；Cordis 兼容门面在语义引擎稳定后再做。
 >
 > 当前[原生插件示例](NATIVE-PLUGIN-GUIDE.md)用 Bun 从类型推导等待清单。core 也支持显式声明依赖。[`$` 注入方案](./PLUGIN-DOLLAR-INJECT.md)仍是草案。
@@ -19,7 +21,7 @@
 1. **Effect 优先，差异入表**（见 [ADR-0001](adr/0001-effect-first-over-cordis-parity.md)）：与 Effect Scope/Layer/结构化并发冲突时偏向 Effect；Cordis 差异记入**已知语义差异表**。表内缺口可由 Phase 2 门面补；表外 spec 失败仍当 L1 bug。Phase 1 **硬约束**：L-Unload、父子级联、committed view、inertia（见差异表）。
 2. **Instance 状态机 ⊃ Scope**：Effect `Scope` 只管 finalizer；热重载由自建 `Instance` 状态机驱动（满血状态集：Pending / Loading / Active / Unloading / Failed / Disposed）。
 3. **先绿原生，后绿门面**：Phase 1 用 Effect 惯用 API 写插件；Phase 2 再提供 `import { Context } from 'cordis'` 形状。
-4. **单包起步**：保持仓库单库结构；内部按目录分层，暂不拆 `schemastery-adapter`。
+4. **包依赖单向**：基础包定义扩展契约，上层插件注册具体实现。依赖方向由 [workspace 依赖检查](#workspace-依赖检查) 验证。
 5. **语法在门面**：兼容层只做 API 形状与 Promise 桥接，不把隔离表 / Instance 状态 / 事件语义塞进 Proxy。
 
 ---
@@ -182,7 +184,7 @@ const LoggerLive = Plugin.effect(Logger, function*() {
   return { info: (msg) => console.log(msg) }
 })
 
-const BotLive = Plugin.effect(Bot, function*() {
+const BotLive = Plugin.effect(Bot, [Database, Logger], function*() {
   const db = yield* Database
   const log = yield* Logger
   return {
@@ -326,7 +328,22 @@ Registry 按 realm 持有服务值、提供者和绑定身份。Cordis 的 `ctx.
 
 ## Bun workspace 目录结构
 
+### Workspace 依赖检查
+
+运行 `bun test test/architecture` 可以单独执行[依赖测试](../test/architecture/dependencies.test.ts)。CI 通过 `bun run check` 执行同一组测试。
+
+- 从根目录 `package.json` 的 `workspaces.packages` 发现各包，检查 `dependencies`、`peerDependencies` 和 `optionalDependencies` 构成的工作区依赖图是否有环。
+- `@etsc/event` 不依赖其他工作区包。`@etsc/core` 只允许依赖工作区内的 `@etsc/event` 和 `@etsc/shared`。`@etsc/agent-runtime` 只允许依赖工作区内的 `@etsc/core`、`@etsc/event`、`@etsc/shared` 和 `@etsc/session-persistence`。这些规则覆盖直接依赖和间接依赖。新增插件时，由插件依赖运行时并注册服务，例如 [工具权限策略](adr/0006-tool-permissions.md)。
+- 对可发布包的 `src` 检查静态导入、类型导入、再导出以及使用字符串字面量的 `import()` 和 `require()`。文件路径必须留在包内，外部包必须在本包声明。根目录安装的依赖和 `devDependencies` 不计入运行时依赖。运行时计算的模块名由宿主和加载器处理。
+
+### 事件机制
+
+[`@etsc/event`](../packages/event/README.md) 统一导出三种机制。需要插件参与执行流程时使用 `Events`。订阅时需要立即读取当前值时使用 Effect 原生的 `SubscriptionRef`。只关心接入后发生的实时事件时使用 `EventFeed`，每个订阅者独立缓冲。Session 的持久化记录和宿主事件协议由各业务包定义。
+
+### 核心目录
+
 ```text
+packages/event/src/        # Events、SubscriptionRef、EventFeed
 packages/core/src/
   index.ts                 # Phase1: export * as App / MountSettings / Events / Instance / Plugin / Registry / ServiceConfig
   engine/
@@ -338,7 +355,7 @@ packages/core/src/
     ServiceConfig.ts       # 公共门面：yield* ServiceConfig 再 .get
     MountSettings/internal/
     Events/EventMap.ts     # ambient { payload, error } 表
-    Events/internal/       # hub + dispatch
+    Events/internal/       # 转发至 @etsc/event，兼容已有导入路径
     Instance/internal/     # 状态机 + Scope + use / load / supervise
     Plugin/internal/       # service / effect / gen / provide / graph
     Registry/internal/     # realm 服务表

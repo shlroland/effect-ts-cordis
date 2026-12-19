@@ -8,14 +8,16 @@ import {
   type SessionPersistenceError
 } from "@etsc/session-persistence"
 import * as Uuid from "@etsc/shared/Uuid"
-import { Clock, Effect, Exit, Result, Schema, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
+import { Clock, Effect, Exit, Ref, Result, Schema, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
+import { scanBoundaries } from "./CompactionBoundaries.ts"
 import { CompactionCommit, compactionRecord, type CompactionSnapshot } from "./ContextCompaction.ts"
 import { ModelLimitReason } from "./Llm.ts"
+import { ProviderUsage } from "./ProviderUsage.ts"
 import { readMessageRecord } from "./SessionHistory.ts"
 
 export { HistorySegmentId } from "@etsc/session-persistence"
 
-const ToolResultSchema = Schema.Union([
+export const ToolResultSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("success"), value: Schema.Json }),
   Schema.Struct({ kind: Schema.Literal("failure"), message: Schema.String })
 ])
@@ -23,7 +25,7 @@ export type ToolResult = typeof ToolResultSchema.Type
 
 const AssistantToolCall = Schema.Struct({ id: Schema.String, name: Schema.String, input: Schema.Json })
 type AssistantToolCall = typeof AssistantToolCall.Type
-const AssistantContent = Schema.Array(Schema.Struct({
+export const AssistantContent = Schema.Array(Schema.Struct({
   type: Schema.Literals(["text", "reasoning"]),
   text: Schema.String
 }))
@@ -31,8 +33,23 @@ const AssistantContent = Schema.Array(Schema.Struct({
 export const TurnId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("TurnId"))
 export type TurnId = typeof TurnId.Type
 
+export const ContextMessage = Schema.Struct({
+  kind: Schema.Literal("context"),
+  source: Schema.NonEmptyString,
+  text: Schema.NonEmptyString,
+  delivery: Schema.optionalKey(Schema.Literal("once")),
+  metadata: Schema.optionalKey(Schema.Json)
+})
+export type ContextMessage = typeof ContextMessage.Type
+const ContextBatch = Schema.NonEmptyArray(ContextMessage)
+
+export const TurnStatus = Schema.Literals(["completed", "failed", "interrupted"])
+export const IncompleteReason = Schema.Union([ModelLimitReason, Schema.Literal("failed")])
+
 const Event = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("user"), text: Schema.String }),
+  ContextMessage,
+  Schema.Struct({ kind: Schema.Literal("context-batch"), messages: ContextBatch }),
   Schema.Struct({ kind: Schema.Literal("tool-call"), name: Schema.String, input: Schema.Json }),
   Schema.Struct({ kind: Schema.Literal("tool-queued"), ...AssistantToolCall.fields }),
   Schema.Struct({ kind: Schema.Literal("tool-started"), id: Schema.String }),
@@ -46,12 +63,13 @@ const Event = Schema.Union([
     kind: Schema.Literal("assistant"),
     text: Schema.String,
     content: Schema.optionalKey(AssistantContent),
+    usage: Schema.optionalKey(ProviderUsage),
     interrupted: Schema.optionalKey(Schema.Literal(true)),
     calls: Schema.optionalKey(Schema.Array(AssistantToolCall))
   }),
   Schema.Struct({
     kind: Schema.Literal("assistant-incomplete"),
-    reason: Schema.Union([ModelLimitReason, Schema.Literal("failed")]),
+    reason: IncompleteReason,
     text: Schema.String,
     content: AssistantContent
   }),
@@ -60,7 +78,7 @@ const Event = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("turn-ended"),
     turnId: TurnId,
-    status: Schema.Literals(["completed", "failed", "interrupted"])
+    status: TurnStatus
   })
 ])
 export type SessionEvent = typeof Event.Type
@@ -92,11 +110,58 @@ export class SessionError extends Schema.TaggedError<SessionError>()("SessionErr
 export const sessionError = (cause: unknown) =>
   new SessionError({ message: cause instanceof Error ? cause.message : String(cause) })
 
+export const SessionPosition = Schema.Struct({
+  segmentId: HistorySegmentId,
+  nextSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+export type SessionPosition = typeof SessionPosition.Type
+
+export interface PendingTool {
+  readonly turnId: TurnId
+  readonly step: number
+  readonly callId: string
+  readonly name: string
+  readonly input: Schema.Json
+  readonly status: "queued" | "started"
+}
+
+export interface SessionSnapshot {
+  readonly position: SessionPosition
+  readonly history: ReadonlyArray<SessionEvent>
+  readonly pendingTools: ReadonlyArray<PendingTool>
+  readonly activeStep: { readonly turnId: TurnId; readonly step: number } | undefined
+}
+
+type SegmentListener = (previous: HistorySegmentId, position: SessionPosition) => Effect.Effect<void>
+type NotifyCommit = (position: SessionPosition) => Effect.Effect<void>
+
 export interface Session {
   readonly id: string
-  readonly append: (event: SessionEvent) => Effect.Effect<void, SessionError>
+  /** Native sessions notify after persistence while still holding the mutation permit. */
+  readonly append: (event: SessionEvent, notify?: NotifyCommit) => Effect.Effect<void, SessionError>
+  /** Absent on backends without native history segments. */
+  readonly timeline?: {
+    readonly segmentId?: Effect.Effect<HistorySegmentId>
+    readonly snapshot: Effect.Effect<SessionSnapshot, SessionError>
+    readonly onSegmentChange: (
+      notify: SegmentListener
+    ) => Effect.Effect<void, never, Scope.Scope>
+  }
+  /** Queue a notification for the next step of this live session. */
+  readonly enqueueContext: (message: Omit<ContextMessage, "kind" | "delivery">) => Effect.Effect<void, SessionError>
+  /** Commit one batch and acknowledge only the notifications included in it. */
+  readonly commitContext: (
+    messages: ReadonlyArray<ContextMessage>,
+    options: { readonly drain: boolean }
+  ) => Effect.Effect<ReadonlyArray<ContextMessage>, SessionError>
   readonly history: Effect.Effect<ReadonlyArray<SessionEvent>, SessionError>
   readonly contextHistory: Session["history"]
+  /** Identifies a projected summary without parsing user text or reading the log twice. */
+  readonly contextProjection?: Effect.Effect<{
+    readonly history: ReadonlyArray<SessionEvent>
+    readonly summary?: SessionEvent
+    readonly resultSeqs?: ReadonlyMap<SessionEvent, number>
+  }, SessionError>
   readonly commitCompaction?: (
     snapshot: CompactionSnapshot,
     entry: CompactionCommit
@@ -131,16 +196,45 @@ export const toolOutcomeUnknown =
   "Tool outcome unknown after interruption. Verify any external changes before retrying."
 
 export function sessionView(
-  session: Omit<Session, "history" | "contextHistory">
+  session: Omit<Session, "history" | "contextHistory" | "enqueueContext" | "commitContext">
 ): Session {
+  const pending = Ref.makeUnsafe<ReadonlyArray<ContextMessage>>([])
+  const commits = Semaphore.makeUnsafe(1)
+  const contextProjection = session.currentRecords.pipe(Effect.flatMap(projectContextHistory))
   return {
     ...session,
+    enqueueContext: (message) =>
+      Schema.decodeUnknownEffect(ContextMessage)({ ...message, kind: "context", delivery: "once" }).pipe(
+        Effect.mapError(sessionError),
+        Effect.flatMap((notice) => Ref.update(pending, (queued) => [...queued, structuredClone(notice)]))
+      ),
+    commitContext: (messages, { drain }) =>
+      commits.withPermit(Effect.uninterruptible(Effect.gen(function*() {
+        const queued = drain ? yield* Ref.get(pending) : []
+        if (messages.length === 0 && queued.length === 0) return []
+        const batch = yield* Schema.decodeUnknownEffect(ContextBatch)([...messages, ...queued]).pipe(
+          Effect.mapError(sessionError)
+        )
+        yield* session.append(batch.length === 1 ? batch[0] : { kind: "context-batch", messages: batch })
+        // Enqueues may continue during the write. Acknowledge only its original prefix.
+        if (queued.length > 0) yield* Ref.update(pending, (current) => current.slice(queued.length))
+        return batch
+      }))),
     history: session.currentRecords.pipe(Effect.flatMap(projectSessionHistory)),
-    contextHistory: session.currentRecords.pipe(Effect.flatMap(projectContextHistory))
+    contextProjection,
+    contextHistory: contextProjection.pipe(Effect.map(({ history }) => history))
   }
 }
 
-export function projectSessionHistory(log: ReadonlyArray<SessionRecord>) {
+export function projectSessionHistory(log: ReadonlyArray<SessionRecord>, previews?: ReadonlyMap<number, Schema.Json>) {
+  return projectHistory(log, previews)
+}
+
+function projectHistory(
+  log: ReadonlyArray<SessionRecord>,
+  previews?: ReadonlyMap<number, Schema.Json>,
+  resultSeqs?: Map<SessionEvent, number>
+) {
   return Effect.try({
     try: () => {
       const history: Array<SessionEvent> = []
@@ -157,11 +251,19 @@ export function projectSessionHistory(log: ReadonlyArray<SessionRecord>) {
         }
       }
       for (const record of log) {
-        const event = record.type === nativeEventRecord
+        let event = record.type === nativeEventRecord
           ? Schema.decodeUnknownSync(Event)(record.data)
           : readMessageRecord(record)
         if (event === undefined || event.kind === "tool-started") continue
-        if (event.kind === "tool-queued") {
+        if (record.type === nativeEventRecord && event.kind === "tool-result" && event.result.kind === "success") {
+          const value = previews?.get(record.seq)
+          if (value !== undefined) event = { ...event, result: { kind: "success", value } }
+          resultSeqs?.set(event, record.seq)
+        }
+        if (event.kind === "context-batch") {
+          flush()
+          history.push(...event.messages)
+        } else if (event.kind === "tool-queued") {
           const { id, name, input } = event
           calls.set(id, { id, name, input })
         } else if (event.kind === "tool-result" && event.id !== undefined && calls.has(event.id)) {
@@ -184,55 +286,33 @@ export function projectSessionHistory(log: ReadonlyArray<SessionRecord>) {
   })
 }
 
+const readEvent = Schema.decodeUnknownSync(Event)
+const readCompaction = Schema.decodeUnknownSync(CompactionCommit)
+
+function* compactionInputs(log: ReadonlyArray<SessionRecord>) {
+  for (const { type, seq, data } of log) {
+    if (type === nativeEventRecord) yield { seq, event: readEvent(data) }
+    if (type === compactionRecord) yield { seq, commit: readCompaction(data) }
+  }
+}
+
+export const scanCompactionHistory = (log: ReadonlyArray<SessionRecord>) =>
+  Effect.try({ try: () => scanBoundaries(compactionInputs(log)), catch: sessionError })
+
 export const projectContextHistory = Effect.fnUntraced(function*(log: ReadonlyArray<SessionRecord>) {
-  if (!log.some((record) => record.type === compactionRecord)) return yield* projectSessionHistory(log)
-  let latest: CompactionCommit | undefined
-  const settled = new Set<number>()
-  let activeTurn: TurnId | undefined
-  const pending = new Set<string>()
-  for (const record of log) {
-    if (record.type !== nativeEventRecord) continue
-    const event = yield* Schema.decodeUnknownEffect(Event)(record.data).pipe(Effect.mapError(sessionError))
-    if (event.kind === "turn-started") {
-      if (activeTurn !== undefined) return yield* new SessionError({ message: "Overlapping Session turns" })
-      activeTurn = event.turnId
-      pending.clear()
-    } else if (event.kind === "tool-queued") {
-      pending.add(event.id)
-    } else if (event.kind === "assistant") {
-      for (const call of event.calls ?? []) pending.add(call.id)
-    } else if (event.kind === "tool-result" && event.id !== undefined) {
-      pending.delete(event.id)
-    } else if (event.kind === "turn-ended") {
-      if (activeTurn === event.turnId && pending.size === 0) settled.add(record.seq)
-      activeTurn = undefined
-    }
+  const resultSeqs = new Map<SessionEvent, number>()
+  if (!log.some((record) => record.type === compactionRecord)) {
+    return { history: yield* projectHistory(log, undefined, resultSeqs), resultSeqs }
   }
-  for (const record of log) {
-    if (record.type !== compactionRecord) continue
-    const entry = yield* Schema.decodeUnknownEffect(CompactionCommit)(record.data).pipe(Effect.mapError(sessionError))
-    const boundary = log.find((candidate) => candidate.seq === entry.coversThrough)
-    if (
-      boundary === undefined || boundary.seq >= record.seq ||
-      (latest !== undefined && entry.coversThrough <= latest.coversThrough)
-    ) {
-      return yield* new SessionError({ message: "Invalid compaction coverage" })
-    }
-    const event = yield* Schema.decodeUnknownEffect(Event)(boundary.data).pipe(Effect.mapError(sessionError))
-    if (boundary.type !== nativeEventRecord || event.kind !== "turn-ended" || !settled.has(boundary.seq)) {
-      return yield* new SessionError({ message: "Compaction must end at a settled turn" })
-    }
-    latest = entry
-  }
-  const history = yield* projectSessionHistory(
-    log.filter((record) => latest === undefined || record.seq > latest.coversThrough)
+  const { latest, visible } = yield* scanCompactionHistory(log)
+  const history = yield* projectHistory(
+    log.filter((record) => visible.has(record.seq) || latest === undefined || record.seq > latest.coversThrough),
+    undefined,
+    resultSeqs
   )
-  return latest === undefined
-    ? history
-    : [
-      { kind: "user", text: `<history-summary>\n${latest.summary}\n</history-summary>` } satisfies SessionEvent,
-      ...history
-    ]
+  if (latest === undefined) return { history, resultSeqs }
+  const summary: SessionEvent = { kind: "user", text: `<history-summary>\n${latest.summary}\n</history-summary>` }
+  return { history: [summary, ...history], summary, resultSeqs }
 })
 
 function resolveRecords(state: SessionState): ReadonlyArray<SessionRecord> {
@@ -304,42 +384,63 @@ function applyEntries(state: SessionState, entries: ReadonlyArray<SessionLogEntr
   return { currentSegmentId, segments, nextSeq }
 }
 
-function interruptedTurnEvents(state: SessionState): ReadonlyArray<SessionEvent> {
+function openStep(records: ReadonlyArray<SessionRecord>) {
+  const pending = new Map<string, PendingTool>()
   let turnId: TurnId | undefined
-  const pending = new Map<string, { name: string; started: boolean }>()
-  for (const record of resolveRecords(state)) {
+  let step = 1
+  for (const record of records) {
     if (record.type !== nativeEventRecord) continue
     const decoded = decodeSessionEvent(record.data)
     if (Result.isFailure(decoded)) throw sessionError(decoded.failure)
     const event = decoded.success
     if (event.kind === "turn-started") {
       turnId = event.turnId
+      step = 1
       pending.clear()
     } else if (event.kind === "turn-ended" && event.turnId === turnId) {
       turnId = undefined
+      pending.clear()
     } else if (turnId !== undefined) {
       if (event.kind === "tool-queued") {
-        pending.set(event.id, { name: event.name, started: false })
+        pending.set(event.id, {
+          turnId,
+          step,
+          callId: event.id,
+          name: event.name,
+          input: event.input,
+          status: "queued"
+        })
       } else if (event.kind === "tool-started") {
         const call = pending.get(event.id)
-        if (call !== undefined) call.started = true
+        if (call !== undefined) pending.set(event.id, { ...call, status: "started" })
       } else if (event.kind === "assistant") {
-        for (const { id, name } of event.calls ?? []) pending.set(id, { name, started: true })
+        for (const { id, name, input } of event.calls ?? []) {
+          pending.set(id, { turnId, step, callId: id, name, input, status: "started" })
+        }
+        step++
+      } else if (event.kind === "assistant-incomplete") {
+        step++
       } else if (event.kind === "tool-result" && event.id !== undefined) {
         pending.delete(event.id)
       }
     }
   }
-  if (turnId === undefined) return []
+  return { activeStep: turnId === undefined ? undefined : { turnId, step }, pendingTools: [...pending.values()] }
+}
+
+function interruptedTurnEvents(state: SessionState): ReadonlyArray<SessionEvent> {
+  const { activeStep, pendingTools } = openStep(resolveRecords(state))
+  if (!activeStep) return []
+  const { turnId } = activeStep
   const events: Array<SessionEvent> = []
-  for (const [id, { name, started }] of pending) {
+  for (const { callId: id, name, status } of pendingTools) {
     events.push({
       kind: "tool-result",
       id,
       name,
       result: {
         kind: "failure",
-        message: started ? toolOutcomeUnknown : toolNotStarted
+        message: status === "started" ? toolOutcomeUnknown : toolNotStarted
       }
     })
   }
@@ -374,12 +475,20 @@ const makeSession = Effect.fnUntraced(function*(log: SessionLog) {
   const records = snapshot.pipe(
     Effect.map(({ segments }) => structuredClone(Array.from(segments.values()).flatMap((segment) => segment.records)))
   )
-  const commit = Effect.fnUntraced(function*(before: SessionState, entry: SessionLogEntry) {
+  const position = (state: SessionState): SessionPosition =>
+    Object.freeze({ segmentId: state.currentSegmentId, nextSeq: state.nextSeq })
+  const listeners = new Set<SegmentListener>()
+  const commit = Effect.fnUntraced(function*(before: SessionState, entry: SessionLogEntry, notify?: NotifyCommit) {
     const next = applyEntries(before, [entry])
     yield* log.append([entry]).pipe(Effect.mapError(sessionError))
     yield* SubscriptionRef.set(state, next)
+    if (notify) yield* notify(position(next))
+    if (entry.kind === "segment") {
+      const changed = position(next)
+      for (const listener of listeners) yield* listener(before.currentSegmentId, changed)
+    }
   })
-  const appendEvent: Session["appendEvent"] = (type, data, intent) =>
+  const appendEvent = (type: string, data: Schema.Json, intent?: Schema.JsonObject, notify?: NotifyCommit) =>
     mutations.withPermit(Effect.uninterruptible(Effect.gen(function*() {
       if (type === compactionRecord) {
         return yield* new SessionError({ message: "Use commitCompaction to append a summary" })
@@ -387,7 +496,7 @@ const makeSession = Effect.fnUntraced(function*(log: SessionLog) {
       const before = yield* snapshot
       const time = yield* Clock.currentTimeMillis
       const record = { ...structuredClone(intent), type, data: structuredClone(data), seq: before.nextSeq, time }
-      yield* commit(before, { kind: "record", record })
+      yield* commit(before, { kind: "record", record }, notify)
     })))
   const revertBefore = Effect.fnUntraced(function*(turnId: TurnId) {
     const result = yield* turns.withPermitsIfAvailable(1)(
@@ -406,10 +515,29 @@ const makeSession = Effect.fnUntraced(function*(log: SessionLog) {
     historyState: snapshot.pipe(Effect.map((state) => structuredClone(state))),
     observeHistory: SubscriptionRef.changes(state).pipe(
       Stream.map(currentRecords),
-      Stream.mapEffect(projectSessionHistory)
+      Stream.mapEffect((records) => projectSessionHistory(records))
     ),
     appendEvent,
-    append: (event) => appendEvent(nativeEventRecord, event),
+    append: (event, notify) => appendEvent(nativeEventRecord, event, undefined, notify),
+    timeline: {
+      segmentId: snapshot.pipe(Effect.map((state) => state.currentSegmentId)),
+      snapshot: snapshot.pipe(Effect.flatMap(Effect.fnUntraced(function*(state) {
+        const log = currentRecords(state)
+        const history = yield* projectSessionHistory(log)
+        const running = yield* Effect.try({ try: () => openStep(log), catch: sessionError })
+        return { position: position(state), history, ...running }
+      }))),
+      onSegmentChange: (notify) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            listeners.add(notify)
+          }),
+          () =>
+            Effect.sync(() => {
+              listeners.delete(notify)
+            })
+        )
+    },
     turns,
     revertBefore,
     commitCompaction: (source, input) =>

@@ -1,4 +1,5 @@
-import { Agents, Llm, SessionManager, Tools, TurnId, withOutput } from "@etsc/agent-runtime"
+import { attach } from "@etsc/agent-headless"
+import { Agents, Llm, Model, SessionManager, Tools, TurnId, withOutput } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { layer } from "@etsc/loader"
 import { SessionId, SessionPersistence } from "@etsc/session-persistence"
@@ -9,16 +10,18 @@ import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { modelStream } from "./model-stream.ts"
 
+const ref = Model.make({ providerId: "test", id: "test" })
 const installAnchor = join(import.meta.dir, "profile", "package.json")
 
-const makeProfile = Effect.fnUntraced(function*(compression: "none" | "zstd", automaticCompaction = false) {
-  const fs = yield* FileSystem.FileSystem
-  const profileDir = yield* fs.makeTempDirectoryScoped()
-  const root = join(profileDir, "sessions")
-  yield* fs.writeFileString(join(profileDir, "package.json"), "{}")
-  yield* fs.writeFileString(
-    join(profileDir, "profile.toml"),
-    `
+const makeProfile = Effect.fnUntraced(
+  function*(compression: "none" | "zstd", automaticCompaction = false, previewBytes?: number) {
+    const fs = yield* FileSystem.FileSystem
+    const profileDir = yield* fs.makeTempDirectoryScoped()
+    const root = join(profileDir, "sessions")
+    yield* fs.writeFileString(join(profileDir, "package.json"), "{}")
+    yield* fs.writeFileString(
+      join(profileDir, "profile.toml"),
+      `
 [[plugins]]
 id = "runtime"
 name = "@etsc/agent-runtime"
@@ -30,8 +33,8 @@ name = "@etsc/session-persistence-jsonl"
 root = ${JSON.stringify(root)}
 ${compression === "none" ? "compression = \"none\"" : ""}
 ${
-      automaticCompaction
-        ? `[[plugins]]
+        automaticCompaction
+          ? `[[plugins]]
 id = "compaction"
 name = "@etsc/context-compaction"
 [plugins.config]
@@ -40,14 +43,73 @@ model = "summary"
 summaryWindow = 8000
 summaryOutputReserve = 300
 keepRecentTurns = 1
+${previewBytes === undefined ? "" : `toolResultPreviewBytes = ${previewBytes}`}
 [plugins.config.automatic]
 contextWindow = 2820
 outputReserve = 200`
-        : ""
-    }
+          : ""
+      }
 `
+    )
+    return { profile: { profileDir, installAnchor }, root }
+  }
+)
+
+test("a completed assistant round-trips usage in the same JSONL record and keeps it out of prompts", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { profile } = yield* makeProfile("none")
+      const usage = {
+        inputTokens: { total: 12000, uncached: 8900, cacheRead: 3000, cacheWrite: 100 },
+        outputTokens: { total: 55, text: 5, reasoning: 50 }
+      }
+      const saved = yield* Effect.scoped(Effect.gen(function*() {
+        const { launched } = yield* boot(profile)
+        const llm = yield* launched.registry.get(Llm)
+        const model = yield* LanguageModel.make({
+          generateText: () => Effect.die("Expected a streaming request"),
+          streamText: () =>
+            Stream.make(
+              { type: "text-delta", id: "reply", delta: "Done" },
+              { type: "finish", reason: "stop", usage }
+            )
+        })
+        yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+        const agent = yield* (yield* launched.registry.get(Agents)).create({ model: ref })
+        expect(yield* agent.send("Begin")).toBe("Done")
+        const records = yield* agent.session.records
+        expect(records).toHaveLength(4)
+        expect(records[2]?.data).toMatchObject({
+          kind: "assistant",
+          usage: {
+            ...usage,
+            segmentId: (yield* agent.session.historyState).currentSegmentId,
+            messageCount: 1,
+            digest: expect.stringMatching(/^[a-f0-9]{64}$/)
+          }
+        })
+        return { id: agent.session.id, records }
+      }))
+      const { launched } = yield* boot(profile)
+      const llm = yield* launched.registry.get(Llm)
+      const model = yield* LanguageModel.make({
+        generateText: () => Effect.die("Expected a streaming request"),
+        streamText: ({ prompt }) => {
+          expect(JSON.stringify(prompt)).not.toContain("inputTokens")
+          expect(prompt.content).toHaveLength(3)
+          return modelStream(Effect.succeed([{ type: "text-delta", id: "reply", delta: "Continued" }]))
+        }
+      })
+      yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+      const agent = yield* (yield* launched.registry.get(Agents)).create({
+        model: ref,
+        sessionId: saved.id
+      })
+      expect(yield* agent.session.records).toEqual(saved.records)
+      expect(yield* agent.send("Continue")).toBe("Continued")
+      expect((yield* agent.session.history).at(-1)).not.toHaveProperty("usage")
+    })).pipe(Effect.provide(layer))
   )
-  return { profile: { profileDir, installAnchor }, root }
 })
 
 test("failed model responses survive reopening without replaying partial output or pending tool calls", async () => {
@@ -66,7 +128,7 @@ test("failed model responses survive reopening without replaying partial output 
           inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
           run: () => Effect.sync(() => ++executions)
         })
-        const usage = { inputTokens: {}, outputTokens: {} }
+        const usage = { inputTokens: { total: 100 }, outputTokens: { total: 9 } }
         const overflow = new AiError.AiError({
           module: "test",
           method: "streamText",
@@ -105,8 +167,8 @@ test("failed model responses survive reopening without replaying partial output 
             )
           }
         })
-        yield* llm.registerProvider("test", () => Effect.succeed(model))
-        const agent = yield* agents.create({ provider: "test", model: "test" })
+        yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+        const agent = yield* agents.create({ model: ref })
         const shown: Array<string> = []
         const collect = withOutput((delta) => shown.push(delta.text))
         expect(yield* agent.send("Stream error").pipe(collect, Effect.flip)).toMatchObject({
@@ -132,20 +194,24 @@ test("failed model responses survive reopening without replaying partial output 
           generateText: () => Effect.die("Expected a streaming request"),
           streamText: ({ prompt }) =>
             modelStream(Effect.sync(() => {
-              expect(prompt.content).toMatchObject([
+              const inputs = [
                 "Stream error",
                 "Stream length",
                 "Context overflow",
                 "Tool stream ended early",
                 "Buffered length",
                 "Continue"
-              ].map((text) => ({ role: "user", content: [{ type: "text", text }] })))
-              expect(prompt.content).toHaveLength(6)
+              ]
+              expect(prompt.content).toMatchObject([{
+                role: "user",
+                content: inputs.map((text) => ({ type: "text", text }))
+              }])
+              expect(prompt.content).toHaveLength(1)
               return [{ type: "text-delta", id: "reply", delta: "Recovered" }]
             }))
         })
-        yield* llm.registerProvider("test", () => Effect.succeed(model))
-        const agent = yield* agents.create({ provider: "test", model: "test", sessionId: id })
+        yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+        const agent = yield* agents.create({ model: ref, sessionId: id })
         const history = yield* agent.session.history
         expect(history.filter(({ kind }) => kind === "assistant-incomplete")).toEqual([
           {
@@ -219,15 +285,14 @@ for (const compression of ["none", "zstd"] as const) {
             streamText: ({ prompt }) =>
               modelStream(Effect.sync(() => {
                 expect(prompt.content).toMatchObject([
-                  { role: "user", content: [{ text: "A" }] },
-                  { role: "user", content: [{ text: "C" }] }
+                  { role: "user", content: [{ text: "A" }, { text: "C" }] }
                 ])
-                expect(prompt.content).toHaveLength(2)
+                expect(prompt.content).toHaveLength(1)
                 return [{ type: "text-delta", id: "reply", delta: "Done" }]
               }))
           })
-          yield* llm.registerProvider("test", () => Effect.succeed(model))
-          const agent = yield* agents.create({ provider: "test", model: "test", sessionId: saved.id })
+          yield* llm.registerProvider(ref.providerId, () => Effect.succeed(model))
+          const agent = yield* agents.create({ model: ref, sessionId: saved.id })
           expect(yield* agent.session.records).toEqual(saved.records)
           expect(yield* fs.readFile(filename)).toEqual(valid)
           expect(yield* agent.send("C")).toBe("Done")
@@ -286,7 +351,21 @@ await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
         const { launched } = yield* boot(profile)
         const manager = yield* launched.registry.get(SessionManager)
         const session = yield* manager.resume(id)
-        return yield* session.records
+        const agents = yield* launched.registry.get(Agents)
+        const agent = yield* agents.create({ model: ref, sessionId: id })
+        const { initial } = yield* attach(agent)
+        const records = yield* session.records
+        expect(initial).toMatchObject({
+          recovery: "versioned",
+          inbox: [],
+          pendingTools: [],
+          activeTurn: undefined,
+          activeStep: undefined,
+          position: { nextSeq: records.length }
+        })
+        expect(initial.history.at(-1)).toEqual({ kind: "turn-failed" })
+        expect(initial.history).toEqual(yield* session.history)
+        return records
       }))
       const records = yield* resume
       expect(records.slice(-5).map(({ data }) => data)).toMatchObject([
@@ -356,16 +435,16 @@ test("a profile enables compaction for agent.send and the next process sends the
             process.execPath,
             "-e",
             `
-import { Agents, Llm } from "@etsc/agent-runtime"
+import { Agents, Llm, Model } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
 import { Effect, Stream } from "effect"
 import { LanguageModel } from "effect/ai"
 import assert from "node:assert/strict"
 
 const resume = ${JSON.stringify(sessionId ?? null)}
-const older = "Archived fact ".repeat(88)
+const older = "Archived fact ".repeat(480)
 const recent = "Keep this recent turn."
-const trigger = "New detail ".repeat(61)
+const trigger = "New detail ".repeat(240)
 const followup = "Continue after restart."
 const summary = "The archived fact was recorded."
 const summaryMessage = "<history-summary>\\n" + summary + "\\n</history-summary>"
@@ -376,7 +455,8 @@ await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
   const llm = yield* launched.registry.get(Llm)
   let summaries = 0
   let requests = 0
-  yield* llm.registerProvider("test", (model) => LanguageModel.make({
+  const ref = Model.make({ providerId: "test", id: "chat" })
+  yield* llm.registerProvider(ref.providerId, (model) => LanguageModel.make({
     generateText: ({ prompt }) => Effect.sync(() => {
       assert.equal(model, "summary")
       assert.equal(resume, null)
@@ -404,8 +484,7 @@ await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
   }))
   const agents = yield* launched.registry.get(Agents)
   const agent = yield* agents.create({
-    provider: "test",
-    model: "chat",
+    model: ref,
     ...(resume === null ? {} : { sessionId: resume })
   })
   if (resume === null) {
@@ -432,6 +511,145 @@ await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
       const id = yield* run()
       expect(id).not.toBe("")
       expect(yield* run(id)).toBe(id)
+    })).pipe(Effect.provide(layer))
+  )
+})
+
+test("TOML pruning affects only the prompt while headless and reopened JSONL keep the original output", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { profile } = yield* makeProfile("none", true, 128)
+      const original = "Q".repeat(9250)
+      const saved = yield* Effect.scoped(Effect.gen(function*() {
+        const { launched } = yield* boot(profile)
+        const tools = yield* launched.registry.get(Tools)
+        let executions = 0
+        yield* tools.register({
+          name: "sample",
+          description: "Sample",
+          inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+          run: () => Effect.sync(() => ++executions === 1 ? original : "latest")
+        })
+        const llm = yield* launched.registry.get(Llm)
+        let requests = 0
+        const model = yield* LanguageModel.make({
+          generateText: () => Effect.die("Summary should not run"),
+          streamText: ({ prompt }) =>
+            modelStream(Effect.sync(() => {
+              if (++requests <= 2) return [{ type: "tool-call", name: "sample", id: `call-${requests}`, params: {} }]
+              const text = JSON.stringify(prompt)
+              expect(text).not.toContain(original)
+              expect(text).toContain("omitted")
+              expect(text).toContain("latest")
+              return [{ type: "text-delta", id: "reply", delta: "Done" }]
+            }))
+        })
+        const chat = Model.make({ providerId: "test", id: "chat" })
+        yield* llm.registerProvider(chat.providerId, () => Effect.succeed(model))
+        const agent = yield* (yield* launched.registry.get(Agents)).create({ model: chat })
+        expect(yield* agent.send("Sample")).toBe("Done")
+        expect(executions).toBe(2)
+        const { initial } = yield* attach(agent)
+        expect(JSON.stringify(initial.history)).toContain(original)
+        return { id: SessionId.make(agent.session.id), history: yield* agent.session.history }
+      }))
+      const { launched } = yield* boot(profile)
+      const session = yield* (yield* launched.registry.get(SessionManager)).resume(saved.id)
+      expect(yield* session.history).toEqual(saved.history)
+      expect(JSON.stringify(yield* session.contextHistory)).toContain(original)
+      expect(JSON.stringify(yield* session.records)).not.toContain("omitted")
+    })).pipe(Effect.provide(layer))
+  )
+})
+
+test("step summaries validate original boundaries, replay without plugins and disappear on turn rollback", async () => {
+  await Effect.runPromise(
+    Effect.scoped(Effect.gen(function*() {
+      const { profile } = yield* makeProfile("zstd")
+      const saved = yield* Effect.scoped(Effect.gen(function*() {
+        const { launched } = yield* boot(profile)
+        const session = yield* (yield* launched.registry.get(SessionManager)).create
+        const previous = TurnId.make(randomUUID())
+        yield* session.append({ kind: "turn-started", turnId: previous })
+        yield* session.append({ kind: "user", text: "Keep this turn" })
+        yield* session.append({ kind: "assistant", text: "Earlier" })
+        yield* session.append({ kind: "turn-ended", turnId: previous, status: "completed" })
+        const before = yield* session.history
+        const turnId = TurnId.make(randomUUID())
+        yield* session.append({ kind: "turn-started", turnId })
+        yield* session.append({ kind: "user", text: "Original task" })
+        yield* session.append({
+          kind: "context-batch",
+          messages: [
+            { kind: "context", source: "rules", text: "Constraints" },
+            { kind: "context", source: "skills", text: "Skill", delivery: "once" }
+          ]
+        })
+        yield* session.append({ kind: "assistant", text: "First", calls: [{ id: "a", name: "read", input: {} }] })
+        yield* session.append({
+          kind: "tool-result",
+          id: "a",
+          name: "read",
+          result: { kind: "success", value: "detail" }
+        })
+        yield* session.append({ kind: "user", text: "Steering" })
+        yield* session.append({ kind: "assistant", text: "Second" })
+        const source = { sessionId: session.id, ...(yield* session.timeline!.snapshot).position }
+        const entry = {
+          version: 2 as const,
+          operationId: randomUUID(),
+          turnId,
+          turnStartSeq: 4,
+          step: 1,
+          coversThrough: 8,
+          priorThrough: null,
+          summary: "First summary"
+        }
+        const commit = session.commitCompaction!
+        for (
+          const invalid of [
+            { turnId: previous },
+            { turnStartSeq: 0 },
+            { coversThrough: 7 },
+            { priorThrough: 2 },
+            { step: 2, coversThrough: 10 },
+            { step: 1, coversThrough: 10 }
+          ]
+        ) {
+          expect(yield* Effect.flip(commit(source, { ...entry, ...invalid }))).toMatchObject({
+            message: "Invalid intra-turn compaction boundary"
+          })
+        }
+        yield* commit(source, entry)
+        yield* commit(source, entry)
+        yield* session.append({ kind: "assistant", text: "Third" })
+        const next = { sessionId: session.id, ...(yield* session.timeline!.snapshot).position }
+        expect(yield* Effect.flip(commit(next, { ...entry, operationId: randomUUID() }))).toMatchObject({
+          message: "Invalid compaction coverage"
+        })
+        const second = { ...entry, operationId: randomUUID(), step: 2, coversThrough: 10, summary: "Cumulative" }
+        expect(yield* Effect.flip(commit(source, second))).toMatchObject({ message: "Stale compaction snapshot" })
+        yield* commit(next, second)
+        yield* session.append({ kind: "turn-ended", turnId, status: "completed" })
+        const projected = yield* session.contextHistory
+        expect(projected).toMatchObject([
+          { kind: "user", text: "<history-summary>\nCumulative\n</history-summary>" },
+          ...before,
+          { text: "Original task" },
+          { text: "Constraints" },
+          { text: "Skill" },
+          { text: "Steering" },
+          { text: "Third" }
+        ])
+        expect(JSON.stringify((yield* session.timeline!.snapshot).history)).toContain("detail")
+        return { id: session.id, turnId, projected, before, raw: yield* session.history }
+      }))
+      const { launched } = yield* boot(profile)
+      const session = yield* (yield* launched.registry.get(SessionManager)).resume(saved.id)
+      expect(yield* session.contextHistory).toEqual(saved.projected)
+      expect(yield* session.history).toEqual(saved.raw)
+      yield* session.revertBefore(saved.turnId)
+      expect(yield* session.contextHistory).toEqual(saved.before)
     })).pipe(Effect.provide(layer))
   )
 })

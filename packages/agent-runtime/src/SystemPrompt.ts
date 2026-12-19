@@ -17,8 +17,14 @@ export interface PromptSection {
   readonly text: string | ((context: PromptContext) => Effect.Effect<string, SystemPromptError>)
 }
 
+export interface RenderedPrompt {
+  readonly text: string
+  readonly sections: ReadonlyArray<{ readonly name: string; readonly start: number; readonly end: number }>
+}
+
 export const SystemPrompt = Plugin.service("@etsc/agent-runtime/SystemPrompt")<{
   readonly register: (section: PromptSection) => Effect.Effect<void, SystemPromptError, Scope.Scope>
+  readonly render?: (context?: PromptContext) => Effect.Effect<RenderedPrompt, SystemPromptError>
   readonly assemble: (context?: PromptContext) => Effect.Effect<string, SystemPromptError>
 }>()
 
@@ -55,6 +61,28 @@ export const systemPromptPlugin = (config: unknown = {}) =>
       config
     )
     const sections = new Map<string, PromptSection>()
+    const render = Effect.fnUntraced(function*(context: PromptContext = {}) {
+      const prefix = yield* renderPersona("personaPrefix", personaPrefix, context)
+      const suffix = yield* renderPersona("personaSuffix", personaSuffix, context)
+      const ordered = [...sections.values()].sort((a, b) => a.order - b.order)
+      const ranges: Array<RenderedPrompt["sections"][number]> = []
+      let text = ""
+      function append(name: string, input: string) {
+        const part = input.trim()
+        if (!part) return
+        if (text) text += "\n\n"
+        const start = text.length
+        text += part
+        ranges.push({ name, start, end: text.length })
+      }
+      append("personaPrefix", prefix)
+      append("systemPrompt", systemPrompt)
+      for (const section of ordered) {
+        append(section.name, typeof section.text === "string" ? section.text : yield* section.text(context))
+      }
+      append("personaSuffix", suffix)
+      return { text, sections: ranges }
+    })
     return {
       register: (section) =>
         Effect.acquireRelease(
@@ -71,15 +99,7 @@ export const systemPromptPlugin = (config: unknown = {}) =>
           }),
           (name) => Effect.sync(() => sections.delete(name))
         ).pipe(Effect.asVoid),
-      assemble: Effect.fnUntraced(function*(context: PromptContext = {}) {
-        const prefix = yield* renderPersona("personaPrefix", personaPrefix, context)
-        const suffix = yield* renderPersona("personaSuffix", personaSuffix, context)
-        const ordered = [...sections.values()].sort((a, b) => a.order - b.order)
-        const text = yield* Effect.forEach(ordered, (section) =>
-          typeof section.text === "string" ? Effect.succeed(section.text) : section.text(context))
-        return [prefix, systemPrompt, ...text, suffix].map((part) =>
-          part.trim()
-        ).filter(Boolean).join("\n\n")
-      })
+      render,
+      assemble: (context) => render(context).pipe(Effect.map(({ text }) => text))
     }
   })

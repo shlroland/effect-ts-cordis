@@ -25,14 +25,18 @@
   "devDependencies": {
     "@agentclientprotocol/sdk": "1.4.0",
     "@effect/language-service": "0.87.5",
+    "@etsc/agent-headless": "workspace:*",
+    "@etsc/agent-permissions": "workspace:*",
     "@etsc/agent-runtime": "workspace:*",
     "@etsc/context-compaction": "workspace:*",
     "@etsc/app-boot": "workspace:*",
     "@etsc/bun-plugin": "workspace:*",
     "@etsc/core": "workspace:*",
+    "@etsc/event": "workspace:*",
     "@etsc/loader": "workspace:*",
     "@etsc/session-persistence": "workspace:*",
     "@etsc/session-persistence-jsonl": "workspace:*",
+    "@etsc/token-meter": "workspace:*",
     "@oxlint/plugins": "^1.93.0",
     "@types/bun": "latest",
     "dprint": "^0.64.3",
@@ -41,7 +45,8 @@
     "lefthook": "^2.2.2",
     "oxlint": "^1.93.0",
     "typescript": "^6.0.3",
-    "@etsc/shared": "workspace:*"
+    "@etsc/shared": "workspace:*",
+    "@etsc/workspace-tools": "workspace:*"
   },
   "packageManager": "bun@1.4.4"
 }

@@ -130,6 +130,46 @@ const server = Bun.serve({
 
 try {
   await mkdir(workspace)
+  if (native) {
+    for (const help of [true, false]) {
+      const invalidKey = "invalid test credential"
+      const probe = Bun.spawn([
+        process.execPath,
+        "--no-env-file",
+        launcher,
+        installAnchor,
+        ...(help ? ["--help"] : []),
+        "--no-open",
+        "--port",
+        "0"
+      ], {
+        cwd: workspace,
+        env: {
+          HOME: scratch,
+          PATH: process.env.PATH,
+          DSH_HOME: join(scratch, "startup"),
+          DSH_TELEMETRY_MODE: "DISABLED",
+          DEEPSEEK_BASE_URL: server.url.origin,
+          ...(help ? {} : { DEEPSEEK_API_KEY: invalidKey })
+        },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 30_000
+      })
+      const [code, stdout, stderr] = await Promise.all([
+        probe.exited,
+        new Response(probe.stdout).text(),
+        new Response(probe.stderr).text()
+      ])
+      const output = stdout + stderr
+      assert.equal(code, help ? 0 : 1)
+      assert(output.includes(help ? "Usage:" : "DEEPSEEK_API_KEY"))
+      assert(!output.includes(invalidKey))
+      assert(!output.includes("dsh web: "))
+      assert.equal(nativeEfforts.length, 0)
+    }
+  }
   const child = Bun.spawn([process.execPath, launcher, installAnchor, "--no-open", "--port", "0"], {
     cwd: workspace,
     env: {

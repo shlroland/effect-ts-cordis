@@ -1,7 +1,10 @@
 import {
   AgentLoop,
+  AgentLoopError,
+  type AgentLoopEvents,
   Agents,
   Llm,
+  Model,
   type OutputDelta,
   SessionManager,
   SystemPrompt,
@@ -21,7 +24,7 @@ import { join } from "node:path"
 import { modelStream } from "./model-stream.ts"
 
 const profileDir = join(import.meta.dir, "profile")
-const selection = { provider: "test", model: "test-model" }
+const selection = { model: Model.make({ providerId: "test", id: "test-model" }) }
 
 test("AgentLoop sends the TOML persona around the registered system prompt sections", async () => {
   await Effect.runPromise(
@@ -68,7 +71,7 @@ name = "@etsc/session-persistence"
             return [{ type: "text-delta", id: "reply", delta: "Ready." }]
           }))
       })
-      yield* llm.registerProvider(selection.provider, () => Effect.succeed(model))
+      yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
 
       expect(yield* loop.runTurn({ ...selection, session, text: "Hello." })).toBe("Ready.")
       expect(yield* systemPrompt.assemble().pipe(Effect.flip)).toMatchObject({
@@ -106,7 +109,7 @@ test("AgentLoop builds its next prompt from the retained history after a revert"
           return [{ type: "text-delta", id: "reply", delta: `Reply ${requests}` }]
         }))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     yield* loop.runTurn({ ...selection, session, text: "Keep this." })
     const turnId = TurnId.make(randomUUID())
     yield* loop.runTurn({ ...selection, session, turnId, text: "Old turn." })
@@ -157,7 +160,7 @@ test("AgentLoop returns tool results with their call IDs and replays them on the
           return [{ type: "text-delta", id: "reply", delta: "The result is HELLO." }]
         }))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     expect(yield* loop.runTurn({ ...selection, session, text: "Uppercase hello." })).toBe("The result is HELLO.")
     expect(yield* loop.runTurn({ ...selection, session, text: "What was the result?" })).toBe("The result is HELLO.")
     expect(requests).toBe(3)
@@ -237,7 +240,7 @@ test("AgentLoop rejects a tool replaced during approval and offers its replaceme
           return [{ type: "text-delta", id: "reply", delta: "Done." }]
         }))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     const turn = yield* loop.runTurn({ ...selection, session, text: "Use echo." }).pipe(Effect.forkChild)
     yield* Deferred.await(checking)
     yield* Scope.close(owner, Exit.void)
@@ -298,7 +301,7 @@ for (const ending of ["cancelled", "failed"] as const) {
               return [{ type: "text-delta", id: "reply", delta: "Recovered." }]
             }))
       })
-      yield* llm.registerProvider("test", () => Effect.succeed(model))
+      yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
       yield* tools.register({
         name: "later",
         description: "Runs after the wait tool",
@@ -353,7 +356,7 @@ test("cancelling a turn records its partial reply and a late cancellation leaves
             return [{ type: "text-delta", id: "reply", delta: "Continued." }]
           }))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     const agent = yield* agents.create(selection)
     const turn = yield* agent.submit("Start.").pipe(
       withOutput((delta) => {
@@ -410,6 +413,106 @@ test("cancelling a turn records its partial reply and a late cancellation leaves
   })))
 })
 
+test("finish-step continues past 16, respects explicit limits and leaves scope with its listener", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { launched } = yield* boot({ profileDir })
+    const loop = yield* launched.registry.get(AgentLoop)
+    const session = yield* (yield* launched.registry.get(SessionManager)).create
+    const llm = yield* launched.registry.get(Llm)
+    const events = Events.typed<AgentLoopEvents>(launched.events)
+    let requests = 0
+    const model = yield* LanguageModel.make({
+      generateText: () => Effect.die("Expected a streaming request"),
+      streamText: () => modelStream(Effect.sync(() => [{ type: "text-delta", id: "reply", delta: String(++requests) }]))
+    })
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
+    const options = { ...selection, session, text: "Go" }
+    yield* Effect.scoped(Effect.gen(function*() {
+      yield* events.on(
+        "etsc/agent/finish-step",
+        ({ step }) => Effect.succeed(step < 17 ? { action: "continue" } : undefined)
+      )
+      yield* events.on("etsc/agent/finish-step", () => Effect.succeed({ action: "end" }))
+      expect(yield* loop.runTurn(options)).toBe("17")
+      expect(yield* loop.runTurn({ ...options, maxSteps: 1 })).toBe("18")
+    }))
+    yield* events.on("etsc/agent/finish-step", () => Effect.fail(new AgentLoopError({ message: "blocked" })))
+    expect(yield* Effect.flip(loop.runTurn(options))).toMatchObject({ message: "blocked" })
+    expect((yield* session.history).slice(-2)).toMatchObject([{ kind: "assistant", text: "19" }, {
+      kind: "turn-failed"
+    }])
+  })))
+})
+
+test("finish-step can end after committed tools and skips failed steps", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { launched } = yield* boot({ profileDir })
+    const loop = yield* launched.registry.get(AgentLoop)
+    const session = yield* (yield* launched.registry.get(SessionManager)).create
+    const llm = yield* launched.registry.get(Llm)
+    const tools = yield* launched.registry.get(Tools)
+    yield* tools.register({
+      name: "count",
+      description: "Count",
+      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+      run: () => Effect.succeed(42)
+    })
+    const model = yield* LanguageModel.make({
+      generateText: () => Effect.die("Expected a streaming request"),
+      streamText: () => modelStream(Effect.succeed([{ type: "tool-call", id: "one", name: "count", params: {} }]))
+    })
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
+    let completed = 0
+    yield* Events.typed<AgentLoopEvents>(launched.events).on(
+      "etsc/agent/finish-step",
+      Effect.fnUntraced(function*(step) {
+        expect(step.hasToolCalls).toBe(true)
+        expect((yield* step.session.history).some((entry) => entry.kind === "tool-result")).toBe(true)
+        expect(++completed).toBe(1)
+        return { action: "end" }
+      })
+    )
+    const options = { ...selection, session, text: "Count" }
+    expect(yield* loop.runTurn(options)).toBe("")
+    yield* Effect.flip(loop.runTurn({ ...options, maxSteps: 1 }))
+    expect(completed).toBe(1)
+  })))
+})
+
+test("finish-step keeps steering open and combines continuation with pending input", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const { launched } = yield* boot({ profileDir })
+    const agents = yield* launched.registry.get(Agents)
+    const llm = yield* launched.registry.get(Llm)
+    const agent = yield* agents.create(selection)
+    const entered = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    let requests = 0
+    const model = yield* LanguageModel.make({
+      generateText: () => Effect.die("Expected a streaming request"),
+      streamText: () =>
+        modelStream(Effect.gen(function*() {
+          if (++requests === 2) {
+            yield* Deferred.succeed(entered, undefined)
+            yield* Deferred.await(release)
+          }
+          return [{ type: "text-delta", id: "reply", delta: String(requests) }]
+        }))
+    })
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
+    yield* Events.typed<AgentLoopEvents>(launched.events).on(
+      "etsc/agent/finish-step",
+      ({ step }) => Effect.succeed(step <= 2 ? { action: "continue" } : undefined)
+    )
+    const first = yield* agent.submit("start")
+    yield* Deferred.await(entered)
+    const steering = yield* agent.steer("more")
+    yield* Deferred.succeed(release, undefined)
+    expect(yield* first.await).toBe("3")
+    expect(yield* steering.await).toBe("3")
+  })))
+})
+
 test("the final model step cannot start a tool whose result would need another step", async () => {
   await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
     const { launched } = yield* boot({ profileDir })
@@ -429,7 +532,7 @@ test("the final model step cannot start a tool whose result would need another s
       generateText: () => Effect.die("Expected a streaming request"),
       streamText: () => modelStream(Effect.succeed([{ type: "tool-call", id: "excess", name: "count", params: {} }]))
     })
-    yield* llm.registerProvider("test", () => Effect.succeed(model))
+    yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
     const failure = yield* Effect.flip(loop.runTurn({ ...selection, session, text: "Count.", maxSteps: 1 }))
     expect(failure).toMatchObject({ _tag: "AgentLoopError", message: "Turn reached its 1-step limit" })
     expect(executions).toBe(0)
@@ -503,7 +606,7 @@ test("parallel-safe tools overlap within the limit and exclusive calls preserve 
             return [{ type: "text-delta", id: "reply", delta: "Done." }]
           }))
       })
-      yield* llm.registerProvider("test", () => Effect.succeed(model))
+      yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(model))
       const turn = yield* loop.runTurn({ ...selection, session, text: "Run all." }).pipe(Effect.forkChild)
       yield* Queue.takeN(entered, 4)
       expect(exclusiveFinished).toBe(false)
