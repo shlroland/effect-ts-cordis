@@ -4,7 +4,7 @@
 
 > 状态：设计基线。实现按文末垂直切片推进；Cordis 兼容门面在语义引擎稳定后再做。
 >
-> **待重做（勿提前实现）**：Plugin 依赖 DX 双轨（`$` 注入 + 静态参数）见 [PLUGIN-DOLLAR-INJECT.md](./PLUGIN-DOLLAR-INJECT.md)。落地前仍以本文「显式 requires」为准。
+> 当前[原生插件示例](NATIVE-PLUGIN-GUIDE.md)用 Bun 从类型推导等待清单。core 也支持显式声明依赖。[`$` 注入方案](./PLUGIN-DOLLAR-INJECT.md)仍是草案。
 
 ## 命名约定（强制）
 
@@ -102,12 +102,14 @@ flowchart LR
 - `Impl` 以后可附：`ownerInstance`、可选 `check`。
 - 就绪广播可用 `SubscriptionRef` / `PubSub`；**消费方是 Instance 监督逻辑**，不是直接改已 Active 插件的 `get` 结果。
 
-### 3. Isolate / Intercept — per-context 不可变快照
+### 3. MountSettings
 
-- **Isolate**：每个上下文持有 `HashMap<ServiceName, RealmLabel>`（等价 Cordis 原型链 shadow）。`isolate(name, label?)` 派生子上下文，改写该 name 的 realm；同 label 则共享实现空间。
-- **Intercept**：**配置合并**，不是方法 AOP。`EngineContext.intercept(name, fragment)` 追加 plain-object 片段；`resolveConfig` 浅合并（后者覆盖同键）。正文通过 `yield* ServiceConfig.ServiceConfig` 再 `.get(name)` 读取（Loading 注入；**不是** Effect `Config`）。自定义 `Config.merge` / Plugin 自身 schema 后置。
+`App.launch(graph, { settings })` 和 `Instance.use(graph, { settings })` 将同一份挂载设置传给图中的每个插件节点。单独调用 `Instance.use` 时，`parent` 决定销毁关系，省略 `settings` 会使用空设置。
 
-上下文派生是廉价的不可变更新（`isolate` / `intercept`），不做全局 `IsolateTable`。
+- `MountSettings.isolate(settings, name, label?)` 为服务选择 realm。在同一个 Registry 中，同名服务使用相同标签时共享绑定。省略标签会创建独立的 realm。
+- `MountSettings.intercept(settings, name, fragment)` 追加服务配置片段。插件通过 `ServiceConfig.ServiceConfig` 的 `get(name)` 读取浅合并结果，后面的同名字段覆盖前面的字段。
+
+这两个操作都会派生新的设置。Cordis 的 `ctx.isolate()` 和 `ctx.intercept()` 因此可以在同一个 Instance 上派生多个 Context。
 
 ### 4. Events — 调度模式（S5 已落地）
 
@@ -155,7 +157,7 @@ flowchart LR
 
 | 端               | 含义                                 |
 | ---------------- | ------------------------------------ |
-| **requirements** | `yield*` 探测到的依赖（入边）        |
+| **requirements** | 运行时要等待的插件服务（入边）       |
 | **provides**     | 本插件向 Registry 注册的服务（出边） |
 
 ```text
@@ -164,10 +166,14 @@ DatabaseLive ──provides Database──┐
 LoggerLive   ──provides Logger────┘
 ```
 
+仓库示例用 [Bun 插件](../packages/bun-plugin/README.md)推导依赖。下面的 `BotLive` 直接读取两个服务，Bun 在加载模块时把它们写入节点的 `requirements`。
+
 ```ts
-const Database = Plugin.service("database")<Db>()
-const Logger = Plugin.service("logger")<Log>()
-const Bot = Plugin.service("bot")<BotService>()
+import { Plugin } from "@etsc/bun-plugin/auto"
+
+const Database = Plugin.service("database")<{ readonly query: (sql: string) => string }>()
+const Logger = Plugin.service("logger")<{ readonly info: (msg: string) => void }>()
+const Bot = Plugin.service("bot")<{ readonly ping: () => string }>()
 
 const DatabaseLive = Plugin.effect(Database, function*() {
   return { query: (sql) => `ok:${sql}` }
@@ -240,33 +246,34 @@ yield * Instance.use(AppLive).pipe(
 )
 ```
 
-### 静态 `R` 与动态等待：显式 `requires` + 普通 Effect 正文
+### 静态 `R` 与动态等待
 
-|              | Effect `R`                      | 运行时等待列表                       |
-| ------------ | ------------------------------- | ------------------------------------ |
-| 何时知道依赖 | 编译期（`yield*` 自动加宽 `R`） | 定义时**显式**传入的 `requires` 数组 |
-| 何时满足     | 真跑时由局部 Context 提供       | Instance 等 Registry 齐后再 Loading  |
-| 问题         | 类型会擦除                      | 不能从裸 `Layer`/`Effect` 反推 `R`   |
+|              | Effect `R`                      | 运行时等待列表                         |
+| ------------ | ------------------------------- | -------------------------------------- |
+| 何时知道依赖 | 编译期（`yield*` 自动加宽 `R`） | Bun 加载或构建时生成，或由作者显式声明 |
+| 何时满足     | 真跑时由局部 Context 提供       | Instance 等 Registry 齐后再 Loading    |
+| 问题         | 类型会擦除                      | 不能从裸 `Layer`/`Effect` 反推 `R`     |
 
 约定（强制）：
 
 1. **热加载等待清单必须是 `Plugin.service` 品牌 Tag**（不得靠裸 `Context.Service` 充当 hot-load 依赖）。
-2. **`Plugin.service` 产标识；`Plugin.effect` / `Plugin.gen` / `Plugin.layer` 产实现（节点）**。标识不必是 gen 的返回值。
-3. **`requires` 显式声明**（可立即或后置）。**不探测**；热插拔只认节点值级 `requirements`。
+2. **`Plugin.service` 定义标识，`Plugin.effect` 和 `Plugin.gen` 创建节点**。`Plugin.effect` 的第一个参数决定返回值的类型，正文可以直接返回服务对象。
+3. **运行时只读取节点的 `requirements`**。生成清单时无需执行插件正文。
 4. **图类型** `PluginGraph<Provides, E, R, Unlisted>`
    - `Provides` 是图写入 Registry 的服务标识。两个 key 不同的服务可以有相同的值类型。
    - `R` 是正文剩余的 Effect Context 需求。
    - `Unlisted` 是正文读取、但未声明运行时等待的插件服务标识。
 5. **原生插件的依赖写法**
-   - 依赖都来自插件服务时，用 `gen([Database], fn)` 或 `effect(tag, [Database], fn)`。正文直接 `yield* Database`，数组形式检查 `R ⊆ IdentifiersOf<Requires>`。
-   - 正文还需要宿主服务时，先用 `gen(fn)` 或 `effect(tag, fn)` 生成单节点图，再用 `.pipe(Plugin.requires(Database))` 声明运行时等待的插件服务。该操作更新节点的 `requirements` 与 `Unlisted`，图的 `R` 继续由正文推导。[原生插件指南](NATIVE-PLUGIN-GUIDE.md#声明服务和依赖)
+   - [自动推导](NATIVE-PLUGIN-GUIDE.md#声明服务并读取依赖)。从 `@etsc/bun-plugin/auto` 具名导入 `Plugin`，直接调用 `Plugin.gen(fn)` 或 `Plugin.effect(tag, fn)`。Bun 插件从每个节点的 `R` 提取带 `PluginId` 品牌的字面量键。宿主服务留在 `R` 中，`Unlisted` 为 `never`。如果漏配转换，构造节点时会抛出 `InvalidRequirement`。
+   - 从 `@etsc/core` 导入 `Plugin` 时，可以显式声明依赖。依赖都来自插件服务时，用 `Plugin.gen([Database], fn)` 或 `Plugin.effect(tag, [Database], fn)`。数组形式检查 `R ⊆ IdentifiersOf<Requires>`。
+   - 正文还需要宿主服务时，core 支持在单节点图上用 `.pipe(Plugin.requires(Database))` 追加等待。该操作更新节点的 `requirements` 与 `Unlisted`，保留正文推导出的 `R`。只等待、不读取的依赖也可以这样追加。
 6. **`Plugin.provide`** 合并提供者与消费者的服务标识，只消除 key 匹配且已声明等待的依赖。
 7. Instance 加载时等待 `requirements`，把 Registry 值注入正文，再执行正文。`App.launch` 的 Effect 类型保留由宿主提供的需求。
 
 边角约定：
 
 - **`Plugin.requires` 仅单节点图**（先声明依赖再 merge/provide）。
-- **`effect` / `requires` 含自身 provide tag** → 运行时丢弃（避免自等待）。
+- Bun 推导出节点依赖自身时会报错。core 会从显式清单中过滤节点自身提供的服务键。
 - **同一 tag 重复** → 去重。
 - **非品牌条目 / 多节点 requires** → `InvalidRequirement`。
 - **不采用**干跑 / 探测 / `requires ≡ R` 全等。
@@ -275,14 +282,14 @@ yield * Instance.use(AppLive).pipe(
 
 API 分工：
 
-| API                               | 产物        | 作用                                              |
-| --------------------------------- | ----------- | ------------------------------------------------- |
-| `Plugin.service` / `Plugin.tag`   | 品牌化标识  | 图身份 / Registry；可出现在 `requires`            |
-| `Plugin.effect` / `gen` / `layer` | Plugin 节点 | 立即或后置 `requires`；`effect` 另声明 `provides` |
-| `Plugin.requires`                 | 单节点图    | dual；只合并值级热加载依赖                        |
-| `Plugin.provide`                  | Plugin 图   | `Provides` 并集；`R` 对 `P2` 做 `Exclude`         |
-| `Plugin.merge*`                   | Plugin 图   | `Provides` / `E` / `R` 并集                       |
-| `Instance.use`                    | Effect      | **一次**装载图；按节点等待 / 卸载                 |
+| API                     | 产物        | 作用                                                   |
+| ----------------------- | ----------- | ------------------------------------------------------ |
+| `Plugin.service`        | 品牌化标识  | 标识 Registry 中的插件服务                             |
+| `Plugin.effect` / `gen` | Plugin 节点 | 自动推导或手动声明等待清单，`effect` 另声明 `provides` |
+| `Plugin.requires`       | 单节点图    | dual；只合并值级热加载依赖                             |
+| `Plugin.provide`        | Plugin 图   | `Provides` 并集；`R` 对 `P2` 做 `Exclude`              |
+| `Plugin.merge*`         | Plugin 图   | `Provides` / `E` / `R` 并集                            |
+| `Instance.use`          | Effect      | **一次**装载图；按节点等待 / 卸载                      |
 
 其它约定：
 
@@ -338,15 +345,15 @@ Registry 按 realm 持有服务值、提供者和绑定身份。Cordis 的 `ctx.
 ```text
 packages/event/src/        # Events、SubscriptionRef、EventFeed
 packages/core/src/
-  index.ts                 # Phase1: export * as App / EngineContext / Events / Instance / Plugin / Registry / ServiceConfig
+  index.ts                 # Phase1: export * as App / MountSettings / Events / Instance / Plugin / Registry / ServiceConfig
   engine/
-    EngineContext.ts       # 公共门面：isolate + intercept maps
+    MountSettings.ts       # 公共门面：isolate + intercept maps
     Events.ts              # 公共门面：on / emit / parallel / serial / bail / waterfall
     Instance.ts            # 公共门面（对齐 Effect Layer.ts 形态）
     Plugin.ts
     Registry.ts
     ServiceConfig.ts       # 公共门面：yield* ServiceConfig 再 .get
-    EngineContext/internal/
+    MountSettings/internal/
     Events/EventMap.ts     # ambient { payload, error } 表
     Events/internal/       # 转发至 @etsc/event，兼容已有导入路径
     Instance/internal/     # 状态机 + Scope + use / load / supervise
@@ -367,9 +374,9 @@ test/
   compat/                  # Phase2
 ```
 
-根导出对齐 Effect：消费方 `import { App, EngineContext, Events, Instance, Plugin, Registry, ServiceConfig } from "@etsc/core"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `App.launch` / `Plugin.service` / `EngineContext.isolate|intercept` / `yield* ServiceConfig.ServiceConfig` / `yield* Events.Events` / `Instance.use` / `Registry.layer`（类型写作 `App.Launched`、`EngineContext.EngineContext`、`Events.Events`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`、`ServiceConfig.ServiceConfig`）。
+根导出对齐 Effect：消费方 `import { App, MountSettings, Events, Instance, Plugin, Registry, ServiceConfig } from "@etsc/core"`；仓库内部用 `import * as Plugin from ".../Plugin.ts"`（禁止从 barrel `index.ts` 回导）。用法为 `App.launch` / `Plugin.service` / `MountSettings.isolate|intercept` / `yield* ServiceConfig.ServiceConfig` / `yield* Events.Events` / `Instance.use` / `Registry.layer`（类型写作 `App.Launched`、`MountSettings.MountSettings`、`Events.Events`、`Instance.Instance`、`Plugin.PluginGraph`、`Registry.Registry`、`ServiceConfig.ServiceConfig`）。
 
-**原生启动（已落地）**：`App.launch(graph, { name?, context?, events?, within? })` = 默认 `Registry.layer` + `Instance.use` + 等待每个 **子** Instance Active，返回 `{ root, registry }`；`Effect.addFinalizer` → `Instance.dispose(root)`（调用方 `Effect.scoped`）。超时 → `LaunchTimeout`；子节点 Failed → `ChildFailed`。应用边界仍自己 `Effect.runPromise` / `ManagedRuntime`（内核不 `run*`）。
+**原生启动（已落地）**：`App.launch(graph, { name?, settings?, events?, logger?, within? })` = 默认 `Registry.layer` + `Instance.use` + 等待每个 **子** Instance Active，返回 `{ root, registry, events, logger, mountSettings }`；`Effect.addFinalizer` → `Instance.dispose(root)`（调用方 `Effect.scoped`）。超时 → `LaunchTimeout`；子节点 Failed → `ChildFailed`。应用边界仍自己 `Effect.runPromise` / `ManagedRuntime`（内核不 `run*`）。
 
 **Mount root**：`use` / `launch` 创建的父 Instance 只做 Scope / dispose 级联，**不**经 supervise，children Active 时 root 仍可停在 Pending。
 
@@ -393,8 +400,8 @@ flowchart LR
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | S1   | 根上下文、`provide`/`get`、Instance 挂载、Scope finalizer 在 dispose 时必跑                                                                                                                                                          |
 | S2   | 按 Plugin `requirements` 就绪才 Loading→Active；依赖消失走 Unloading；**硬**：L-Unload、父子级联、committed view、inertia                                                                                                            |
-| S3   | `EngineContext.isolate` + realm-keyed Registry；`Instance.use({ context })`（**已落地**）                                                                                                                                            |
-| S4   | `EngineContext.intercept` + `ServiceConfig`（`yield*` 实例再 `.get`）；浅合并 plain fragments（**已落地**）                                                                                                                          |
+| S3   | `MountSettings.isolate` + realm-keyed Registry；`Instance.use(graph, { settings })`（**已落地**）                                                                                                                                    |
+| S4   | `MountSettings.intercept` + `ServiceConfig`（`yield*` 实例再 `.get`）；浅合并 plain fragments（**已落地**）                                                                                                                          |
 | S5   | Events 六模式 + `{payload,error}` EventMap + `Instance.use` 共享 hub（**已落地**）                                                                                                                                                   |
 | S5.x | 原生 `App.launch` + example + 文档（**已落地**）；内置生命周期事件留给 S6                                                                                                                                                            |
 | S6   | Cordis 门面：**已收尾** — R0–R4、P1 callable、childCtx、`plugin(Class\|fn\|{apply})`、`effect`（同步和异步清理）、`isolate`/`intercept`/`mixin`、`internal/get\|set`、Service traceable。仍开放：Cordis spec 子集对照、accessor 全量 |
@@ -436,22 +443,22 @@ S6 解决「别人的 Cordis 插件怎么跑进来」。S7 解决 **我们自己
 
 ## 相对早期草案的修正
 
-| 旧表述                                | 修正                                                                                         |
-| ------------------------------------- | -------------------------------------------------------------------------------------------- |
-| InterceptChain = 方法 AOP             | 配置合并链                                                                                   |
-| 全局 IsolateTable Ref                 | per-context 不可变 isolate 快照                                                              |
-| ScopeTree ≈ forks                     | Instance 状态机 + 父子 effect 级联；Scope 仅管资源                                           |
-| 领域模型叫 Fiber                      | 改称 **Instance**，避免与 Effect Fiber 混淆                                                  |
-| SubscriptionRef 直接热换 get          | 只驱动 epoch；Active 期读 committed view                                                     |
-| 先 Proxy 再内核                       | 先 L1/L2，后 L3                                                                              |
-| 过早拆 schemastery 包                 | 单包；schema 适配并入 S6 前后按需                                                            |
-| 服务只能挂 ctx / 或只能 Layer         | **Layer + Plugin + mount**，汇合同一 Registry                                                |
-| 手写 `plugin({ inject, run })`        | **`Plugin.gen` / `effect` + 显式 `requires`**；正文普通 `Effect.gen`；热插拔由 Instance 负责 |
-| 指望从 `R` 反推 / 探测 `yield*`       | **显式 `requires` + cover**（`R ⊆ IdentifiersOf`）；类型用 `Effect.Error` / `Services`       |
-| 干跑任意 Effect 收集依赖              | 不采用（与探测一并放弃）                                                                     |
-| Database/Logger 图外 `provideService` | **实现也是 Plugin 节点**（`requirements` + `provides` 成图）                                 |
-| 多次 `Instance.use(叶子)`             | **`Plugin.provide` / `merge*` 组图 + 一次 `Instance.use`**                                   |
-| 自研 pipe / Instance.pipe 组图        | Plugin 接 **`effect/Pipeable` + `pipeArguments`**；Instance 不组图                           |
+| 旧表述                                | 修正                                                                                   |
+| ------------------------------------- | -------------------------------------------------------------------------------------- |
+| InterceptChain = 方法 AOP             | 配置合并链                                                                             |
+| 全局 IsolateTable Ref                 | 每次挂载的不可变 isolate 映射                                                          |
+| ScopeTree ≈ forks                     | Instance 状态机 + 父子 effect 级联；Scope 仅管资源                                     |
+| 领域模型叫 Fiber                      | 改称 **Instance**，避免与 Effect Fiber 混淆                                            |
+| SubscriptionRef 直接热换 get          | 只驱动 epoch；Active 期读 committed view                                               |
+| 先 Proxy 再内核                       | 先 L1/L2，后 L3                                                                        |
+| 过早拆 schemastery 包                 | 单包；schema 适配并入 S6 前后按需                                                      |
+| 服务只能挂 ctx / 或只能 Layer         | **Layer + Plugin + mount**，汇合同一 Registry                                          |
+| 手写 `plugin({ inject, run })`        | 用 `Plugin.gen` 或 `Plugin.effect` 编写原生插件，Instance 按 `requirements` 管理热插拔 |
+| 在运行时从 `R` 反推依赖               | Bun 在类型擦除前提取插件服务键，也可由作者在 core 中显式列出依赖                       |
+| 干跑任意 Effect 收集依赖              | 不采用（与探测一并放弃）                                                               |
+| Database/Logger 图外 `provideService` | **实现也是 Plugin 节点**（`requirements` + `provides` 成图）                           |
+| 多次 `Instance.use(叶子)`             | **`Plugin.provide` / `merge*` 组图 + 一次 `Instance.use`**                             |
+| 自研 pipe / Instance.pipe 组图        | Plugin 接 **`effect/Pipeable` + `pipeArguments`**；Instance 不组图                     |
 
 ---
 

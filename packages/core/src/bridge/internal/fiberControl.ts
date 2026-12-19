@@ -12,10 +12,11 @@ import type { ComponentRuntime } from "./core/plugin.ts"
 import type { Context } from "./core/types.ts"
 import { getFiberInjectMeta } from "./fiberInject.ts"
 import { getCordisUid } from "./lifecycleEvents.ts"
+import type { ComponentConfig } from "./pluginEntry.ts"
 import { currentCleanup, isThenable } from "./utils.ts"
 
 interface Mount {
-  readonly config: { value: unknown; effective?: unknown }
+  readonly config: ComponentConfig
   readonly context: Context
   readonly transformConfig?: ((ctx: Context, value: unknown) => unknown) | undefined
 }
@@ -49,11 +50,18 @@ export class ValidationError extends TypeError {
   }
 }
 
+const synchronousConfig = (value: unknown, phase: "validation" | "resolution") => {
+  if (!isThenable(value)) return value
+  // The synchronous contract rejects this result now. Also observe a later rejection.
+  void Promise.resolve(value).catch(() => undefined)
+  throw new TypeError(`expected synchronous config ${phase}`)
+}
+
 export const resolveCordisConfig = (schema: unknown, value: unknown): unknown => {
   if (schema && (typeof schema === "object" || typeof schema === "function") && "~standard" in schema) {
     const standard = schema["~standard"]
     if (standard && typeof standard === "object" && "validate" in standard && typeof standard.validate === "function") {
-      const result: unknown = standard.validate(value)
+      const result = synchronousConfig(standard.validate(value), "validation")
       if (result && typeof result === "object" && "issues" in result && Array.isArray(result.issues)) {
         throw new ValidationError(result.issues)
       }
@@ -61,7 +69,7 @@ export const resolveCordisConfig = (schema: unknown, value: unknown): unknown =>
       throw new TypeError("expected synchronous config validation")
     }
   }
-  return typeof schema === "function" ? schema(value) : value
+  return typeof schema === "function" ? synchronousConfig(schema(value), "resolution") : value
 }
 
 export interface CordisEntry {
@@ -116,10 +124,8 @@ const awaitSettled = Effect.fn("Cordis.await")(
   }
 )
 
-const runReload = (fiber: Instance.Instance, prepare: () => void) => {
-  const completed = fiber.reload.enqueue(prepare)
-  return Effect.runPromise(Deferred.await(completed)).then(() => fiber)
-}
+const awaitReload = (fiber: Instance.Instance, completed: typeof fiber.reload.pending) =>
+  completed === undefined ? Promise.resolve(fiber) : Effect.runPromise(Deferred.await(completed)).then(() => fiber)
 
 /**
  * Attach Cordis control getters on the Instance (and return an Object.create
@@ -127,12 +133,14 @@ const runReload = (fiber: Instance.Instance, prepare: () => void) => {
  */
 export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Registry, mount?: Mount) => {
   const instance = fiber as CordisFiber
+  let rawRevision = 0
   if (mount !== undefined) {
     const raw = {
       configurable: true,
       enumerable: true,
       get: () => mount.config.value,
       set: (value: unknown) => {
+        rawRevision++
         mount.config.value = value
       }
     }
@@ -153,10 +161,9 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
           const config: unknown = instance.ctx.waterfall(
             "internal/config",
             instance,
-            () => transform === undefined ? value : transform(instance.ctx, value)
+            () => transform === undefined ? value : synchronousConfig(transform(instance.ctx, value), "resolution")
           )
-          if (isThenable(config)) throw new TypeError("expected synchronous config resolution")
-          return config
+          return synchronousConfig(config, "resolution")
         }
       },
       assertActive: {
@@ -235,30 +242,63 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
       value: awaitFiber
     })
   }
+  let latestUpdate = 0
+  let activeUpdates = 0
+  let latestReload: typeof fiber.reload.pending
+  const finishUpdate = () => {
+    if (--activeUpdates === 0) latestReload = undefined
+  }
   const update = (...args: [config?: unknown, noSave?: boolean]) => {
     const status = Effect.runSync(fiber.status)
     if (status === "Disposed") throw new Error("cannot update a disposed plugin")
     if (mount === undefined) return Promise.resolve(fiber)
+    const { generation } = mount.config
     const [config, noSave] = args
     const candidate = args.length === 0 ? mount.config.value : config
     // Loading still has a running apply, so a listener can accept the update without a second start.
     const executing = status === "Active" || status === "Loading"
     const resolved = executing ? instance.resolveConfig(candidate) : candidate
-    const reload = () =>
-      runReload(fiber, () => {
-        mount.config.value = candidate
-      })
-    if (!noSave) mount.context.emit("internal/commit", fiber, candidate)
-    const result = executing
-      ? mount.context.waterfall(fiber, "internal/update", resolved, reload)
-      : reload()
-    if (isThenable(result)) {
-      const task = Promise.resolve(result)
-      task.catch(() => undefined)
-      return task
+    const scope = executing ? instance.ctx.activeScope : undefined
+    const revision = ++latestUpdate
+    const rawAtStart = rawRevision
+    const canCommit = () =>
+      generation === mount.config.generation && rawAtStart === rawRevision && !Instance.isDisposeRequested(fiber) &&
+      fiber.scope.state._tag !== "Closed"
+    latestReload = undefined
+    let reloading = false
+    const reload = () => {
+      reloading = true
+      if (generation !== mount.config.generation) return awaitReload(fiber, fiber.reload.pending)
+      // A delayed next() shares the latest update's outcome even after the engine settles it.
+      if (revision !== latestUpdate) return awaitReload(fiber, latestReload)
+      // A coalesced restart can replace this request. Keep the target on the mount,
+      // respecting rawConfig writes made while the listener was waiting to call next().
+      if (canCommit()) mount.config.value = candidate
+      latestReload = fiber.reload.enqueue(() => {})
+      return awaitReload(fiber, latestReload)
     }
-    mount.config.value = candidate
-    return result
+    const accept = (result: unknown) => {
+      if (!reloading && revision === latestUpdate && canCommit() && scope?.state._tag !== "Closed") {
+        mount.config.value = candidate
+        mount.config.effective = resolved
+      }
+      return result
+    }
+    activeUpdates++
+    let asynchronous = false
+    try {
+      if (!noSave) mount.context.emit("internal/commit", fiber, candidate)
+      const result = executing
+        ? mount.context.waterfall(fiber, "internal/update", resolved, reload)
+        : reload()
+      if (!isThenable(result)) return accept(result)
+      const task = Promise.resolve(result).then(accept)
+      task.then(finishUpdate, finishUpdate)
+      asynchronous = true
+      return task
+    } finally {
+      if (!asynchronous) finishUpdate()
+    }
   }
   if (!("update" in fiber && typeof fiber.update === "function")) {
     Object.defineProperty(fiber, "update", { configurable: true, value: update })
@@ -266,7 +306,7 @@ export const asCordisFiber = (fiber: Instance.Instance, registry: Registry.Regis
   if (!("restart" in fiber && typeof fiber.restart === "function")) {
     Object.defineProperty(fiber, "restart", {
       configurable: true,
-      value: () => runReload(fiber, () => {})
+      value: mount === undefined ? awaitFiber : () => awaitReload(fiber, fiber.reload.enqueue(() => {}))
     })
   }
 

@@ -1,4 +1,4 @@
-import { Plugin } from "@etsc/core"
+import { Plugin } from "@etsc/bun-plugin/auto"
 import type { PluginFactory } from "@etsc/loader"
 import { Effect, Option, Schema } from "effect"
 
@@ -38,21 +38,20 @@ export const storageLive = (config: unknown) =>
     )
     return {
       root: parsed.root,
-      put: (key: string, value: string) =>
+      put: (key, value) =>
         Effect.sync(() => {
           records.set(key, value)
         }),
-      get: (key: string) => Effect.sync(() => Option.fromUndefinedOr(records.get(key)))
+      get: (key) => Effect.sync(() => Option.fromUndefinedOr(records.get(key)))
     }
   })
 
 export const storageJsonLive = (config: unknown) =>
-  Plugin.effect(StorageJson, [Storage], function*() {
+  Plugin.effect(StorageJson, function*() {
     const parsed = yield* Schema.decodeUnknownEffect(StorageJsonConfig)(config)
     const storage = yield* Storage
     return {
-      write: (key: string, value: string) =>
-        storage.put(key, value).pipe(Effect.map(() => `${storage.root}:${parsed.backend}:${key}`))
+      write: (key, value) => storage.put(key, value).pipe(Effect.map(() => `${storage.root}:${parsed.backend}:${key}`))
     }
   })
 

@@ -1,4 +1,4 @@
-import { App, Events, Plugin } from "@etsc/core"
+import { App, Events, MountSettings, Plugin } from "@etsc/core"
 import { Context } from "@etsc/core/bridge/index"
 import { EventFeed, Events as PackageEvents, SubscriptionRef } from "@etsc/event"
 import * as Feed from "@etsc/event/EventFeed"
@@ -52,6 +52,7 @@ assert.equal(PackageEvents.group, Events.group)
 assert.equal(EventFeed.make, Feed.make)
 assert.equal(SubscriptionRef, EffectSubscriptionRef)
 assert.equal(Legacy.Events, Events)
+assert.equal(Legacy.MountSettings, MountSettings)
 assert.equal(Legacy.Plugin, Plugin)
 assert.equal(LegacyContext, Context)
 

@@ -22,7 +22,7 @@ The standalone [@etsc/event](packages/event/README.md) package exports `Events`,
 
 Run `bun examples/minimal-app/Run.ts` to start the empty TOML profile and close it at the end of the command. An application can call `boot` from `@etsc/app-boot` inside its Effect Scope to keep the profile running for the lifetime of that Scope.
 
-To try automatic dependency inference, run `cd examples/bun-plugin && bun run ./Run.ts`. The optional [Bun plugin](packages/bun-plugin/README.md) converts typed service reads into per-node runtime waits.
+Run `bun examples/bun-plugin/Run.ts` for a minimal example or `bun examples/native-plugin-lifecycle.ts` to see consumers pause and resume as a provider is replaced. The repository enables the [Bun plugin](packages/bun-plugin/README.md) for `examples/` so each native plugin can read services with `yield* Tag` and let Bun infer its runtime dependencies.
 
 ### Headless Agent examples
 

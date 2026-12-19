@@ -13,7 +13,7 @@ import {
   Stream
 } from "effect"
 import * as Registry from "../../Registry/internal/core.ts"
-import { Cleanup, CurrentCleanup } from "./current.ts"
+import { Cleanup, CurrentCleanup, CurrentLoad } from "./current.ts"
 import * as InstanceId from "./id.ts"
 import { makeReload } from "./reload.ts"
 
@@ -105,6 +105,8 @@ export interface Instance {
   readonly [lifecycleControls]: {
     readonly dispose: Effect.Effect<void>
     readonly disposeAsChild: Effect.Effect<void>
+    readonly newLoad: Effect.Effect<Scope.Closeable>
+    readonly closeLoad: <A>(close: Effect.Effect<A>) => Effect.Effect<A>
     readonly isDisposing: () => boolean
     readonly requestDispose: () => void
     readonly isDisposeRequested: () => boolean
@@ -137,6 +139,11 @@ export const setHoldRetry = (instance: Instance, hold: boolean): void => instanc
 export const isHoldRetry = (instance: Instance): boolean => instance[lifecycleControls].isHoldRetry()
 
 export const dispose = (instance: Instance): Effect.Effect<void> => instance[lifecycleControls].dispose
+
+export const newLoad = (instance: Instance) => instance[lifecycleControls].newLoad
+
+export const closeLoad = <A>(instance: Instance, close: Effect.Effect<A>) =>
+  instance[lifecycleControls].closeLoad(close)
 
 const containsCleanup = Effect.fnUntraced(function*(children: ReadonlyArray<Instance>, cleanup: Cleanup) {
   const pending = [...children]
@@ -174,6 +181,7 @@ export const make = Effect.fnUntraced(function*(
 
   let statusTaps: Array<StatusTap> = []
   let disposeRequested = false
+  let closingLoad: Cleanup | undefined
   let holdRetry = options.holdRetry ?? false
   let disposal: { readonly completion: Deferred.Deferred<void>; readonly cleanup: Cleanup } | undefined
 
@@ -189,7 +197,15 @@ export const make = Effect.fnUntraced(function*(
     const pending = notifications
     if (pending === undefined) return
     // A tap can catch an error from a nested flush. Keep the iterator open for its caller.
-    for (let step = pending.next(); !step.done; step = pending.next()) step.value()
+    let failure: { error: unknown } | undefined
+    for (let step = pending.next(); !step.done; step = pending.next()) {
+      try {
+        step.value()
+      } catch (error) {
+        failure ??= { error }
+      }
+    }
+    if (failure !== undefined) throw failure.error
   }
 
   function* statusNotifications(from: InstanceStatus, to: InstanceStatus, taps: ReadonlyArray<StatusTap>) {
@@ -227,11 +243,14 @@ export const make = Effect.fnUntraced(function*(
         to
       })
     }
-    publishStatus({
+    const next = {
       ...state,
       status: to,
       failure: to === "Failed" ? Option.fromUndefinedOr(failure) : Option.none()
-    })
+    }
+    // A supervisor has already committed Active. Tap failures cannot undo that load.
+    if (activationGuard === undefined) publishStatus(next)
+    else yield* Effect.sync(() => publishStatus(next)).pipe(Effect.catchDefect((error) => Effect.logError(error)))
     return true
   })
 
@@ -239,7 +258,7 @@ export const make = Effect.fnUntraced(function*(
 
   const announceDispose = Effect.sync(() => {
     finishNotifications()
-    if (state.status !== "Disposed") publishStatus({ ...state, status: "Disposed" })
+    if (state.status !== "Disposed") publishStatus({ ...state, status: "Disposed", waitReason: Option.none() })
   })
 
   const ownerRegistry = yield* Effect.serviceOption(Registry.Registry)
@@ -287,7 +306,7 @@ export const make = Effect.fnUntraced(function*(
   const disposeEffect = (cascade: boolean) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function*() {
-        const caller = yield* CurrentCleanup
+        const caller = (yield* CurrentCleanup) ?? (yield* CurrentLoad)
         const fromCleanup = caller !== undefined && (caller.contains(scope)
           || (!cascade && (yield* containsCleanup(yield* children, caller))))
         disposeRequested = true
@@ -331,21 +350,40 @@ export const make = Effect.fnUntraced(function*(
     transition,
     children,
     registerChild: (child) =>
-      Ref.modify(childrenRef, (children) =>
-        disposeRequested || scope.state._tag === "Closed"
-          ? [dispose(child), children]
-          : [Effect.void, [...children, child]]).pipe(Effect.flatten),
+      Ref.modify(
+        childrenRef,
+        (children) =>
+          disposeRequested || closingLoad !== undefined || state.status === "Unloading" || scope.state._tag === "Closed"
+            ? [dispose(child), children]
+            : [Effect.void, [...children, child]]
+      ).pipe(Effect.flatten),
     removeChild: (child) => Ref.update(childrenRef, (children) => children.filter((entry) => entry !== child)),
     updateWaitReason: (reason) =>
-      Effect.sync(() =>
+      Effect.sync(() => {
+        if (state.status === "Disposed") return
         publishState({
           ...state,
           waitReason: Predicate.isString(reason) ? Option.some(reason) : reason
         })
-      ),
+      }),
     [lifecycleControls]: {
       dispose: disposeEffect(false),
       disposeAsChild: disposeEffect(true),
+      newLoad: Effect.suspend(() => Scope.fork(loads)),
+      // A failed load runs cleanup while still Loading. Stop admitting children before taking the snapshot.
+      closeLoad: (close) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            closingLoad = new Cleanup(scope, undefined)
+            return closingLoad
+          }),
+          (cleanup) => Effect.provideService(close, CurrentCleanup, cleanup),
+          (cleanup) =>
+            Effect.sync(() => {
+              cleanup.finish()
+              closingLoad = undefined
+            })
+        ),
       isDisposing: () => disposal !== undefined,
       requestDispose: () => {
         disposeRequested = true
@@ -381,6 +419,8 @@ export const make = Effect.fnUntraced(function*(
     yield* Scope.addFinalizer(scope, parent.removeChild(self))
   }
 
+  // LIFO: stop the supervisor (forkIn), release its loads, then remove the child from its parent.
+  const loads = yield* Scope.fork(scope)
   yield* PubSub.publish(hub, { _tag: "Created" })
 
   return self

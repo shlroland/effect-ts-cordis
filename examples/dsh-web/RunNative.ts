@@ -1,7 +1,6 @@
 import { bootDsh } from "@etsc/app-boot"
 import { Effect, Logger } from "effect"
 import { join, resolve } from "node:path"
-import { nativeWebRuntime } from "../mixed-runtime/WebRuntime.ts"
 
 if (import.meta.main) {
   const [anchor, ...args] = process.argv.slice(2)
@@ -9,6 +8,9 @@ if (import.meta.main) {
     process.stderr.write("Usage: bun examples/dsh-web/RunNative.ts <installation/package.json> [web options]\n")
     process.exitCode = 1
   } else {
+    // The Web launcher can start in a workspace without the repository's bunfig.toml.
+    await import("../Preload.ts")
+    const { nativeWebRuntime } = await import("../mixed-runtime/WebRuntime.ts")
     const installAnchor = resolve(anchor)
     const run = Effect.gen(function*() {
       const { awaitExit } = yield* bootDsh({

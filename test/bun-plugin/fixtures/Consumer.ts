@@ -1,4 +1,5 @@
-import { Events, Instance, Plugin, Registry } from "@etsc/core"
+import { Plugin } from "@etsc/bun-plugin/auto"
+import { Events, Instance, Registry } from "@etsc/core"
 import { Effect, Option, Stream } from "effect"
 import assert from "node:assert/strict"
 import { readStore, Store } from "./Store.ts"

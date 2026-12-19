@@ -16,7 +16,7 @@ description: 了解 effect-ts-cordis 的目标、分层和适用场景。
 **运行时。** 从同一张表往下读。
 
 1. [Registry](/zh/docs/registry)：一个格子如何提供、读取和撤销。
-2. [插件图](/zh/docs/quickstart)：插件启动时写入格子，并声明要等待的键。
+2. [插件图](/zh/docs/quickstart)演示如何直接返回服务对象，让 Bun 从 `yield*` 推导运行时要等待的服务。
 3. [实例生命周期](/zh/docs/lifecycle)：格子变化时，实例如何等待、卸载和恢复。
 4. [事件与配置](/zh/docs/services-events-config)：监听器挂在实例的 Scope 上，配置片段按服务合并。
 
@@ -29,10 +29,11 @@ description: 了解 effect-ts-cordis 的目标、分层和适用场景。
 | 包名 | 用途 |
 | --- | --- |
 | `@etsc/core` | 当前推荐的运行时包，包含 Effect 原生 API 和 Cordis bridge。 |
-| `@etsc/host` | 仓库内的 profile 宿主。它读取补丁并装载原生插件图，目前不单独发布。 |
+| `@etsc/bun-plugin` | 仓库内的 Bun 插件。加载或构建模块时，从 TypeScript 类型生成运行时等待清单。 |
+| `@etsc/loader` | 仓库内的 profile 加载器。它读取配置并挂载插件图。 |
 | `effect-ts-cordis` | 旧包名的转发入口，保留已有导入路径。 |
 
-新项目应安装 `@etsc/core` 和 Effect v4：
+使用核心运行时需要安装 `@etsc/core` 和 Effect v4。
 
 ```sh
 bun add @etsc/core 'effect@^4.1.4'

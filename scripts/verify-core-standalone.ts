@@ -1,7 +1,8 @@
-import { type Events, Plugin } from "@etsc/core"
+import { type Events, MountSettings, Plugin } from "@etsc/core"
 import { Effect } from "effect"
 
 export const Ping = Plugin.service("standalone/ping")<{ ping: () => string }>()
+export const settings = MountSettings.isolate(MountSettings.make(), Ping.pluginKey, "standalone")
 
 export function checkCoreEvents(events: Events.Events): void {
   // @ts-expect-error Installing a plugin does not import its event declarations.

@@ -4,7 +4,7 @@
  */
 import { describe, expect, mock, test } from "bun:test"
 import { Service } from "../../../packages/core/src/bridge/Service.ts"
-import * as EngineContext from "../../../packages/core/src/engine/EngineContext.ts"
+import * as MountSettings from "../../../packages/core/src/engine/MountSettings.ts"
 import { type CompatContext, type CompatFiber, createRoot, destroyRoot } from "./harness.ts"
 import { event, sleep } from "./utils.ts"
 
@@ -53,7 +53,7 @@ describe("Isolation", () => {
           }) as any
         )
         // Pinning the same realm still derives an isolation boundary (Cordis).
-        const pin = EngineContext.realmFor(ctx.engineContext, "foo")
+        const pin = MountSettings.realmFor(ctx.mountSettings, "foo")
         await ctx.isolate("foo", pin).use(
           ((inner: CompatContext) => {
             results.push(access(inner))

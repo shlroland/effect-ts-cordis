@@ -31,7 +31,7 @@
 
 建议分组：
 
-- 原生 API：`Plugin`、`App`、`Instance`、`Registry`、`EngineContext`、`Events`、`ServiceConfig`。
+- 原生 API：`Plugin`、`App`、`Instance`、`Registry`、`MountSettings`、`Events`、`ServiceConfig`。
 - Cordis bridge：`Context`、`Service`、插件挂载句柄、事件方法、`effect`、`provide`/`set`、兼容状态。
 - Profile host：`readProfileLayers`、补丁解码与合并、包解析、`loadProfile`、`layer`、错误类型。
 - 实现索引：依赖监督、服务绑定、加载/卸载、事件分发、兼容入口到内核的调用路径。

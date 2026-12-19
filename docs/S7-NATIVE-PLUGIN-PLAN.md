@@ -26,7 +26,7 @@
 ## PR 2 验证同一插件在不同 realm 的运行
 
 - [x] 双 realm 示例复用 Database 和 Bot，作者指南包含配置和事件用法。[双 realm 示例](../examples/native-plugin-lifecycle.ts)
-- [x] 在同一宿主里用同一 Registry 和 Events 挂载两套插件。用 `EngineContext.isolate` 选择 realm，用 `EngineContext.intercept` 提供配置。监听插件校验配置，根据事件中的 realm 处理请求，Scope 管理订阅。
+- [x] 在同一宿主里用同一 Registry 和 Events 挂载两套插件。用 `MountSettings.isolate` 选择 realm，用 `MountSettings.intercept` 提供配置。监听插件校验配置，根据事件中的 realm 处理请求，Scope 管理订阅。
 - [x] 运行示例并观察两套插件返回各自的配置值。撤回 East 的 Database 后，East 的 Bot 与监听插件进入 `Pending`，West 继续处理事件。重新挂载后 East 恢复，且只响应一次。断言在 `events.parallel` 完成后执行。
 - [x] 全量测试覆盖 realm、配置、事件和 Instance。示例最多等待 5 秒确认状态或事件处理结果。状态等待失败时报告实例和 `waitReason`。
 

@@ -5,15 +5,16 @@ description: Assemble native plugin graphs from manifests and patch files.
 
 # Profile host
 
-At this documentation baseline, `@etsc/host` reads a profile, composes patches into plugin entries, and passes them to catalog factories that create native plugin graphs. It uses `App.launch`; dependency waiting, unloading, and cleanup remain owned by `@etsc/core`.
+`@etsc/loader` reads a profile, applies patches to plugin entries, and passes each entry to a factory in the catalog. The factories return native plugin graphs. `@etsc/core` handles dependency waiting, unloading, and cleanup.
 
-This page describes the private workspace package at the documented baseline, not a separately published npm package. Run its example from the repository root:
+Run the YAML and TOML examples from the repository root.
 
 ```sh
 bun examples/profile-demo.ts
+bun examples/profile-demo.ts --toml
 ```
 
-The example mounts timer, storage, and storage-json. After a user patch sets the storage root to `second`, the write result is `second:json:note`.
+Both profiles list `storage-json` before `storage`. The Bun plugin infers the dependency from `yield* Storage` in the `storage-json` factory, so the host waits for `storage` to activate first. Both runs print `second:json:note`.
 
 ## Patch layers
 
@@ -53,19 +54,19 @@ An entry's name is a catalog key, not a file path. The caller supplies a map of 
 
 ```ts
 export const profileCatalog = (): ReadonlyMap<string, PluginFactory> =>
-  new Map([
+  new Map<string, PluginFactory>([
     ['timer', () => timerLive()],
     ['storage', (entry) => storageLive(entry.config)],
     ['storage-json', (entry) => storageJsonLive(entry.config)],
   ])
 ```
 
-`loadProfile` skips disabled entries. Names missing from the catalog are recorded in `unknown` and excluded from the graph. Other graphs are merged with Plugin.mergeAll and launched. The result exposes the shared service Registry as `launched.registry`.
+`loadProfile` skips disabled entries. This example uses only the catalog, so missing names appear in `unknown`. The host mounts each factory’s graph with `Instance.use`. All graphs share `launched.registry`, so `storage-json` can read the `Storage` service from a separate entry.
 
 File access requires Effect FileSystem and Path services. The example supplies the Bun platform layer and wraps launch in Effect.scoped:
 
 ```ts
-import { layer, loadProfile, readProfileLayers } from '@etsc/host'
+import { layer, loadProfile, readProfileLayers } from '@etsc/loader'
 import { Effect } from 'effect'
 
 const program = Effect.gen(function*() {
@@ -75,6 +76,7 @@ const program = Effect.gen(function*() {
   })
   const loaded = yield* loadProfile({
     name: 'profile-demo',
+    base: profile.base,
     layers: profile.layers,
     catalog: profileCatalog(),
   })

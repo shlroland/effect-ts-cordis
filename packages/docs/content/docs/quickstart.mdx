@@ -14,22 +14,32 @@ bun examples/plugin-gen-demo.ts
 
 The example starts an in-memory SQLite database and a Bot plugin. `Bot.ping()` returns `pong`. Leaving the Effect Scope closes the SQLite connection.
 
+The repository enables dependency inference for `examples/`. To use it in another Bun app in this workspace, install `@etsc/core` and `effect`, then add `@etsc/bun-plugin` and TypeScript 6 as development dependencies. For type checking, install `@types/bun` and include `"bun"` in `compilerOptions.types`. Configure `bunfig.toml` in the directory where you run Bun.
+
+```toml
+preload = ["@etsc/bun-plugin"]
+
+[test]
+preload = ["@etsc/bun-plugin"]
+```
+
 ## Declare a service
 
 `Plugin.service` creates a typed service identifier. Providers and consumers should import the same identifier from a shared module.
 
 ```ts
+import { Plugin } from '@etsc/bun-plugin/auto'
+import { App } from '@etsc/core'
 import { Effect } from 'effect'
-import { Plugin } from '@etsc/core'
 
 export const Database = Plugin.service('database')<{
   readonly query: (sql: string) => Effect.Effect<string>
 }>()
 ```
 
-## Provide services and declare dependencies
+## Provide services and read dependencies
 
-The first argument to `Plugin.effect` determines the type of the service implementation. Return the object directly. TypeScript infers that `sql` is a string from the `Database` interface. The optional dependency array tells the runtime which services to wait for before the body runs.
+The first argument to `Plugin.effect` determines the type of the service implementation. Return the object directly. TypeScript infers that `sql` is a string from the `Database` interface.
 
 ```ts
 const DatabaseLive = Plugin.effect(Database, function*() {
@@ -42,15 +52,17 @@ const Bot = Plugin.service('bot')<{
   readonly ping: () => Effect.Effect<string>
 }>()
 
-const BotLive = Plugin.effect(Bot, [Database], function*() {
+const BotLive = Plugin.effect(Bot, function*() {
   const database = yield* Database
   return { ping: () => database.query('ping') }
 })
 ```
 
+`yield* Database` adds `Database` to the requirements of the setup function. When Bun loads the module, the plugin reads those types and records which services to wait for. The host runs the setup function for `BotLive` once `Database` is active.
+
 ## Compose and launch
 
-Connect a provider with `Plugin.provide`, then launch the graph with `App.launch`. Leaving `Effect.scoped` releases the application. Import `App` from `@etsc/core` alongside `Plugin` for this step.
+Connect a provider with `Plugin.provide`, then launch the graph with `App.launch`. Leaving `Effect.scoped` releases the application.
 
 ```ts
 const AppLive = BotLive.pipe(Plugin.provide(DatabaseLive))
@@ -65,6 +77,6 @@ const result = await Effect.runPromise(program)
 console.log(result)
 ```
 
-`Effect.runPromise` belongs at the application boundary. The library does not start an Effect Runtime on the caller's behalf.
+Putting the TypeScript snippets in one file and running it with Bun prints `result for ping`. `Effect.runPromise` belongs at the application boundary. The library does not start an Effect Runtime on the caller's behalf.
 
 See the complete [launch example](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/plugin-gen-demo.ts) and [service implementations](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/NativePlugins.ts).

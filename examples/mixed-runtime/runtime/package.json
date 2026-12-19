@@ -9,6 +9,7 @@
     "@deepseek-ai/dsh-session-data": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-session-store": "0.2.3-alpha.4",
     "@etsc/agent-runtime": "workspace:*",
+    "@etsc/bun-plugin": "workspace:*",
     "@etsc/core": "workspace:*",
     "effect": "^4.1.4"
   }

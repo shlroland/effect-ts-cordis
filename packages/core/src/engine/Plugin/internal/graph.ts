@@ -1,6 +1,6 @@
 import { type Effect, Schema, type Types } from "effect"
 import { type Pipeable, Prototype as PipeablePrototype } from "effect/Pipeable"
-import type { PluginId, PluginService } from "./service.ts"
+import type { IdentifiersOf, PluginId, PluginService } from "./service.ts"
 
 /**
  * Two different nodes provide the same service identity in one graph.
@@ -25,6 +25,29 @@ export interface PluginNode<A, E = never, R = never> {
   readonly effect: Effect.Effect<A, E, R>
 }
 
+// The dependency contract is valid only while a copy retains both the original
+// body and the original waits. A spread that replaces either must infer it again.
+declare const GraphTypes: unique symbol
+type GraphNodes<P, E, R, U> =
+  & ReadonlyArray<
+    PluginNode<any, E, R> & {
+      readonly requirements: ReadonlyArray<PluginService<any, any>> & { readonly [GraphTypes]?: U }
+      readonly effect: Effect.Effect<any, E, R> & { readonly [GraphTypes]: U }
+    }
+  >
+  & { readonly [GraphTypes]: P }
+
+type Unlisted<Node extends PluginNode<any, any, any>, R> = typeof GraphTypes extends keyof Node["requirements"]
+  ? Node["effect"] extends { readonly [GraphTypes]: infer U } ? U : Extract<R, PluginId<any>>
+  : Exclude<Extract<R, PluginId<any>>, IdentifiersOf<Node["requirements"]>>
+
+type NodeTypes<Node> = Node extends PluginNode<any, infer E, infer R> ? readonly [E, R, Unlisted<Node, R>]
+  : never
+
+type Incompatible<Tag, A> = Tag extends PluginService<any, infer Shape> ? [A] extends [Shape] ? never : Tag : never
+type InvalidProviders<Node> = Node extends PluginNode<infer A, any, any> ? Incompatible<Node["provides"][number], A>
+  : never
+
 /**
  * Layer-like graph of plugin nodes.
  *
@@ -39,23 +62,37 @@ export interface PluginGraph<
   out R = never,
   out Unlisted = Extract<R, PluginId<any>>
 > extends Pipeable {
-  readonly nodes: ReadonlyArray<PluginNode<any, any, any>>
+  readonly nodes: GraphNodes<Provides, E, R, Unlisted>
   readonly _Provides: Types.Covariant<Provides>
   readonly _E: Types.Covariant<E>
   readonly _R: Types.Covariant<R>
   readonly _Unlisted: Types.Covariant<Unlisted>
 }
 
-export const makeGraph = <Provides = never, E = never, R = never, Unlisted = Extract<R, PluginId<any>>>(
-  nodes: ReadonlyArray<PluginNode<any, any, any>>
-): PluginGraph<Provides, E, R, Unlisted> =>
-  Object.assign(Object.create(PipeablePrototype), {
+export function makeGraph<const Nodes extends ReadonlyArray<PluginNode<any, any, any>>>(
+  nodes: Nodes & ([InvalidProviders<NoInfer<Nodes[number]>>] extends [never] ? unknown : never)
+): PluginGraph<
+  Nodes extends { readonly [GraphTypes]: infer Provides } ? Provides : never,
+  NodeTypes<Nodes[number]>[0],
+  NodeTypes<Nodes[number]>[1],
+  NodeTypes<Nodes[number]>[2]
+>
+export function makeGraph(nodes: ReadonlyArray<PluginNode<any, any, any>>): PluginGraph<any, any, any, any> {
+  return assembleGraph(nodes)
+}
+
+/** Internal builders already validate their effect result against the service tag. */
+export function assembleGraph<Provides = never, E = never, R = never, Unlisted = Extract<R, PluginId<any>>>(
+  nodes: ReadonlyArray<PluginNode<any, E, R>>
+): PluginGraph<Provides, E, R, Unlisted> {
+  return Object.assign(Object.create(PipeablePrototype), {
     nodes,
     _Provides: (_: never) => _,
     _E: (_: never) => _,
     _R: (_: never) => _,
     _Unlisted: (_: never) => _
-  }) as PluginGraph<Provides, E, R, Unlisted>
+  }) as PluginGraph<any, any, any, any>
+}
 
 const nodeLabel = (node: PluginNode<any, any, any>, index: number): string => {
   if (node.provides.length > 0) {

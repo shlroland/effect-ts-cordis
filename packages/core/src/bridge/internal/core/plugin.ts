@@ -1,6 +1,6 @@
 import { Effect, Scope } from "effect"
 import type * as Events from "../../../engine/Events.ts"
-import type * as Instance from "../../../engine/Instance.ts"
+import * as Instance from "../../../engine/Instance.ts"
 import { mountNode } from "../../../engine/Instance/internal/use.ts"
 import * as Plugin from "../../../engine/Plugin.ts"
 import * as Registry from "../../../engine/Registry.ts"
@@ -19,7 +19,8 @@ import {
   resolvePluginMountName
 } from "../pluginEntry.ts"
 import { withCheckContext } from "../traceable.ts"
-import { loaderContext } from "./realm.ts"
+import { isThenable, runImmediate } from "../utils.ts"
+import { loaderMountSettings } from "./realm.ts"
 import type { Context } from "./types.ts"
 
 export interface ComponentRuntime {
@@ -71,17 +72,28 @@ interface LiveMount {
   readonly node: MutableNode
   readonly config: ComponentConfig
   readonly parent: Context
+  readonly extraInject: Record<string, unknown> | undefined
   readonly membership: Membership
+  pendingReplacement?: () => void
 }
 
 const liveByFiber = new WeakMap<Instance.Instance, LiveMount>()
+const aliasesByRuntimes = new WeakMap<ComponentRuntimes, WeakMap<Function, CordisComponent>>()
+
+// Keep the previous injection view through cleanup, even if several replacements coalesce.
+const applyReplacement = (live: LiveMount, status: Instance.InstanceStatus) => {
+  if (live.pendingReplacement === undefined || (status !== "Pending" && status !== "Failed")) return
+  live.pendingReplacement()
+  delete live.pendingReplacement
+}
 
 const invalidComponent = () => new TypeError("ctx.plugin expects a class, function, or { apply }")
 
 export const createComponentRegistry = (
   { fiber, registry, events, getCtx, runtimes }: Options
 ): ComponentRegistry => {
-  const aliases = new Map<Function, CordisComponent>()
+  const aliases = aliasesByRuntimes.get(runtimes) ?? new WeakMap<Function, CordisComponent>()
+  aliasesByRuntimes.set(runtimes, aliases)
 
   const forward = (component: CordisComponent): { readonly key: Function; readonly component: CordisComponent } => {
     let current = component
@@ -112,6 +124,7 @@ export const createComponentRegistry = (
     if (!isCordisComponent(component)) throw invalidComponent()
     const target = forward(component).component
     const parent = this && "fiber" in this ? unwrapShadow(this) : getCtx()
+    if (parent.activeScope?.state._tag === "Closed") throw new Error("cannot mount plugin on inactive context")
     const { graph, config } = componentToGraph(target, parent, value, injectNames(options?.inject))
     const node = graph.nodes[0]
     if (node === undefined) throw new Error("component did not produce a plugin node")
@@ -125,11 +138,12 @@ export const createComponentRegistry = (
         name: displayName ?? "anonymous#0",
         parent: fiber,
         holdRetry: true,
-        context: loaderContext(parent.engineContext, () => parent),
+        settings: loaderMountSettings(parent.mountSettings, () => parent),
         events
       }, (instance) =>
         Effect.gen(function*() {
-          setFiberInject(instance, resolveInject(options?.inject, resolveInject(target.inject)), fiber)
+          const extraInject = options?.inject === undefined ? undefined : resolveInject(options.inject)
+          setFiberInject(instance, resolveInject(extraInject, resolveInject(target.inject)), fiber)
           const handle = asCordisFiber(instance, registry, {
             config,
             context: parent,
@@ -140,7 +154,6 @@ export const createComponentRegistry = (
           if (options?.entry !== undefined) {
             Object.defineProperty(instance, "entry", { value: options.entry(handle.instance) })
           }
-          bindCordisStatus(instance, events)
           let runtime = runtimes.get(callback)
           if (runtime === undefined) {
             runtime = { name: displayName, callback, Config: target.Config, fibers: new Set() }
@@ -149,10 +162,14 @@ export const createComponentRegistry = (
           const membership: Membership = { runtime }
           Reflect.set(instance, "runtime", runtime)
           runtime.fibers.add(handle.instance)
-          liveByFiber.set(instance, { node: liveNode, config, parent, membership })
+          const live: LiveMount = { node: liveNode, config, parent, extraInject, membership }
+          liveByFiber.set(instance, live)
+          const stopReplacement = Instance.tapStatus(instance, (_, to) => applyReplacement(live, to))
+          bindCordisStatus(instance, events)
           yield* Scope.addFinalizer(
             instance.scope,
             Effect.sync(() => {
+              stopReplacement()
               const current = membership.runtime
               current.fibers.delete(handle.instance)
               liveByFiber.delete(instance)
@@ -177,51 +194,67 @@ export const createComponentRegistry = (
         ReadonlyArray<(payload: unknown) => Effect.Effect<unknown>>
       >)("internal/replace", moved)
     )
-    for (const run of runs) Effect.runSync(run(moved))
+    for (const run of runs) {
+      const result = runImmediate(run(moved))
+      if (isThenable(result)) {
+        void Promise.resolve(result).catch((error) => getCtx().logger.error(error)).catch(() => undefined)
+      }
+    }
   }
 
   const replace = (oldComponent: CordisComponent, newComponent: CordisComponent): Array<CordisFiber> => {
     if (!isCordisComponent(oldComponent) || !isCordisComponent(newComponent)) throw invalidComponent()
     const source = forward(oldComponent)
     const newKey = componentKey(newComponent)
-    aliases.delete(newKey)
     const oldKey = source.key
     const previous = runtimes.get(oldKey)
-    let target = runtimes.get(newKey)
+    const fibers = previous === undefined ? [] : [...previous.fibers]
+
+    // Component metadata can be implemented by throwing getters. Prepare every
+    // mount before changing aliases, memberships or scheduling a restart.
+    const target = fibers.length === 0 ? undefined : runtimes.get(newKey) ?? {
+      name: resolvePluginMountName(newComponent),
+      callback: newKey,
+      Config: newComponent.Config,
+      fibers: new Set<CordisFiber>()
+    }
+    const baseInject = target === undefined ? undefined : resolveInject(newComponent.inject)
+    const plans = fibers.map((moved) => {
+      const live = liveByFiber.get(moved)
+      if (live === undefined) return { moved }
+      const inject = resolveInject(live.extraInject, resolveInject(baseInject))
+      const parts = componentRuntimeParts(newComponent, live.parent, live.config, Object.keys(inject))
+      const apply = () => {
+        const parent = getFiberInjectMeta(moved)?.parent
+        if (parent !== undefined) setFiberInject(moved, inject, parent)
+        live.node.requirements = parts.requirements
+        live.node.effect = parts.effect
+      }
+      return { moved, live, apply }
+    })
+
+    aliases.delete(newKey)
     if (oldKey !== newKey) {
-      if (previous !== undefined) runtimes.delete(oldKey)
+      runtimes.delete(oldKey)
       aliases.set(oldKey, newComponent)
     }
-    const fibers = previous === undefined ? [] : [...previous.fibers]
-    if (fibers.length === 0 || previous === undefined) return fibers
-    if (target === undefined) {
-      target = {
-        name: resolvePluginMountName(newComponent),
-        callback: newKey,
-        Config: newComponent.Config,
-        fibers: new Set()
-      }
-      runtimes.set(newKey, target)
-    }
-    const inject = resolveInject(newComponent.inject)
-    for (const moved of fibers) {
-      const live = liveByFiber.get(moved)
+    if (target === undefined || previous === undefined) return fibers
+    runtimes.set(newKey, target)
+    for (const { moved, live, apply } of plans) {
       if (target !== previous) {
         previous.fibers.delete(moved)
         target.fibers.add(moved)
         if (live !== undefined) live.membership.runtime = target
       }
       Reflect.set(moved, "runtime", target)
-      const parent = getFiberInjectMeta(moved)?.parent
-      if (parent !== undefined) setFiberInject(moved, inject, parent)
       if (live !== undefined) {
-        const parts = componentRuntimeParts(newComponent, live.parent, live.config)
-        live.node.requirements = [...parts.requirements]
-        live.node.effect = parts.effect
+        live.config.generation++
+        live.pendingReplacement = apply
+        applyReplacement(live, Effect.runSync(moved.status))
       }
-      announce(moved)
-      void moved.restart().catch(() => undefined)
     }
+    for (const moved of fibers) void moved.restart().catch(() => undefined)
+    for (const moved of fibers) announce(moved)
     return fibers
   }
 

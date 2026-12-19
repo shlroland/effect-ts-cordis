@@ -17,28 +17,33 @@ const ensureRootActive = (fiber: Instance.Instance) =>
     }
   })
 
+const facades = new WeakMap<Launched, Context>()
+
 /**
  * Attach a Cordis facade to an existing {@link Launched} runtime (S6.R0).
- * Shares registry / events / engineContext / root with `App.launch`.
+ * Shares registry / events / mountSettings / root with `App.launch`.
  */
 export const from = (launched: Launched): Effect.Effect<Context, never, Scope.Scope> =>
   Effect.gen(function*() {
     const runtimeScope = yield* Scope.Scope
     yield* ensureRootActive(launched.root).pipe(Effect.orDie)
+    const existing = facades.get(launched)
+    if (existing !== undefined) return existing
     markRootFiber(launched.root)
     bindCordisStatus(launched.root, launched.events)
-    yield* attachCordisLifecycle(launched.root, launched.events).pipe(
-      Effect.forkIn(launched.root.scope)
-    )
     const ctx = assemble({
       fiber: launched.root,
       registry: launched.registry,
       events: launched.events,
       logger: launched.logger,
-      engineContext: launched.engineContext,
+      mountSettings: launched.mountSettings,
       runtimeScope
     })
     Reflect.set(launched.root, "ctx", ctx)
+    facades.set(launched, ctx)
+    yield* attachCordisLifecycle(launched.root, launched.events).pipe(
+      Effect.forkIn(launched.root.scope)
+    )
     return ctx
   })
 

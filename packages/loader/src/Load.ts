@@ -1,4 +1,4 @@
-import { App, Cordis, EngineContext, Events, Instance, Logger, Plugin, Registry } from "@etsc/core"
+import { App, Cordis, Events, Instance, Logger, MountSettings, Plugin, Registry } from "@etsc/core"
 import {
   Cause,
   Deferred,
@@ -11,7 +11,8 @@ import {
   Ref,
   Scope,
   Stream,
-  SubscriptionRef
+  SubscriptionRef,
+  Unify
 } from "effect"
 import { createHash } from "node:crypto"
 import { join, sep } from "node:path"
@@ -120,12 +121,12 @@ const injectNames = (inject: unknown): ReadonlyArray<string> => {
   return record === undefined ? [] : Object.keys(record)
 }
 
-const fragmentsOf = (value: unknown): ReadonlyArray<readonly [string, EngineContext.InterceptFragment]> => {
+const fragmentsOf = (value: unknown): ReadonlyArray<readonly [string, MountSettings.InterceptFragment]> => {
   const record = recordOf(value)
   if (record === undefined) {
     return []
   }
-  const fragments: Array<readonly [string, EngineContext.InterceptFragment]> = []
+  const fragments: Array<readonly [string, MountSettings.InterceptFragment]> = []
   for (const [name, fragment] of Object.entries(record)) {
     const fields = recordOf(fragment)
     if (fields !== undefined) {
@@ -136,30 +137,30 @@ const fragmentsOf = (value: unknown): ReadonlyArray<readonly [string, EngineCont
 }
 
 /** `true` is this entry's private room. A string is a shared room. Anything else leaves the service outside. */
-const applyIsolate = (ctx: EngineContext.EngineContext, entry: Entry): EngineContext.EngineContext => {
-  let next = ctx
+const applyIsolate = (settings: MountSettings.MountSettings, entry: Entry): MountSettings.MountSettings => {
+  let next = settings
   for (const [name, label] of Object.entries(recordOf(entry.isolate) ?? {})) {
     if (label === true) {
-      next = EngineContext.isolate(next, name, Symbol.for(`etsc/profile/${entry.id}/${name}`))
+      next = MountSettings.isolate(next, name, Symbol.for(`etsc/profile/${entry.id}/${name}`))
     } else if (Predicate.isString(label) && label.length > 0) {
-      next = EngineContext.isolate(next, name, label)
+      next = MountSettings.isolate(next, name, label)
     }
   }
   return next
 }
 
 const applyFragments = (
-  ctx: EngineContext.EngineContext,
-  fragments: ReadonlyArray<readonly [string, EngineContext.InterceptFragment]>
-): EngineContext.EngineContext => {
-  let next = ctx
+  settings: MountSettings.MountSettings,
+  fragments: ReadonlyArray<readonly [string, MountSettings.InterceptFragment]>
+): MountSettings.MountSettings => {
+  let next = settings
   for (const [name, fragment] of fragments) {
-    next = EngineContext.intercept(next, name, fragment)
+    next = MountSettings.intercept(next, name, fragment)
   }
   return next
 }
 
-const deriveContext = (parent: EngineContext.EngineContext, entry: Entry): EngineContext.EngineContext =>
+const deriveSettings = (parent: MountSettings.MountSettings, entry: Entry): MountSettings.MountSettings =>
   applyFragments(
     applyFragments(applyIsolate(parent, entry), fragmentsOf(entry.intercept)),
     fragmentsOf(entry.inject)
@@ -287,7 +288,7 @@ const planSlots = Effect.fnUntraced(function*(
     ))
   const visit: (
     entry: Entry,
-    parent: EngineContext.EngineContext,
+    parent: MountSettings.MountSettings,
     parentInject: ReadonlyArray<InjectDeclaration>,
     inherited: Inherited
   ) => Effect.Effect<void, ExpressionError | PluginModuleError, ModuleCache> = Effect.fnUntraced(
@@ -295,7 +296,7 @@ const planSlots = Effect.fnUntraced(function*(
       if (yield* isDisabled(scope, entry)) {
         return
       }
-      const context = deriveContext(parent, entry)
+      const settings = deriveSettings(parent, entry)
       // Declarations from the outermost group to this entry, in the order DSH resolves them.
       const inject = isInjectDeclaration(entry.inject) ? [...parentInject, entry.inject] : [...parentInject]
       const nextInherited = [...inherited, specOf(entry)]
@@ -303,7 +304,7 @@ const planSlots = Effect.fnUntraced(function*(
         if (Array.isArray(entry.config)) {
           for (const child of entry.config) {
             if (Predicate.isObject(child) && Predicate.isString(child.id) && Predicate.isString(child.name)) {
-              yield* isolate(visit(child as Entry, context, inject, nextInherited))
+              yield* isolate(visit(child as Entry, settings, inject, nextInherited))
             }
           }
         }
@@ -363,14 +364,14 @@ const planSlots = Effect.fnUntraced(function*(
           inject: entry.inject ?? null,
           inherited: nextInherited
         }),
-        context,
+        context: settings,
         mount
       })
     }
   )
-  const rootContext = EngineContext.make()
+  const rootSettings = MountSettings.make()
   for (const entry of composed.entries) {
-    yield* isolate(visit(entry, rootContext, [], []))
+    yield* isolate(visit(entry, rootSettings, [], []))
   }
   return { composed, mounted, unknown, failed, unloaded }
 })
@@ -614,10 +615,25 @@ const watchPackage = (
 const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
   const fs = yield* FileSystem.FileSystem
   const readProfile = options.format === "toml" ? readTomlProfile : readProfileLayers
-  const read = readProfile({
+  const readLayers = readProfile({
     dir: options.dir,
     ...(options.installAnchor === undefined ? {} : { installAnchor: options.installAnchor }),
     ...(options.resolveBundle === undefined ? {} : { resolveBundle: options.resolveBundle })
+  })
+  const hash = (bytes: Uint8Array) => createHash("sha1").update(bytes).digest("hex")
+  // A plugin may rewrite its configuration while mounting. Record the bytes the parser consumed.
+  const read = Effect.gen(function*() {
+    const hashes = new Map<string, string>()
+    const recording = FileSystem.make({
+      ...fs,
+      readFile: (file) =>
+        fs.readFile(file).pipe(Effect.map((bytes) => {
+          hashes.set(file, hash(bytes))
+          return bytes
+        }))
+    })
+    const profile = yield* Unify.unify(readLayers).pipe(Effect.provideService(FileSystem.FileSystem, recording))
+    return { ...profile, hashes }
   })
   const first = yield* read
   const current = yield* Ref.make(
@@ -627,9 +643,10 @@ const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
   const outsidePackage = (files: ReadonlyArray<string>) =>
     files.filter((file) => !pluginDirs.some((dir) => within(file, dir)))
   const initial = yield* Ref.get(current)
+  type WatchSet = { readonly profile: ReadonlyArray<string>; readonly imported: ReadonlyArray<string> }
   // Profile files, plus files a plugin imports that live outside its package. Those are watched as files, so an
   // unimported file under node_modules still does not trigger a reload.
-  const watchSet = yield* SubscriptionRef.make({
+  const watchSet = yield* SubscriptionRef.make<WatchSet>({
     profile: first.watched,
     imported: outsidePackage(yield* initial.moduleCache.importedFiles)
   })
@@ -646,21 +663,19 @@ const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
   })
   const digest = (file: string) =>
     fs.readFile(file).pipe(
-      Effect.map((bytes) => createHash("sha1").update(bytes).digest("hex")),
+      Effect.map(hash),
       Effect.orElseSucceed(() => "")
     )
-  const stamp = (files: ReadonlyArray<string>) =>
-    Effect.gen(function*() {
-      for (const file of files) {
-        const hash = yield* digest(file)
-        yield* Ref.update(seen, (map) => {
-          if (map.get(file) === hash) return map
-          const next = new Map(map)
-          next.set(file, hash)
-          return next
-        })
-      }
-    })
+  const recordLoaded = Effect.fnUntraced(function*(profile: typeof first, changed?: ReadonlyMap<string, string>) {
+    const next = new Map(yield* Ref.get(seen))
+    for (const [file, hash] of changed ?? []) next.set(file, hash)
+    for (const file of profile.watched) next.set(file, profile.hashes.get(file) ?? "")
+    // Native imports bypass the profile reader. Only newly discovered modules need a baseline here.
+    for (const file of yield* trackedFiles) {
+      if (!next.has(file)) next.set(file, yield* digest(file))
+    }
+    yield* Ref.set(seen, next)
+  })
   const isNewer = (file: string) =>
     digest(file).pipe(Effect.flatMap((hash) => Ref.get(seen).pipe(Effect.map((map) => map.get(file) !== hash))))
   const scanFiber = yield* Ref.make<Fiber.Fiber<void, never> | undefined>(undefined)
@@ -683,7 +698,7 @@ const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
       if (previous !== undefined) yield* Fiber.interrupt(previous)
       yield* Ref.set(scanFiber, yield* Effect.forkIn(blindScan, scope))
     })
-  yield* stamp(yield* trackedFiles)
+  yield* recordLoaded(first)
   // The reload runs on its own fiber, so switching `watched` (which interrupts the file watchers) cannot cancel it.
   let latch: WatchLatch | undefined
   const signal = (generation: WatchLatch) => {
@@ -699,8 +714,12 @@ const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
       if (count === 0) Deferred.doneUnsafe(gate, Effect.void)
       return gate
     })
-  const watcherCount = (set: { readonly profile: ReadonlyArray<string>; readonly imported: ReadonlyArray<string> }) =>
-    set.profile.length + set.imported.length + pluginDirs.length
+  const watcherCount = (set: WatchSet) => set.profile.length + set.imported.length + pluginDirs.length
+  const attach = Effect.fnUntraced(function*(set: WatchSet) {
+    const gate = yield* arm(watcherCount(set))
+    yield* SubscriptionRef.set(watchSet, set)
+    yield* Deferred.await(gate)
+  })
   const ready = yield* arm(watcherCount(yield* SubscriptionRef.get(watchSet)))
   yield* Effect.forkScoped(
     SubscriptionRef.changes(watchSet).pipe(
@@ -725,22 +744,21 @@ const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
           const queued = yield* Ref.getAndSet(pending, [])
           // A watcher event for contents already loaded, or a second notice of the same write, is not a reload.
           const known = yield* Ref.get(seen)
-          const changed: Array<string> = []
+          const changed = new Map<string, string>()
           for (const file of queued) {
-            if (known.get(file) !== (yield* digest(file))) changed.push(file)
+            const hash = yield* digest(file)
+            if (known.get(file) !== hash) changed.set(file, hash)
           }
-          if (changed.length === 0) {
+          if (changed.size === 0) {
             if ((yield* Ref.get(pending)).length > 0) yield* Queue.offer(ticks, undefined)
             return
           }
           let next = yield* read
-          const previousSet = yield* SubscriptionRef.get(watchSet)
-          // Attach the new paths before the reloaded profile is visible, then read again so a write that landed
-          // while the watchers were switching is still applied.
-          if (!samePaths(previousSet.profile, next.watched)) {
-            const gate = yield* arm(watcherCount({ profile: next.watched, imported: previousSet.imported }))
-            yield* SubscriptionRef.set(watchSet, { profile: next.watched, imported: previousSet.imported })
-            yield* Deferred.await(gate)
+          let attached = yield* SubscriptionRef.get(watchSet)
+          // A write during the switch can change the bundle list again. Attach the paths of the final read.
+          while (!samePaths(attached.profile, next.watched)) {
+            attached = { profile: next.watched, imported: attached.imported }
+            yield* attach(attached)
             next = yield* read
           }
           const previous = yield* Ref.get(current)
@@ -748,15 +766,12 @@ const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
             ...options,
             base: next.base,
             layers: next.layers
-          }, changed).pipe(
+          }, [...changed.keys()]).pipe(
             Effect.catch((cause) => Effect.logError(cause).pipe(Effect.as(previous)))
           )
           const imported = outsidePackage(yield* reloaded.moduleCache.importedFiles)
-          const attached = yield* SubscriptionRef.get(watchSet)
           if (!samePaths(attached.imported, imported)) {
-            const gate = yield* arm(watcherCount({ profile: attached.profile, imported }))
-            yield* SubscriptionRef.set(watchSet, { profile: attached.profile, imported })
-            yield* Deferred.await(gate)
+            yield* attach({ profile: attached.profile, imported })
           }
           yield* Ref.set(current, reloaded)
           for (const failure of reloaded.rolledBack) {
@@ -766,9 +781,7 @@ const watchBody = Effect.fnUntraced(function*(options: WatchProfileOptions) {
               }: ${failure.message}`
             )
           }
-          yield* stamp(changed)
-          const recorded = yield* Ref.get(seen)
-          yield* stamp((yield* trackedFiles).filter((file) => !recorded.has(file)))
+          yield* recordLoaded(next, changed)
           yield* rescan()
           if ((yield* Ref.get(pending)).length > 0) yield* Queue.offer(ticks, undefined)
         }).pipe(Effect.catch((cause) => Effect.logError(cause)))
@@ -801,7 +814,7 @@ export type MountSlot = {
   readonly name: string
   readonly fingerprint: string
   readonly mount: Mount
-  readonly context: EngineContext.EngineContext
+  readonly context: MountSettings.MountSettings
   /** The package directory the plugin was loaded from, or `undefined` for a catalog factory. */
   readonly dir: string | undefined
 }
@@ -878,10 +891,13 @@ const profileContainers = (host: ProfileHost) =>
 const mountInto = (host: ProfileHost, slot: MountSlot) => {
   const mount = slot.mount
   if (mount._tag === "Graph") {
-    return Instance.use(mount.graph, {
+    // A dynamically imported factory erases its requirements. Its plugin must run
+    // in the profile host, and mountSlot reports missing services at runtime.
+    const graph = mount.graph as Plugin.PluginGraph<unknown, unknown, never>
+    return Instance.use(graph, {
       name: slot.id,
       parent: host.root,
-      context: slot.context,
+      settings: slot.context,
       events: host.events
     }).pipe(
       Effect.provideService(Registry.Registry, host.registry),
@@ -912,7 +928,7 @@ const mountInto = (host: ProfileHost, slot: MountSlot) => {
         registry: host.registry,
         events: host.events,
         logger: host.logger,
-        engineContext: slot.context,
+        mountSettings: slot.context,
         runtimeScope: container.scope,
         parentContext: host.cordis
       })
@@ -961,7 +977,7 @@ const mountAll = <E>(
       Instance.make({ name }),
       (root) => Instance.dispose(root).pipe(Effect.provideService(Registry.Registry, registry))
     )
-    const launch = { root, registry, events, logger, engineContext: EngineContext.make() } satisfies App.Launched
+    const launch = { root, registry, events, logger, mountSettings: MountSettings.make() } satisfies App.Launched
     const cordis = yield* Cordis.Context.from(launch).pipe(Scope.provide(root.scope))
     cordis.baseUrl = baseUrl
     const host: ProfileHost = { ...launch, cordis, entryRows: new WeakMap() }

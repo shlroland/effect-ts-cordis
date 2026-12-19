@@ -1,14 +1,14 @@
 import { Context, Effect } from "effect"
-import * as EC from "../../EngineContext.ts"
+import * as MountSettings from "../../MountSettings.ts"
 
 export interface ServiceConfig {
-  readonly get: (name: string) => Effect.Effect<EC.InterceptFragment>
+  readonly get: (name: string) => Effect.Effect<MountSettings.InterceptFragment>
 }
 
 export const ServiceConfig: Context.Service<ServiceConfig, ServiceConfig> = Context.Service(
   "effect-ts-cordis/ServiceConfig"
 )
 
-export const make = (ctx: EC.EngineContext): ServiceConfig => ({
-  get: (name) => Effect.sync(() => EC.resolveConfig(ctx, name))
+export const make = (settings: MountSettings.MountSettings): ServiceConfig => ({
+  get: (name) => Effect.sync(() => MountSettings.resolveConfig(settings, name))
 })

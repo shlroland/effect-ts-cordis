@@ -75,3 +75,31 @@ test("work started by a finished disposer observes the full root disposal", asyn
   expect(await outer).toBe(failure)
   expect(await result).toBe(failure)
 })
+
+test("a dependent can request its provider's disposal while outside callers still wait", async () => {
+  const root = new Cordis.Context()
+  const timeline: Array<string> = []
+  const returned = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const provider = await root.plugin((ctx) => {
+    ctx.provide("db", "available")
+    return () => {
+      timeline.push("provider")
+    }
+  })
+  await root.inject(["db"], (ctx) => async () => {
+    await provider.dispose()
+    timeline.push(String(ctx.get("db")))
+    returned.resolve()
+    await release.promise
+    timeline.push("consumer")
+  })
+  const closing = root.fiber.dispose()
+  await returned.promise
+  const outside = provider.dispose().then(() => timeline.push("outside"))
+  await Bun.sleep(0)
+  expect(timeline).toEqual(["available"])
+  release.resolve()
+  await Promise.all([closing, outside])
+  expect(timeline).toEqual(["available", "consumer", "provider", "outside"])
+})

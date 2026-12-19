@@ -86,16 +86,7 @@ class LogView {
   }
 
   private method(type: LoggerType, level: number): LoggerMethod {
-    return (...args: Array<unknown>) => {
-      const [head] = args
-      if (args.length === 1 && head instanceof Error) {
-        if (head.cause !== undefined) {
-          this[type](head.cause)
-        } else if (isAggregateError(head) && head.errors.length > 0) {
-          for (const error of head.errors) this[type](error)
-          return
-        }
-      }
+    const write = (args: Array<unknown>) => {
       const fiber = this.meta.fiber
       Effect.runSync(this.kernel.write({
         name: this.name,
@@ -105,6 +96,24 @@ class LogView {
         ...(this.level !== undefined ? { minimum: this.level } : {}),
         ...(fiber !== undefined ? { fiber } : {})
       }))
+    }
+    return (...args) => {
+      const [head] = args
+      if (args.length !== 1 || !(head instanceof Error)) return write(args)
+      const ancestors = new Set<Error>()
+      const visit = (value: unknown): void => {
+        if (!(value instanceof Error)) return write([value])
+        if (ancestors.has(value)) return
+        ancestors.add(value)
+        if (value.cause === undefined && isAggregateError(value) && value.errors.length > 0) {
+          for (const error of value.errors) visit(error)
+        } else {
+          if (value.cause !== undefined) visit(value.cause)
+          write([value])
+        }
+        ancestors.delete(value)
+      }
+      visit(head)
     }
   }
 }
@@ -186,11 +195,7 @@ export const createLogger = (ctx: Context, kernel: KernelLogger.Logger): Logger 
     configurable: true,
     value(this: LoggerHost, exporter: Exporter) {
       return this.ctx.effect(() => {
-        const remove = Effect.runSync(kernel.addExporter({
-          ...(exporter.levels !== undefined ? { levels: exporter.levels } : {}),
-          export: exporter.export
-        }))
-        return remove
+        return Effect.runSync(kernel.addExporter(exporter))
       })
     }
   })

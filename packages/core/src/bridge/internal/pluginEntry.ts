@@ -1,10 +1,11 @@
 import { Effect, Predicate, Schema, Scope } from "effect"
 import * as Instance from "../../engine/Instance.ts"
 import * as Plugin from "../../engine/Plugin.ts"
+import { adoptPendingScope, adoptPluginResult } from "./core/effect.ts"
 import type { Context } from "./core/types.ts"
 import type { CordisEntry, CordisFiber } from "./fiberControl.ts"
 import { symbols } from "./service.ts"
-import { type CordisEffectResult, isThenable } from "./utils.ts"
+import { isThenable } from "./utils.ts"
 
 export class PluginEntryFailed extends Schema.TaggedError<PluginEntryFailed>()("PluginEntryFailed", {
   message: Schema.String,
@@ -124,54 +125,43 @@ const componentBody = (component: CordisComponent) => {
     : (ctx: Context, config: unknown): unknown => component.apply(ctx, config)
 }
 
-export type ComponentConfig = { value: unknown; effective?: unknown }
+export type ComponentConfig = { value: unknown; effective?: unknown; generation: number }
 
 /** Effect and service names for one component, reading `config` in place so a replacement keeps the fiber's config. */
 export const componentRuntimeParts = (
   component: CordisComponent,
   parentCtx: Context,
   config: ComponentConfig,
-  extraInject: ReadonlyArray<string> = []
+  names: ReadonlyArray<string>
 ) => {
   const body = componentBody(component)
-  const names = [...new Set([...componentInject(component), ...extraInject])]
-  const requirements = names.map((name) => Plugin.service(name)())
+  const requirements = Array.from(new Set(names), (name) => Plugin.service(name)())
   const effect = Effect.gen(function*() {
     const scope = yield* Scope.Scope
     const fiber = yield* Instance.Current
     const ctx = parentCtx.extend({ fiber, activeScope: scope })
     Reflect.set(fiber, "ctx", ctx)
+    yield* adoptPendingScope(fiber, scope)
     yield* Scope.addFinalizer(
       scope,
       Effect.sync(() => {
         delete config.effective
       })
     )
-    yield* Effect.try({
+    const adopt = (result: unknown) => adoptPluginResult(ctx, scope, result)
+    const pending = yield* Effect.try({
       try: () => {
         const effective = ctx.fiber.resolveConfig(config.value)
         config.effective = effective
-        return body(ctx, effective)
+        const result = body(ctx, effective)
+        // Interruption can cancel the wait, but the promise must still hand off its resources.
+        return isThenable(result) ? Promise.resolve(result).then(adopt) : adopt(result)
       },
       catch: pluginEntryFailed
-    }).pipe(
-      Effect.flatMap((result) =>
-        isThenable(result)
-          ? Effect.tryPromise({ try: () => Promise.resolve(result), catch: pluginEntryFailed })
-          : Effect.succeed(result)
-      ),
-      Effect.flatMap((result) =>
-        Effect.try({
-          try: () => result == null ? undefined : ctx.effect(() => result as CordisEffectResult),
-          catch: pluginEntryFailed
-        })
-      ),
-      Effect.flatMap((dispose) =>
-        isThenable(dispose)
-          ? Effect.tryPromise({ try: () => Promise.resolve(dispose), catch: pluginEntryFailed })
-          : Effect.void
-      )
-    )
+    })
+    if (isThenable(pending)) {
+      yield* Effect.tryPromise({ try: () => Promise.resolve(pending), catch: pluginEntryFailed })
+    }
   })
   return { requirements, effect }
 }
@@ -182,8 +172,11 @@ export const componentToGraph = (
   initialConfig?: unknown,
   extraInject: ReadonlyArray<string> = []
 ) => {
-  const config: ComponentConfig = { value: initialConfig }
-  const { requirements, effect } = componentRuntimeParts(component, parentCtx, config, extraInject)
+  const config: ComponentConfig = { value: initialConfig, generation: 0 }
+  const { requirements, effect } = componentRuntimeParts(component, parentCtx, config, [
+    ...componentInject(component),
+    ...extraInject
+  ])
   const graph = Plugin.makeGraph([
     { requirements, provides: [], effect }
   ]) as Plugin.PluginGraph<never, never, never>

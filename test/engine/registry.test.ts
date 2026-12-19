@@ -260,3 +260,23 @@ describe("Registry", () => {
     }))
   })
 })
+
+test("realm reflection requires a single binding and failed writes preserve that binding", () => {
+  run(Effect.gen(function*() {
+    const registry = yield* Registry.make
+    const realm = Symbol("private")
+    const id = InstanceId.makeInstanceId()
+    const db = Plugin.service("database")<string>()
+    const other = Plugin.service("another")<string>()
+    expect(Option.isNone(yield* registry.bindingInRealm(realm))).toBe(true)
+    expect((yield* Effect.flip(registry.set(db, realm, id, "new")))._tag).toBe("ServiceNotFound")
+    const generation = yield* registry.provide(db, "live", realm)
+    expect((yield* Effect.flip(registry.set(db, realm, id, "new")))._tag).toBe("ServiceOwnerMismatch")
+    const binding = Option.getOrThrow(yield* registry.bindingInRealm(realm))
+    expect([binding.key, binding.value, binding.generation]).toEqual(["database", "live", generation])
+    yield* registry.provide(other, "second", realm)
+    expect(Option.isNone(yield* registry.bindingInRealm(realm))).toBe(true)
+    yield* registry.unregister(other, realm)
+    expect(Option.getOrThrow(yield* registry.bindingInRealm(realm)).value).toBe("live")
+  }))
+})

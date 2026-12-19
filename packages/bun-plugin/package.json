@@ -9,7 +9,7 @@
     "./build": "./src/Plugin.ts"
   },
   "peerDependencies": {
-    "@etsc/core": "^1.2.0",
+    "@etsc/core": "^1.2.0 || ^2.0.0-alpha.0",
     "effect": "^4.1.4",
     "typescript": "^6.0.3"
   },
