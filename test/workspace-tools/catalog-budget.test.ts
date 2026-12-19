@@ -23,7 +23,7 @@ import { jsonlSessionPersistencePlugin } from "@etsc/session-persistence-jsonl"
 import { TokenMeter, type TokenMeterOptions, tokenMeterPlugin } from "@etsc/token-meter"
 import { Skills, skillsPlugin, workspacePlugin } from "@etsc/workspace-tools"
 import { expect, test } from "bun:test"
-import { Effect, Exit, FileSystem, type Path, Scope } from "effect"
+import { Effect, Exit, FileSystem, type Path, Scope, Stream } from "effect"
 import { AiError, LanguageModel, Prompt } from "effect/ai"
 import { join } from "node:path"
 import { generatedSkills, writeCatalogSkill } from "../../examples/long-task/SkillCatalog.ts"
@@ -254,6 +254,43 @@ test("a provider rebind during preparation rejects dispatch and the following st
     yield* loop.runTurn({ session, model: model("chat"), text: "Continue" })
     expect(requests.map(({ view }) => view.capacity.available)).toEqual([1000])
     expect(prompts).toHaveLength(1)
+  })))
+
+test("a byte-budgeted step preserves provider Usage without mixing its token total into byte estimates", () =>
+  run(Effect.gen(function*() {
+    const { write, open } = yield* fixture()
+    yield* write("alpha")
+    const { app, llm, loop, sessions, meter, requests } = yield* open(
+      { unit: "bytes", estimate: (text) => Buffer.byteLength(text) },
+      { automatic: { contextWindow: 8000, outputReserve: 1000, safetyMargin: 500 } }
+    )
+    const provider = yield* LanguageModel.make({
+      generateText: () => Effect.die("Unexpected summary"),
+      streamText: () =>
+        Stream.make(
+          { type: "text-delta", id: "answer", delta: "Done" },
+          { type: "finish", reason: "stop", usage: { inputTokens: { total: 12000 }, outputTokens: {} } }
+        )
+    })
+    yield* llm.registerProvider(model("chat").providerId, () => Effect.succeed(provider))
+    const session = yield* sessions.create
+    let checked = false
+    yield* app.events.on(
+      AgentEvents.PreStep,
+      Effect.fnUntraced(function*(step) {
+        if (!step.previousUsage) return
+        checked = true
+        expect(step.previousUsage.usage.inputTokens.total).toBe(12000)
+        expect(yield* meter.measure(step.request, step.previousUsage)).toEqual(yield* meter.measure(step.request))
+      }, Effect.orDie)
+    )
+    for (const text of ["Review", "Continue"]) {
+      expect(yield* loop.runTurn({ session, model: model("chat"), text })).toBe("Done")
+    }
+    expect(checked).toBe(true)
+    expect(requests).toHaveLength(2)
+    expect(yield* catalog(session)).toHaveLength(1)
+    expect((yield* session.records).filter(({ type }) => type === compactionRecord)).toHaveLength(0)
   })))
 
 test(

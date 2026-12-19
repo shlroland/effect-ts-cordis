@@ -64,6 +64,7 @@ const matchedInput = Effect.fnUntraced(function*(request: LlmRequest, { segmentI
 
 export const tokenMeterPlugin = ({ estimate: count = estimateTokens, unit = "tokens" }: TokenMeterOptions = {}) =>
   Plugin.effect(TokenMeter, function*() {
+    const measurementUnit = count === estimateTokens ? "tokens" : unit
     const estimate = Effect.fnUntraced(function*(text: string) {
       const value = yield* Effect.try({
         try: () => count(text),
@@ -78,7 +79,7 @@ export const tokenMeterPlugin = ({ estimate: count = estimateTokens, unit = "tok
       includePrefix: boolean,
       sources?: PromptSources
     ) {
-      const match = baseline && (yield* matchedInput(request, baseline))
+      const match = measurementUnit === "tokens" && baseline ? yield* matchedInput(request, baseline) : undefined
       return yield* Effect.try({
         try: () => project(request, match, includePrefix, sources),
         catch: () => new TokenMeterError({ message: "Cannot project model request" })
@@ -123,5 +124,5 @@ export const tokenMeterPlugin = ({ estimate: count = estimateTokens, unit = "tok
         return { measurement, fullEstimate, items, difference: fullEstimate - sum }
       }
     )
-    return { unit: count === estimateTokens ? "tokens" : unit, estimate, measure, breakdown }
+    return { unit: measurementUnit, estimate, measure, breakdown }
   })

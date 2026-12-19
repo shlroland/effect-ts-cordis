@@ -159,8 +159,11 @@ test("hybrid measurement counts visible calls, results and steering once in mode
       expect(inputs[0]).not.toContain(text)
     }
     const bytes = yield* launch({ estimate: (text) => Buffer.byteLength(text), unit: "bytes" })
-    const increment = (yield* bytes.measure(next(results))).total - (yield* bytes.measure(original)).total
-    expect((yield* bytes.measure(next(results), baseline)).estimated).toBe(increment)
+    const full = yield* bytes.measure(next(results))
+    expect(yield* bytes.measure(next(results), baseline)).toEqual(full)
+    const breakdown = yield* bytes.breakdown(next(results), baseline)
+    expect(breakdown.measurement).toEqual(full)
+    expect(breakdown.items.every(({ coverage }) => coverage === "estimated")).toBe(true)
   })))
 })
 

@@ -33,7 +33,7 @@ The previous output total may include reasoning omitted from the next prompt. Th
 
 The default divides UTF-8 bytes by four and rounds up. This estimate may be low for logs and multilingual input. It cannot predict provider-specific media costs. Use provider usage for billing.
 
-`meter.unit` describes the local estimator. The default is `"tokens"`. A hybrid measurement still combines a provider-reported token count with a local estimate for new input. Use `measurement.source` and the separate `measured` and `estimated` fields to distinguish them.
+`meter.unit` describes the local estimator. The default is `"tokens"`. Hybrid measurement is available in token mode. Byte meters estimate the complete request in bytes, even when provider Usage matches the current prefix. Provider Usage remains available in Session records.
 
 ## Supply an estimator
 
