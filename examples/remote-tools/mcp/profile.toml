@@ -1,0 +1,20 @@
+[[plugins]]
+id = "tools"
+name = "@etsc/agent-runtime/tools"
+
+[[plugins]]
+id = "policy"
+name = "@etsc/agent-permissions"
+[plugins.config]
+interactive = false
+rules = [
+  { action = "mcp", resource = "learn/microsoft_docs_search", effect = "allow" }
+]
+
+[[plugins]]
+id = "learn"
+name = "@etsc/mcp-tools"
+[plugins.config]
+server = "learn"
+url = "https://learn.microsoft.com/api/mcp"
+allow = ["microsoft_docs_search"]

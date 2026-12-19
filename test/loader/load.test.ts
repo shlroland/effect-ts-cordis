@@ -1,5 +1,5 @@
 import { type Cordis, Plugin, Registry } from "@etsc/core"
-import { decodePatches, loadProfile } from "@etsc/loader"
+import { decodePatches, loadProfile, PluginActivationTimeout } from "@etsc/loader"
 import { describe, expect, test } from "bun:test"
 import { Effect, Option } from "effect"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -20,6 +20,21 @@ const base = () =>
   ])
 
 describe("loadProfile", () => {
+  test("the host can scope a plugin activation deadline to one load", async () => {
+    const pending = Plugin.gen(function*() {
+      yield* Effect.never
+    })
+    const error = await Effect.runPromise(Effect.scoped(
+      loadProfile({
+        base: [{ id: "pending", name: "pending" }],
+        layers: [],
+        catalog: new Map([["pending", () => pending]])
+      }).pipe(Effect.provideService(PluginActivationTimeout, "20 millis"), Effect.flip)
+    ))
+    expect(error).toMatchObject({ _tag: "LaunchTimeout", within: "20 millis" })
+    expect(Effect.runSync(PluginActivationTimeout)).toBe("5 seconds")
+  })
+
   test("a Cordis component can dispose the whole profile from its root context", async () => {
     const dir = mkdtempSync(join(import.meta.dir, ".root-context-"))
     try {

@@ -23,6 +23,8 @@
     "packages/token-meter/src",
     "test",
     "examples",
+    "packages/mcp-tools/src",
+    "packages/web-tools/src",
     "packages/workspace-tools/src"
   ]
 }

@@ -23,6 +23,7 @@
     "prepare": "effect-language-service patch && (lefthook install || true)"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.26.0",
     "@agentclientprotocol/sdk": "1.4.0",
     "@effect/language-service": "0.87.5",
     "@etsc/agent-headless": "workspace:*",
@@ -46,6 +47,8 @@
     "oxlint": "^1.93.0",
     "typescript": "^6.0.3",
     "@etsc/shared": "workspace:*",
+    "@etsc/mcp-tools": "workspace:*",
+    "@etsc/web-tools": "workspace:*",
     "@etsc/workspace-tools": "workspace:*"
   },
   "packageManager": "bun@1.4.4"

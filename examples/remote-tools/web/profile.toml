@@ -1,0 +1,21 @@
+[[plugins]]
+id = "tools"
+name = "@etsc/agent-runtime/tools"
+
+[[plugins]]
+id = "policy"
+name = "@etsc/agent-permissions"
+[plugins.config]
+interactive = false
+rules = [
+  { action = "web_search", resource = "typescript", effect = "allow" },
+  { action = "web_fetch", resource = "https://www.typescriptlang.org/", effect = "allow" }
+]
+
+[[plugins]]
+id = "web"
+name = "@etsc/web-tools"
+[plugins.config]
+searchProvider = "mwmbl"
+origins = ["https://www.typescriptlang.org"]
+maxBytes = 4096

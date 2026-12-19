@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "dependencies": {
+    "@etsc/agent-runtime": "workspace:*",
+    "@etsc/agent-permissions": "workspace:*",
+    "@etsc/web-tools": "workspace:*"
+  }
+}

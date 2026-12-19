@@ -5,6 +5,7 @@ export {
   type LoadedProfile,
   loadProfile,
   type MountSlot,
+  PluginActivationTimeout,
   type PluginFactory,
   reloadProfile,
   type ResolvedEntry,

@@ -1,7 +1,9 @@
 import { App, Cordis, Events, Instance, Logger, MountSettings, Plugin, Registry } from "@etsc/core"
 import {
   Cause,
+  Context,
   Deferred,
+  type Duration,
   Effect,
   Fiber,
   FileSystem,
@@ -195,6 +197,11 @@ type Inactive = {
  */
 const HELD_GRACE = "100 millis"
 
+/** Per-plugin startup deadline for initial mounts and reloads. */
+export const PluginActivationTimeout = Context.Reference<Duration.Input>("@etsc/loader/PluginActivationTimeout", {
+  defaultValue: () => "5 seconds"
+})
+
 /**
  * Wait for `instance` to settle. `None` means it became active, or is held: still `Pending` on a service it needs after
  * `HELD_GRACE`. A held instance starts by itself once the service appears, as on DSH, so it is not a failure. Otherwise
@@ -203,15 +210,16 @@ const HELD_GRACE = "100 millis"
  */
 const activationReason = (instance: Instance.Instance) =>
   Effect.gen(function*() {
+    const within = yield* PluginActivationTimeout
     const final = (status: Instance.InstanceStatus) =>
       status === "Active" || status === "Failed" || status === "Disposed"
     const first = yield* Stream.runHead(instance.states.pipe(
       Stream.filter(({ status, waitReason }) => final(status) || (status === "Pending" && Option.isSome(waitReason)))
     )).pipe(
-      Effect.timeout("5 seconds"),
+      Effect.timeout(within),
       Effect.mapError((cause) =>
         Cause.isTimeoutError(cause)
-          ? new App.LaunchTimeout({ name: instance.name, within: "5 seconds" })
+          ? new App.LaunchTimeout({ name: instance.name, within: String(within) })
           : cause
       )
     )
