@@ -16,6 +16,17 @@ The standalone [@etsc/event](packages/event/README.md) package exports `Events`,
 
 ## Develop
 
+Use the Bun version pinned by `packageManager` in [package.json](package.json). With [mise](https://mise.jdx.dev/lang/bun.html), review [mise.toml](mise.toml) on first checkout and run the following from the repository root.
+
+```sh
+mise trust
+mise install bun
+mise exec -- bun install --frozen-lockfile
+mise exec -- bun run check
+```
+
+An activated mise shell selects Bun automatically. The root install, check and test commands reject a mismatched runtime. When updating Bun, change `packageManager` and `@types/bun` together, run `mise install bun`, then regenerate `bun.lock` with `mise exec -- bun install`. Running `bun upgrade` inside a mise installation can overwrite a different version's binary.
+
 - `bun install` installs the workspace dependencies.
 - `bun run check` runs lint, type checking, and tests.
 - `bun run pack:release` prepares the npm tarballs in `dist/release` and checks them in separate Bun projects with and without the permissions plugin.
@@ -64,4 +75,4 @@ The preview release of the [agent runtime](packages/agent-runtime/README.md), bo
 
 ## Nix (optional)
 
-Run `nix develop` to open the development shell.
+Run `nix develop` to open the development shell. The shell uses mise to install and select the project's pinned Bun version.

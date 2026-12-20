@@ -12,6 +12,8 @@
     ]
   },
   "scripts": {
+    "preinstall": "bun scripts/CheckBun.ts",
+    "precheck": "bun scripts/CheckBun.ts",
     "demo:dsh:install": "bun install --cwd examples/dsh-web/demo --linker hoisted --no-save",
     "demo:dsh": "node --experimental-transform-types --env-file-if-exists=.env examples/dsh-web/RunDemo.ts",
     "docs:dev": "bun --cwd packages/docs dev",
@@ -43,7 +45,7 @@
     "@etsc/session-persistence-jsonl": "workspace:*",
     "@etsc/token-meter": "workspace:*",
     "@oxlint/plugins": "^1.93.0",
-    "@types/bun": "latest",
+    "@types/bun": "1.5.0",
     "dprint": "^0.64.3",
     "effect": "^4.1.4",
     "effect-ts-cordis": "workspace:*",
@@ -55,5 +57,5 @@
     "@etsc/web-tools": "workspace:*",
     "@etsc/workspace-tools": "workspace:*"
   },
-  "packageManager": "bun@1.4.4"
+  "packageManager": "bun@1.5.0"
 }

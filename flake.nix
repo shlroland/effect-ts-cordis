@@ -8,6 +8,7 @@
   };
 
   outputs = {nixpkgs, ...}: let
+    bunTool = (builtins.fromJSON (builtins.readFile ./package.json)).packageManager;
     forAllSystems = function:
       nixpkgs.lib.genAttrs nixpkgs.lib.systems.flakeExposed (
         system: function nixpkgs.legacyPackages.${system}
@@ -21,7 +22,7 @@
     devShells = forAllSystems (pkgs: {
       default = pkgs.mkShell {
         packages = with pkgs; [
-          bun
+          mise
           nodejs_24
           pnpm
           yarn
@@ -29,10 +30,12 @@
         ];
 
         shellHook = ''
+          mise install ${bunTool} || return 1
+          export PATH="$(mise where ${bunTool})/bin:$PATH"
           echo "effect-ts-cordis flake shell"
           echo "  bun:  $(bun --version 2>/dev/null || echo missing)"
           echo "  node: $(node --version 2>/dev/null || echo missing)"
-          echo "  Next: bun install && bun run dev"
+          echo "  Next: bun install --frozen-lockfile && bun run check"
         '';
       };
     });

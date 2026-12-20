@@ -1,4 +1,4 @@
 preload = ["./examples/Preload.ts"]
 
 [test]
-preload = ["./examples/Preload.ts"]
+preload = ["./scripts/CheckBun.ts", "./examples/Preload.ts"]
