@@ -1,0 +1,332 @@
+[
+  {
+    "name": "@anthropic-ai/sandbox-runtime",
+    "version": "0.0.84",
+    "portDistinct": null,
+    "checks": [
+      {
+        "normal": [
+          7,
+          "a",
+          "split"
+        ],
+        "denied": [
+          1,
+          "",
+          "cat: b/data: Operation not permitted\n"
+        ],
+        "child": {
+          "read": "a",
+          "otherRead": "EPERM",
+          "otherWrite": "EPERM",
+          "rg": [
+            2,
+            "a",
+            "rg: b/data: Operation not permitted (os error 1)"
+          ]
+        },
+        "output": "ok",
+        "deniedFileCreated": false
+      }
+    ]
+  },
+  {
+    "name": "@bramvanoploo/sandbox-runtime",
+    "version": "0.9.5",
+    "portDistinct": true,
+    "checks": [
+      {
+        "normal": [
+          7,
+          "a",
+          "split"
+        ],
+        "denied": [
+          1,
+          "",
+          "cat: b/data: Operation not permitted\n"
+        ],
+        "child": {
+          "read": "a",
+          "otherRead": "EPERM",
+          "otherWrite": "EPERM",
+          "rg": [
+            2,
+            "a",
+            "rg: b/data: Operation not permitted (os error 1)"
+          ]
+        },
+        "output": "ok",
+        "deniedFileCreated": false
+      },
+      {
+        "normal": [
+          7,
+          "b",
+          "split"
+        ],
+        "denied": [
+          1,
+          "",
+          "cat: a/data: Operation not permitted\n"
+        ],
+        "child": {
+          "read": "b",
+          "otherRead": "EPERM",
+          "otherWrite": "EPERM",
+          "rg": [
+            2,
+            "b",
+            "rg: a/data: Operation not permitted (os error 1)"
+          ]
+        },
+        "output": "ok",
+        "deniedFileCreated": false
+      }
+    ],
+    "bAfterResetA": [
+      [
+        0,
+        "b",
+        ""
+      ],
+      [
+        1,
+        "",
+        "cat: a/data: Operation not permitted\n"
+      ]
+    ]
+  },
+  {
+    "name": "@carderne/sandbox-runtime",
+    "version": "0.0.82",
+    "portDistinct": true,
+    "checks": [
+      {
+        "normal": [
+          7,
+          "a",
+          "split"
+        ],
+        "denied": [
+          1,
+          "",
+          "cat: b/data: Operation not permitted\n"
+        ],
+        "child": {
+          "read": "a",
+          "otherRead": "EPERM",
+          "otherWrite": "EPERM",
+          "rg": [
+            2,
+            "a",
+            "rg: b/data: Operation not permitted (os error 1)"
+          ]
+        },
+        "output": "ok",
+        "deniedFileCreated": false
+      },
+      {
+        "normal": [
+          7,
+          "b",
+          "split"
+        ],
+        "denied": [
+          1,
+          "",
+          "cat: a/data: Operation not permitted\n"
+        ],
+        "child": {
+          "read": "b",
+          "otherRead": "EPERM",
+          "otherWrite": "EPERM",
+          "rg": [
+            2,
+            "b",
+            "rg: a/data: Operation not permitted (os error 1)"
+          ]
+        },
+        "output": "ok",
+        "deniedFileCreated": false
+      }
+    ],
+    "bAfterResetA": [
+      [
+        0,
+        "b",
+        ""
+      ],
+      [
+        1,
+        "",
+        "cat: a/data: Operation not permitted\n"
+      ]
+    ]
+  },
+  {
+    "name": "@anthropic-ai/sandbox-runtime",
+    "version": "0.0.83",
+    "portDistinct": null,
+    "checks": [
+      {
+        "normal": [
+          7,
+          "a",
+          "split"
+        ],
+        "denied": [
+          1,
+          "",
+          "cat: b/data: Operation not permitted\n"
+        ],
+        "child": {
+          "read": "a",
+          "otherRead": "EPERM",
+          "otherWrite": "EPERM",
+          "rg": [
+            2,
+            "a",
+            "rg: b/data: Operation not permitted (os error 1)"
+          ]
+        },
+        "output": "ok",
+        "deniedFileCreated": false
+      }
+    ]
+  },
+  {
+    "name": "@bramvanoploo/sandbox-runtime",
+    "version": "0.5.2",
+    "portDistinct": true,
+    "checks": [
+      {
+        "normal": [
+          7,
+          "a",
+          "split"
+        ],
+        "denied": [
+          1,
+          "",
+          "cat: b/data: Operation not permitted\n"
+        ],
+        "child": {
+          "read": "a",
+          "otherRead": "EPERM",
+          "otherWrite": "EPERM",
+          "rg": [
+            2,
+            "a",
+            "rg: b/data: Operation not permitted (os error 1)"
+          ]
+        },
+        "output": "ok",
+        "deniedFileCreated": false
+      },
+      {
+        "normal": [
+          7,
+          "b",
+          "split"
+        ],
+        "denied": [
+          1,
+          "",
+          "cat: a/data: Operation not permitted\n"
+        ],
+        "child": {
+          "read": "b",
+          "otherRead": "EPERM",
+          "otherWrite": "EPERM",
+          "rg": [
+            2,
+            "b",
+            "rg: a/data: Operation not permitted (os error 1)"
+          ]
+        },
+        "output": "ok",
+        "deniedFileCreated": false
+      }
+    ],
+    "bAfterResetA": [
+      [
+        0,
+        "b",
+        ""
+      ],
+      [
+        1,
+        "",
+        "cat: a/data: Operation not permitted\n"
+      ]
+    ]
+  },
+  {
+    "name": "@carderne/sandbox-runtime",
+    "version": "0.0.81",
+    "portDistinct": true,
+    "checks": [
+      {
+        "normal": [
+          7,
+          "a",
+          "split"
+        ],
+        "denied": [
+          1,
+          "",
+          "cat: b/data: Operation not permitted\n"
+        ],
+        "child": {
+          "read": "a",
+          "otherRead": "EPERM",
+          "otherWrite": "EPERM",
+          "rg": [
+            2,
+            "a",
+            "rg: b/data: Operation not permitted (os error 1)"
+          ]
+        },
+        "output": "ok",
+        "deniedFileCreated": false
+      },
+      {
+        "normal": [
+          7,
+          "b",
+          "split"
+        ],
+        "denied": [
+          1,
+          "",
+          "cat: a/data: Operation not permitted\n"
+        ],
+        "child": {
+          "read": "b",
+          "otherRead": "EPERM",
+          "otherWrite": "EPERM",
+          "rg": [
+            2,
+            "b",
+            "rg: a/data: Operation not permitted (os error 1)"
+          ]
+        },
+        "output": "ok",
+        "deniedFileCreated": false
+      }
+    ],
+    "bAfterResetA": [
+      [
+        0,
+        "b",
+        ""
+      ],
+      [
+        1,
+        "",
+        "cat: a/data: Operation not permitted\n"
+      ]
+    ]
+  }
+]
