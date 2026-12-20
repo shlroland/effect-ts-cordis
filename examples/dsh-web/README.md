@@ -1,8 +1,33 @@
 # Official DSH Web App on ETSC
 
-ETSC starts the published `dsh-base` and `dsh-web-app` bundles. The official Web App serves its own frontend and runs chat with the bundled DSH agent runtime. ETSC mounts the profile and supplies the host services. The official DSH Loader mounts the agent preset when the browser creates a session.
+ETSC starts the published `dsh-base` and `dsh-web-app` bundles and manages plugin lifecycles. DSH serves the official WebUI and provides the session presets through its Loader.
 
-## Run the Web App
+## Native plugin demo
+
+Run this from the repository root with Bun and Node.js 25 (tested with 25.6.1). The launcher uses Node's TypeScript transform flag so DSH can use its official Node PTC runtime. The demo installs both DSH bundles at `0.2.3-alpha.4` in [demo](demo/package.json), independently of the Bun examples below.
+
+```sh
+bun install --frozen-lockfile
+bun run demo:dsh:install
+bun run demo:dsh
+```
+
+DSH opens its signed login URL in the default browser. For manual startup use `bun run demo:dsh --no-open --port 0` and open the URL printed after `dsh web`. By default the demo stores its data under `~/.local/share/etsc/dsh-web-demo/home`. Override it with `DSH_HOME`.
+
+1. In the top bar, select **查看原生插件**. The panel shows the ETSC instance name, ID, status and start time.
+2. Select **运行 Ping**, reload the page and run it again. The server-side count advances on the same instance. Restarting the host creates a fresh counter. Ping needs no model key.
+3. Expand **查看插件源码** to see [Ping.ts](demo/Ping.ts). It uses `Plugin.effect`, `Instance.Current` and an Effect `Ref`. The [Web panel plugin](demo/Runtime.ts) consumes that service, subscribes to DSH's index injection event and registers authenticated routes scoped to its lifetime.
+4. Inspect the four DSH presets and their active plugin instances. These tabs only inspect the configuration. Use DSH's own selector in a new session to switch presets. `cordis` is a DSH preset name. The host stays ETSC.
+
+[RunDemo.ts](RunDemo.ts) passes the native graph to `bootDsh` through its catalog. The [profile](demo/cordis.patch.yml) retains the DSH AgentLoop and the shipped Standard, PTC, Minimal and Cordis compositions, including platform-specific enablement. Standard is the default. ETSC owns the host profile, so the demo disables DSH HMR and model-settings onboarding and uses the browser directory picker.
+
+Set `DEEPSEEK_API_KEY` in the environment or the repository's `.env` for model-backed chat. The browser smoke test uses Chrome, a local model fixture and a temporary workspace. It checks the native plugin across a reload, Standard tools, a real shell result and conversation history.
+
+```sh
+bun test/compat/dsh/web.ts examples/dsh-web/demo/package.json --demo
+```
+
+## Run the Minimal preset under Bun
 
 From the repository root, install the pinned bundles in `~/.local/share/etsc/dsh-web` with the same Bun PTY patch as SDK Minimal. Run this block again to upgrade an existing installation to `0.2.3-alpha.4`. The patch lets the official Bash tool start its persistent shell on macOS.
 

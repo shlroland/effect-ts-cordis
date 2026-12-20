@@ -11,6 +11,8 @@
     ]
   },
   "scripts": {
+    "demo:dsh:install": "bun install --cwd examples/dsh-web/demo --linker hoisted --no-save",
+    "demo:dsh": "node --experimental-transform-types --env-file-if-exists=.env examples/dsh-web/RunDemo.ts",
     "docs:dev": "bun --cwd packages/docs dev",
     "docs:build": "bun --cwd packages/docs build",
     "check-types": "tsc --noEmit -p tsconfig.json",
