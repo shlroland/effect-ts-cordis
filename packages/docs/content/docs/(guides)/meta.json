@@ -1,0 +1,24 @@
+{
+  "title": "Docs",
+  "root": true,
+  "pages": [
+    "index",
+    "quickstart",
+    "---Build an agent---",
+    "agent-runtime",
+    "providers",
+    "tools",
+    "system-prompt",
+    "agent-loop",
+    "---Write Cordis plugins---",
+    "plugin-graphs",
+    "services",
+    "lifecycle",
+    "events",
+    "services-events-config",
+    "troubleshooting",
+    "---Integration---",
+    "cordis-bridge",
+    "profile"
+  ]
+}

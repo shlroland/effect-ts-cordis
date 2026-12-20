@@ -1,0 +1,98 @@
+---
+title: How do DSH and native plugins share one AgentLoop?
+description: Call a DSH tool and an Effect tool in one turn, then trace both execution checks, the next model request and the DSH session log.
+---
+
+Suppose an Effect agent needs a workspace tool from DeepSeek Harness (DSH). In one response, the model asks to inspect workspace dependencies and convert `hello` to uppercase. A DSH plugin handles the first operation and a native plugin handles the second.
+
+If AgentLoop chose a plugin API by tool name, every new plugin could require a change to the loop. ETSC makes that choice when assembling services. **The native AgentLoop drives this entire turn. It obtains both tools from one snapshot and records their results through one Session.**
+
+## One submission, two tools, two model steps
+
+Run the offline experiment from the repository root. It loads the actual DSH npm plugins and uses a local scripted model, so it needs no API key. The [workspace fixture](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/Profile.ts) creates a manifest and a placeholder file in a temporary directory. The returned Python path lets the example verify the result. It cannot run Python.
+
+```sh
+bun examples/mixed-runtime/SharedTurn.ts
+```
+
+```text
+Pre-execute: load_workspace_dependencies, uppercase
+Results: workspace, upper
+Shared log: plugin:etsc/session-event, user/message
+```
+
+In step one, the model checks that both tools are available and emits two calls in the same stream.
+
+```ts
+return Stream.make(
+  { type: "tool-call", id: "workspace", name: "load_workspace_dependencies", params: {} },
+  { type: "tool-call", id: "upper", name: "uppercase", params: { text: "hello" } },
+  finish
+)
+```
+
+The call IDs are `workspace` and `upper`. In step two, the model checks that the tool message contains both the temporary Python path and `HELLO` before replying `done`. The example also checks both successful results by ID. This separately verifies visibility, execution checks and delivery of results to the next request.
+
+## Where do the plugins meet?
+
+[cordis.yml](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/cordis.yml) declares the DSH session store, projections, system prompt, tool registry components and workspace plugin. [cordis.patch.yml](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/cordis.patch.yml) inserts `@etsc/mixed-runtime-plugins`. The [package entry point](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/runtime/index.ts) assembles the native part of the graph.
+
+```ts
+export const plugin = () =>
+  Plugin.mergeAll(sessions, uppercase, llmPlugin(), systemPromptPlugin(), agentLoopPlugin(), agentsPlugin())
+```
+
+Two choices distinguish this graph from the [native runtime](/docs/blog/agent-runtime).
+
+- **Tools** comes from the Cordis adapter configured in [Tools.ts](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/Tools.ts). It connects DSH scope lookup, schema checks and the tool execution pipeline. The native `uppercase` plugin still obtains the service with `yield* Tools` and calls `tools.register`.
+- **SessionManager** comes from [Sessions.ts](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/runtime/Sessions.ts), which adapts the DSH `SessionStore`. The native agent keeps its Session interface while DSH owns the underlying event log.
+
+This explains why the example composes individual plugins. Adding the complete native `plugin()` bundle would introduce competing providers for Tools and SessionManager.
+
+## How does a call pass through both APIs?
+
+The [tool adapter](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/compat/CordisTools.ts#L120-L202) exposes Cordis and native entry points over one registry. Both calls pass through the [tool snapshot](/docs/blog/tool-snapshots) and into the DSH `ToolExecutionPipeline`. Two levels of batching are involved.
+
+1. AgentLoop schedules calls within a model step and decides which calls may overlap.
+2. The adapter wraps each call in a single-item DSH batch, serializes its arguments and submits it to the pipeline. During lookup it checks the step’s registration and the DSH definition so a replacement cannot take over an old call.
+
+When the pipeline invokes the wrapped `execute`, a native tool uses `nativePrepare` to validate input and prepare an Effect. A DSH tool wraps its Promise-returning handler in an Effect. Both paths pass through `startTool`, which is why the example’s `etsc/tools/pre-execute` listener sees both tools. The listener only records names here. An approval policy could reject the call at this point.
+
+A [replacement regression test](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/test/agent/mixed-runtime.test.ts) exercises a change inside the pipeline. DSH middleware handling `tools/execute` removes the original tool and registers a replacement under the same name before calling `next()`. The old call fails. The model can issue a new call once the next step takes a fresh snapshot.
+
+## Why does a shared log contain two event types?
+
+The example gets `sessions` from the Cordis Context, finds the DSH Session by the agent’s session ID and compares both views record by record.
+
+```ts
+const session = store.get(SessionId(agent.id))
+assert.ok(session)
+const records = yield* agent.session.records
+assert.deepEqual(records, session.snapshotEvents())
+```
+
+The assertion checks that the contents agree. The [session adapter](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/compat/CordisSessions.ts#L87-L151) copies the DSH `snapshotEvents()` output on reads and selects a format by event type on writes.
+
+| Native operation | Record in the DSH log |
+| --- | --- |
+| Append user input | Construct a `user/message` with DSH’s `createUserMessage`. |
+| Append native assistant messages, tool state or turn boundaries | Write `plugin:etsc/session-event` with the original event’s `kind`. |
+
+A DSH projection counting `user/message` records can count user input from both sides. A plugin listening only for `assistant/message` will miss the native assistant records above. If a tool runs but the UI shows nothing, compare the log’s `type` fields with the events the projection consumes.
+
+## Which session features carry over?
+
+A native [Session](/docs/blog/session) can switch history segments within the same session. This DSH adapter exposes neither native history segments nor `commitCompaction`, so native [context compaction](/docs/blog/context-compaction) is unavailable here. The example supplies `forkBefore` to continue from before the previous turn.
+
+It requires an idle session and the start sequence of the latest settled turn. The new session inherits only records before that sequence and receives its own ID. The source session stays intact. Both experiments below run without credentials.
+
+```sh
+bun examples/mixed-runtime/Run.ts
+bun examples/mixed-runtime/Dsh.ts
+```
+
+[Run.ts](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/Run.ts) verifies writes from both sides, projections and forks under TOML and patched DSH YAML. It then unloads the workspace plugin and confirms that `uppercase` still runs. [Dsh.ts](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/Dsh.ts) hands the loop itself to the original DSH plugins and verifies that they can continue a conversation from an ETSC-created fork.
+
+When integrating another DSH plugin, identify its service dependencies and the events it reads. A successful tool call establishes that dispatch works. Reading the right history on the next turn also depends on the session adapter and projection.
+
+Next, follow [Loader and Profile](/docs/blog/loader-profile) from configuration files to running plugins and see which instances survive a reload.

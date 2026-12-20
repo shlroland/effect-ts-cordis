@@ -1,0 +1,14 @@
+{
+  "name": "@etsc/quickstart-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun Run.ts"
+  },
+  "dependencies": {
+    "@effect/ai-openai": "4.1.4",
+    "@etsc/core": "workspace:*",
+    "@etsc/agent-runtime": "workspace:*",
+    "effect": "^4.1.4"
+  }
+}

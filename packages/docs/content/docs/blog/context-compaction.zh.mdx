@@ -1,0 +1,86 @@
+---
+title: Context Compaction 如何缩短模型请求，又保留完整历史？
+description: 从三轮对话追踪一次自动压缩，算出请求预算，找到摘要覆盖的最后一条记录，再从 JSONL 重建模型上下文。
+---
+
+第一轮，我们把一大段设计草稿发给 Agent，最后决定用 SQLite。第二轮补充约束，数据库要留在本机。第三轮只说了一句 `Continue`，请求却装不进模型的上下文窗口。
+
+直接丢掉第一轮，模型就不知道选了什么数据库。把原文改成一句摘要，用户以后又没法回查当时的草稿。[Session](/zh/docs/blog/session) 已经把两种读取需求分开了。用户可以通过 `history` 查看当前分支的完整对话，[AgentLoop 构造请求](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts#L70-L100)时读取的则是 `contextHistory`。压缩插件利用的正是这个区别。
+
+## 先看模型收到了什么
+
+在仓库根目录运行实验，无需 API Key。
+
+```sh
+bun examples/context-compaction/Run.ts
+```
+
+```text
+Chat input: summary + recent turn + Continue
+Reopened: 1 summary, 6 history messages, 5 context messages
+```
+
+示例用一个本地模型模拟两种调用。生成摘要时，它检查输入中包含第一轮草稿、没有第二轮的本机约束，然后固定返回 `Decision: SQLite.`。处理对话时，它检查请求里同时有摘要、本机约束和 `Continue`，并确认草稿原文已经消失。这样可以验证运行时选取和替换了哪些消息。真实模型能否准确保留决策，还需要单独评估。
+
+## 为什么第三轮触发了压缩？
+
+示例把 `contextCompactionPlugin` 和 Agent Runtime、JSONL 存储一起挂载。插件依赖 `Llm`，配置 `automatic` 后会监听 [AgentLoop 事件](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/context-compaction/src/ContextCompaction.ts#L268-L314)。这让应用可以选择摘要模型和压缩时机，循环只需要提供当前请求和重新构造请求的能力。
+
+```ts
+contextCompactionPlugin({
+  provider: "local",
+  model: "summary",
+  summaryWindow: 8000,
+  summaryOutputReserve: 300,
+  keepRecentTurns: 1,
+  automatic: { contextWindow: 3000, outputReserve: 300 }
+})
+```
+
+这里有两个窗口。对话模型要给本次回复留空间，摘要模型也要给生成的摘要留空间。[预算计算](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/ContextBudget.ts#L26-L48)默认再预留窗口的 5%，向上取整。
+
+| 请求 | 窗口 | 输出预留 | 安全余量 | 可用输入 |
+| --- | ---: | ---: | ---: | ---: |
+| 对话 | 3000 | 300 | 150 | 2550 |
+| 摘要 | 8000 | 300 | 400 | 7300 |
+
+每一步发出请求前，插件估算序列化后的提示词和工具定义占多少空间。本例没有可复用的模型用量记录，[默认估算器](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/token-meter/src/TokenMeter.ts#L50-L75)将 UTF-8 字节数除以 4，向上取整得到估算的 token 数。实际分词结果因模型而异。以代码方式注册插件时，可以传入 `estimate` 自定义估算。
+
+当估算值**超过可用输入的 90%**，插件就尝试压缩。本例的触发线是 `2550 × 0.9 = 2295`。仅第一轮中重复 2000 次的 `"draft "` 就占了 12000 字节，约合 3000 个 token。第三轮虽然只加了一个词，之前的历史仍然要随请求发送。
+
+示例直接向会话写入前两轮，再通过 `agent.send("Continue")` 发起第三轮。这样前两轮不会提前触发预算检查。
+
+## 摘要可以覆盖到哪里？
+
+如果按消息条数截断，可能留下工具结果却删掉对应的调用。插件先查找 `turn-ended`，按已结束的轮次选择边界。提交时，Session 还会核对该轮是否有尚未配对的工具调用。
+
+| 序号 | 日志内容 | 第三轮发请求时的处理 |
+| --- | --- | --- |
+| 0–3 | 第一轮开始、草稿、助手回复、轮次结束 | 交给摘要模型 |
+| 4–7 | 第二轮开始、本机约束、助手回复、轮次结束 | 原样保留对话 |
+| 8–9 | 第三轮开始、`Continue` | 当前轮尚未结束，保留输入 |
+
+`keepRecentTurns: 1` 保留最近一个已结束的轮次，因此摘要的 `coversThrough` 是 **3**，包含序号 3 本身。当前轮不占这个名额。若只有一轮已结束，就没有更早的内容可压缩，插件返回 `no-eligible-prefix`。
+
+[摘要生成逻辑](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/context-compaction/src/ContextCompaction.ts#L158-L250)还会计算摘要能有多长。它先把系统消息、工具、保留的对话和空摘要包装放回请求，从可用输入的 75% 中扣除这些开销，再与 `summaryOutputReserve` 和 `maxSummaryTokens` 取最小值。保留部分已经占满目标预算时，继续压缩旧草稿也腾不出足够空间。
+
+若旧历史超出摘要模型自己的窗口，插件会拆分长文本，按时间顺序分批摘要，再合并结果。下一次压缩从上一次累计摘要和新增的可压缩轮次开始，避免反复发送最初的长草稿。
+
+## 为什么重开后还能看到六条消息？
+
+摘要生成期间，会话可能已经变化。[commitCompaction](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Session.ts#L415-L444) 在写入前检查会话 ID、当前历史段和下一条记录的序号。若其他写入已经推进序号，旧快照会被拒绝。分批生成的中间摘要只在内存中参与计算，最终通过检查的摘要才作为一条记录追加到日志。
+
+示例关闭第一个宿主，再用同一目录启动新宿主，按 ID 打开会话。此时第三轮也已经结束。
+
+- `history` 返回三组用户消息和助手回复，共 **6 条**。第一轮的长草稿仍可读取。
+- `contextHistory` 把累计摘要包在 `<history-summary>` 标签中，作为一条用户消息放在最前面，再接上第二、三轮的四条消息，共 **5 条**。
+
+少掉的只有一条消息，但几千字节的草稿已经被一句决策替代。判断压缩是否有效，要看重新构造后的请求大小。消息数无法体现这种差异。
+
+## 如果压缩没能解决溢出呢？
+
+主动压缩失败时，插件会记录警告并刷新请求。只要仍在可用预算内，就能继续。如果刷新后仍超过预算，当前步骤会以 `context-overflow` 失败。
+
+还有一种情况是本地估算没有触发压缩，提供方却报告上下文溢出。如果 [AgentLoop 允许重试](/zh/docs/blog/agent-loop)，插件可以在 `request-error` 中尝试补救。只有摘要成功提交且刷新后的请求能放进预算，才会返回 `"retry"`。同一步若已尝试过主动压缩，就不会再压缩一次。
+
+因此排查溢出时，先看保留部分的大小。若工具定义或当前输入本身已经占满窗口，调小摘要长度也解决不了问题。

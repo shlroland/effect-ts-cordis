@@ -1,0 +1,100 @@
+---
+title: DSH SDK 如何把 Agent 接入自己的应用？
+description: 从一条排队消息到跨进程恢复，跟踪 stdio 上的 JSON-RPC 响应、会话事件和工具结果。
+---
+
+[Headless](/zh/docs/blog/dsh-headless) 跑完任务就退出。假设你在写一个聊天窗口，用户发出问题后，你希望先显示工具执行结果，再显示回答。用户关闭窗口，第二天还能继续昨天的对话。这时，应用需要知道三个不同的时刻。
+
+- 消息什么时候进入队列？
+- 这一轮什么时候结束，结果是什么？
+- SDK 进程已经退出，下一次请求还能看到哪些历史？
+
+仓库里的 [SDK 客户端](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/compat/dsh/sdk-minimal.ts) 用两个进程和三次模型请求验证了这三个问题。我们先跑一次，再沿着代码看窗口应该在什么时候更新。
+
+## 先运行官方 SDK
+
+在仓库根目录执行下面的命令。测试使用独立的工作区和 `DSH_HOME`。模型端由本地服务模拟，Shell 工具会实际执行一条打印标记的命令。
+
+```sh
+sdk_dir="$(mktemp -d)"
+(cd "$sdk_dir" && bun add --linker hoisted --exact @deepseek-ai/dsh-base@0.2.3-alpha.4 @deepseek-ai/dsh-sdk-app@0.2.3-alpha.4)
+bun test/compat/dsh/sdk-minimal.ts "$sdk_dir/package.json" sdk
+```
+
+```text
+sdk initialized, ran its shell tool, and resumed the saved Session
+```
+
+脚本名中的 `minimal` 容易让人困惑。最后一个参数 `sdk` 选择[完整启动器](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-sdk/Run.ts)，它加载 Base 和 SDK App。这里使用 hoisted 安装，让 SDK 的配置表达式可以从安装目录找到 `@deepseek-ai/dsh-agent-preset`。
+
+## 谁负责启动，谁负责对话？
+
+应用启动一个子进程，把 JSON-RPC 请求逐行写入它的 stdin，从 stdout 读取响应和通知。[共享启动器](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/DshProfile.ts) 将 Effect 日志送到 stderr，避免日志混入协议。直接运行启动器时，进程会等待客户端输入。
+
+ETSC 通过 [AppBoot](/zh/docs/blog/app-boot) 挂载插件。官方 `dsh-sdk-app/cordis.patch.yml` 先加入解析命令行的 `sdk-app-startup`，再让 `sdk-jsonrpc-server` 依赖 `sdkAppStartup` 和 `loader`。这里有两次就绪检查，分别服务于宿主和客户端。
+
+1. 宿主检查 `sdkSessionActivation`。官方服务端安装会话激活处理逻辑后提供这个标记。
+2. 客户端发送 `initialize`。服务端在初始化时等待 Loader 就绪，客户端收到成功响应后再提交消息。
+
+可以在安装目录的 `node_modules/@deepseek-ai/dsh-sdk-jsonrpc-server/src/index.ts` 中看到这两步。下面摘取测试客户端的调用顺序，省略断言。第一次调用时，客户端用 `crypto.randomUUID()` 生成 `sessionId`。
+
+```ts
+await request("initialize", { cwd: workspace, provider: "deepseek-official", model })
+if (resume) await request("session/resume", { sessionId })
+await request("session/prompt", { sessionId, contentBlocks: [{ type: "text", text }] })
+await request("session/wait", { sessionId })
+```
+
+## 为什么收到了响应，窗口里还没有答案？
+
+`session/prompt` 返回的 `messageId` 标识已入队的用户消息。界面可以把消息标成已提交。工具结果和回答则随 `session.event` 通知到达。官方服务端在 `src/server.ts` 监听 Cordis 的 `session/event`，把会话 ID 和事件一起发给客户端。
+
+假设客户端发出 `session/wait` 后，只读取下一行就把它当成响应。那一行可能恰好是工具结果。测试在等待期间持续读取，先保存通知，再匹配请求 ID。
+
+```ts
+if (frame.method === "session.event") events.push(decodeEvent(frame.params).event)
+if (frame.id !== id) continue
+assert.equal(frame.error, undefined, `${method}: ${JSON.stringify(frame.error)}`)
+return frame.result
+```
+
+测试一次只发一个请求，单个进程也只操作一个会话。如果应用允许多个窗口并发发送请求，直接照搬这里的 `continue` 会丢掉其他请求的响应。可以让一个读取循环独占 stdout，按 JSON-RPC 的 `id` 分发响应，按 `params.sessionId` 把通知送到对应窗口。读取时还要保留最后一个换行符之后的半行，下一块数据到达后再拼接。
+
+| 收到的事件 | 窗口可以做什么 |
+| --- | --- |
+| `tool/result` | 查看 `data.message.isError` 和内容块，显示工具执行结果。 |
+| `assistant/message` | 提取 `data.message.content` 中的文本块，更新回答。 |
+| `turn/end` | 检查结束原因。测试在 `session/wait` 返回后确认最后一轮为 `completed`。 |
+
+## 进程重启后，怎样证明工具结果还在？
+
+本地服务会按请求顺序返回固定的响应。即使客户端丢失了全部历史，它也可以在最后一次回答 “Session resumed.”。所以测试还检查了发往 `/v1/messages` 的三个请求体。
+
+| 请求 | 请求体里的证据 |
+| --- | --- |
+| 进程 A，第一次 | 工具列表中有 `bash`，Windows 上为 `pwsh`。模拟模型要求调用该工具。 |
+| 进程 A，工具执行后 | 请求里出现了工具打印的 `sdk-tool-probe`。客户端还检查了成功的 `tool/result` 事件。 |
+| 进程 B，恢复后 | 同时包含第一轮问题、工具标记和新的追问。 |
+
+进程 A 收到 `shutdown` 后退出。进程 B 使用同一个工作区和 `DSH_HOME`，重新初始化，再用保存的 `sessionId` 调用 `session/resume`。恢复操作只载入已有会话，下一条 `session/prompt` 才提交追问。第三个请求证明旧工具结果确实进入了新进程构造的模型上下文。
+
+最后，客户端关闭进程 B 的 stdin，验证输入结束也能触发退出。官方服务端让多个退出请求共用一个清理任务，先刷新传输缓冲区，再等待根实例卸载。测试对两个进程都等待 `child.exited`，检查退出码为 0。
+
+## 用同一套客户端验证 SDK Minimal
+
+[Minimal 示例](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-sdk-minimal/README.md) 单独加载 `dsh-sdk-minimal`。复制安装清单时要带上补丁目录。补丁让 macOS 上的 Bun 使用原生 PTY 来运行持久 Shell。用同一个测试脚本就能验证这组插件是否也支持工具调用和会话恢复。
+
+```sh
+minimal_dir="$(mktemp -d)"
+cp -R examples/dsh-sdk-minimal/install/. "$minimal_dir/"
+bun install --cwd "$minimal_dir"
+bun test/compat/dsh/sdk-minimal.ts "$minimal_dir/package.json"
+```
+
+若要用真实模型验证完整 SDK，配置 `DEEPSEEK_API_KEY` 后运行下面的命令。它会产生模型调用费用。测试让模型调用 Shell 打印随机标记，再在新进程里追问上次的标记。
+
+```sh
+bun test/compat/dsh/sdk-minimal.ts "$sdk_dir/package.json" sdk --live
+```
+
+在 [DSH ACP](/zh/docs/blog/dsh-acp) 中，编辑器如何显示工具进度、恢复会话和取消任务？

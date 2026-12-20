@@ -1,0 +1,109 @@
+---
+title: What makes a plugin composable?
+description: Share a notes store between a preview and a tool, then follow four nodes through graph construction, validation, and startup.
+---
+
+Suppose you add a preview panel to a notes assistant. A tool writes to `Notes` and the panel reads from `Notes`. Both modules work in isolation. What guarantees that the panel displays the note the tool just saved?
+
+You could create a store and pass it to both modules. We also want both modules to stop using the store when it disappears and initialize again when a replacement arrives.
+
+[The previous article](/docs/blog/context-registry) covered how the runtime tracks bindings. Here we take a step back. How can ETSC describe this relationship before any service exists?
+
+## Describe one consumer
+
+The preview exposes a single operation that reads the note named `greeting`. A counter makes it easy to see when initialization runs.
+
+```ts
+const Preview = Plugin.service("example/preview")<{
+  readonly read: Effect.Effect<string | null, NotesError>
+}>()
+
+let activations = 0
+const PreviewLive = Plugin.effect(Preview, function*() {
+  const notes = yield* Notes
+  activations++
+  return { read: notes.get("greeting") }
+}).pipe(Plugin.requires([Notes]))
+```
+
+`Plugin.service` creates a typed service identifier. `Preview` describes what a caller can read. Neither the store nor the preview instance exists yet.
+
+`Plugin.effect` wraps the initializer in a lazy Effect and returns a graph with one node. `Plugin.requires` declares the services this node waits for. The [PluginNode definition](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Plugin/internal/graph.ts#L18-L38) has three fields.
+
+| Field | Preview node | How the runtime uses it |
+| --- | --- | --- |
+| `requirements` | `[Notes]` | Check readiness and watch for changes |
+| `provides` | `[Preview]` | Choose the key for registering the result |
+| `effect` | The initializer wrapped in an Effect | Run on each activation to produce the object containing `read` |
+
+This also explains `Plugin.gen`. Consider an audit listener that no other plugin needs to look up by name. A `Plugin.gen` node has initialization logic and a lifecycle with an empty `provides` list.
+
+## Why two nodes plus three make four
+
+The application selects in-memory storage. The preview needs Notes. The existing [NotesTools plugin](/docs/services) also needs Tools to register its save and read operations.
+
+```ts
+const preview = PreviewLive.pipe(Plugin.provide(MemoryNotesLive))
+const toolbox = NotesToolsLive.pipe(Plugin.provide(Plugin.mergeAll(MemoryNotesLive, toolsPlugin())))
+const graph = Plugin.mergeAll(preview, toolbox)
+```
+
+The preview graph has two nodes and the toolbox has three. Both use the same `MemoryNotesLive`. During composition, [concatNodes](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Plugin/internal/graph.ts#L150-L201) deduplicates nodes by reference, leaving four.
+
+| Node | Waits for | Provides |
+| --- | --- | --- |
+| `MemoryNotesLive` | Nothing | `Notes` |
+| `toolsPlugin()` | Nothing | `Tools` |
+| `PreviewLive` | `Notes` | `Preview` |
+| `NotesToolsLive` | `Notes` and `Tools` | `NotesTools` |
+
+Reusing a node shares it. Constructing two independent Notes providers creates two nodes claiming the same `pluginKey`, even if their code is identical. The merge throws `DuplicateProvide`. For two independent stores, see [service isolation](/docs/blog/realms).
+
+## Why have both mergeAll and provide?
+
+Both [composition functions](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Plugin/internal/core.ts#L181-L230) combine nodes into a graph. Their types describe the remaining dependencies differently.
+
+- `mergeAll(a, b)` combines peers and keeps the environment requirements of both graphs. Here it groups storage and the tool registry.
+- `consumer.pipe(Plugin.provide(dependency))` connects a provider to a consumer. Its type removes the requirements covered by the provider and adds the provider's own requirements. The nodes retain separate lifecycles.
+
+Once `MemoryNotesLive` supplies Notes to the preview, the caller no longer needs to supply it. The preview node still lists Notes in `requirements` because the store can disappear at runtime.
+
+This is why `Plugin.requires` belongs before the merge. It changes the waiting conditions for a single node. Applying it to a multi-node graph throws `InvalidRequirement`. A merge also detects cycles such as two nodes waiting on each other and throws `CircularDependency` before startup.
+
+## Verify the shared store
+
+Run the example from the repository root. No model credentials are required.
+
+```sh
+bun examples/quickstart/plugin/Run.ts
+```
+
+```text
+Before launch: 4 nodes, 0 preview activations
+Preview: hello etsc
+```
+
+The first line prints before `App.launch`. We can inspect the graph while the preview activation count is still zero. After startup, the example checks that the preview reads `null`, saves a note through the tool, then reads the same key through the preview.
+
+```ts
+const program = Effect.scoped(Effect.gen(function*() {
+  assert.equal(graph.nodes.length, 4)
+  assert.equal(activations, 0)
+  yield* Console.log("Before launch:", graph.nodes.length, "nodes,", activations, "preview activations")
+
+  const { registry } = yield* App.launch(graph)
+  const names = yield* registry.get(NotesTools)
+  const tools = yield* registry.get(Tools)
+  const view = yield* registry.get(Preview)
+  assert.equal(activations, 1)
+  assert.equal(yield* view.read, null)
+  yield* tools.execute(names.save, { key: "greeting", text: "hello etsc" })
+  const text = yield* view.read
+  assert.equal(text, "hello etsc")
+  yield* Console.log("Preview:", text)
+}))
+```
+
+The preview and the tool never call each other. The application connects both dependency paths to one provider, so both consumers receive the same store. Switching to file storage only requires changing the provider selection at the composition site.
+
+We wrote the requirements by hand here. Next, see [how the Bun plugin infers them from `yield*`](/docs/blog/bun-plugin) and why the placement of a branch affects preview startup. To apply this pattern to an agent, follow the [plugin composition guide](/docs/plugin-graphs).

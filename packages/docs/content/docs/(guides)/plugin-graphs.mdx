@@ -1,0 +1,179 @@
+---
+title: Compose plugins
+description: Split the Quick Start into model, tool, and application plugins with explicit dependencies and resource ownership.
+---
+
+Keep the DeepSeek Responses integration and `uppercase` tool from [Quick start](/docs/quickstart), and split the program into three composable plugins. The agent will still call the tool and reply with its result.
+
+## Prepare the project
+
+Keep the model settings from Quick Start. This guide uses the workspace version of `@etsc/core` 2.x. Run `bun install --frozen-lockfile` at the repository root, set `DEEPSEEK_API_KEY`, then enter `examples/quickstart/plugins`. The service syntax here is `Plugin.service("key")<Shape>()`, which differs from the standalone 1.x setup.
+
+```text
+.env
+Model.ts
+Uppercase.ts
+Application.ts
+Run.ts
+```
+
+## 1. Model plugin
+
+`Model` identifies a service containing the registered provider name and default model. `ModelLive` reads configuration, registers DeepSeek with `Llm`, and returns that selection.
+
+
+```ts title="Model.ts"
+import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
+import { Llm, Model as RuntimeModel } from "@etsc/agent-runtime"
+import { Plugin } from "@etsc/core"
+import { Config, Effect } from "effect"
+import { FetchHttpClient } from "effect/http"
+
+export const Model = Plugin.service("example/model")<{ readonly model: RuntimeModel.Ref }>()
+
+export const ModelLive = Plugin.effect(Model, function*() {
+  const llm = yield* Llm
+  const apiKey = yield* Config.Redacted("DEEPSEEK_API_KEY")
+  const apiUrl = yield* Config.String("DEEPSEEK_BASE_URL").pipe(Config.withDefault("https://api.deepseek.com"))
+  const model = yield* Config.String("DEEPSEEK_MODEL").pipe(Config.withDefault("deepseek-flash"))
+  const client = yield* OpenAiClient.make({ apiKey, apiUrl }).pipe(Effect.provide(FetchHttpClient.layer))
+  const ref = RuntimeModel.make({ providerId: "deepseek", id: model })
+  yield* llm.registerProvider(ref.providerId, (model) =>
+    OpenAiLanguageModel.make({
+      model,
+      config: { store: false, reasoningModel: false, reasoning: { effort: "none" } }
+    }).pipe(Effect.provideService(OpenAiClient.OpenAiClient, client)))
+  return { model: ref }
+}).pipe(Plugin.requires([Llm]))
+```
+
+`Plugin.effect` provides its return value only after initialization succeeds. Depending on `Model` therefore waits for DeepSeek registration. Depending on `Llm` alone only waits for the model registry.
+
+`Plugin.requires([Llm])` declares the runtime dependency; `yield* Llm` reads it in the body. The plugin runtime supplies the Scope needed for registration. Scope is not listed as a dynamic service in `requires`.
+
+## 2. Tool plugin
+
+`UppercaseLive` waits for `Tools`, registers the tool, and provides `Uppercase`. The service returns the tool name and establishes that registration has completed.
+
+
+```ts title="Uppercase.ts"
+import { Tools } from "@etsc/agent-runtime"
+import { Plugin } from "@etsc/core"
+import { Console, Effect, Schema } from "effect"
+
+export const Uppercase = Plugin.service("example/uppercase")<{ readonly name: string }>()
+
+export const UppercaseLive = Plugin.effect(Uppercase, function*() {
+  const tools = yield* Tools
+  yield* tools.register({
+    name: "uppercase",
+    description: "Convert text to uppercase",
+    inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ text: Schema.String })),
+    run: ({ text }) =>
+      Effect.gen(function*() {
+        const result = text.toUpperCase()
+        yield* Console.log(`Tool uppercase: ${result}`)
+        return result
+      })
+  })
+  return { name: "uppercase" }
+}).pipe(Plugin.requires([Tools]))
+```
+
+The registration belongs to the plugin activation's Scope. Unloading the plugin removes it through scope cleanup, without another unregister list in the application entry point.
+
+## 3. Application plugin
+
+The application depends on `Agents`, `Model`, and `Uppercase`. The registries and agent services may start earlier, but the application creates its agent only after the chosen provider and tool are registered.
+
+
+```ts title="Application.ts"
+import { type Agent, Agents } from "@etsc/agent-runtime"
+import { Plugin } from "@etsc/core"
+import { Model } from "./Model.ts"
+import { Uppercase } from "./Uppercase.ts"
+
+export const Application = Plugin.service("example/application")<{ readonly agent: Agent; readonly toolName: string }>()
+
+export const ApplicationLive = Plugin.effect(Application, function*() {
+  const agents = yield* Agents
+  const selection = yield* Model
+  const tool = yield* Uppercase
+  const agent = yield* agents.create(selection)
+  return { agent, toolName: tool.name }
+}).pipe(Plugin.requires([Agents, Model, Uppercase]))
+```
+
+`Application` exposes the agent and tool name. The network request runs after startup so remote response time does not consume the plugin initialization wait. Agent creation belongs to the application plugin's Scope, so unloading that plugin releases the agent.
+
+## 4. Compose and launch
+
+
+```ts title="Run.ts"
+import { memorySessionPersistencePlugin, plugin } from "@etsc/agent-runtime"
+import { App, Plugin } from "@etsc/core"
+import { Console, Effect } from "effect"
+import { Application, ApplicationLive } from "./Application.ts"
+import { ModelLive } from "./Model.ts"
+import { UppercaseLive } from "./Uppercase.ts"
+
+const graph = ApplicationLive.pipe(
+  Plugin.provide(Plugin.mergeAll(ModelLive, UppercaseLive)),
+  Plugin.provide(Plugin.mergeAll(memorySessionPersistencePlugin(), plugin()))
+)
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const { registry } = yield* App.launch(graph)
+  const { agent, toolName } = yield* registry.get(Application)
+  const reply = yield* agent.send(`Call the ${toolName} tool with hello etsc. Reply with only the tool result.`)
+  yield* Console.log("Agent:", reply)
+  const history = yield* agent.session.history
+  yield* Console.log("Session events:", history.map((event) => event.kind).join(", "))
+}))
+
+await Effect.runPromise(program.pipe(Effect.andThen(Console.log("Runtime closed."))))
+```
+
+`Plugin.mergeAll` combines plugin graphs. `Plugin.provide` connects providers to consumers. The final `provide` adds the default Agent Runtime and in-memory session storage.
+
+Declared dependencies determine activation order; argument order in `mergeAll` is not a startup guarantee. The model plugin requires `Llm`, the tool plugin requires `Tools`, and the application requires both completed registrations and `Agents`.
+
+`App.launch` waits for plugins to become ready and returns Registry. The entry point reads `Application` and sends a message. Launch the application once and call `Effect.runPromise` once at the program boundary.
+
+## 5. Run and inspect
+
+```sh
+bun Run.ts
+```
+
+A successful run produces output like:
+
+```text
+Tool uppercase: HELLO ETSC
+Agent: HELLO ETSC
+Session events: user, assistant, tool-result, assistant
+Runtime closed.
+```
+
+Reply wording and call counts depend on the real model. The tool log and `tool-result` event confirm execution. This command calls the DeepSeek API and requires valid credentials.
+
+When the outer Scope closes, plugins release their owned resources, including the agent and provider and tool registrations. Consumers finish unloading before their dependencies are released. Each later activation gets a new Scope; splitting code into files does not change resource ownership.
+
+Continue with [Services and dependencies](/docs/services) and [Instance lifecycle](/docs/lifecycle).
+
+Design notes · [What makes a plugin composable?](/docs/blog/plugin)
+
+## Infer requirements with Bun
+
+The examples above declare dependencies explicitly through `@etsc/core`. Importing `Plugin` from `@etsc/bun-plugin/auto` lets the Bun plugin read TypeScript types and record required services without running the initializer. Use `Plugin.requires` for services that only gate startup and are never read.
+
+Run `bun examples/plugin-gen-demo.ts` from the repository root for a complete example. Other workspace apps need `@etsc/bun-plugin` and TypeScript 6 as dev dependencies. Configure the preload in the working directory's `bunfig.toml`.
+
+```toml
+preload = ["@etsc/bun-plugin"]
+
+[test]
+preload = ["@etsc/bun-plugin"]
+```
+
+How does the [Bun plugin](/docs/blog/bun-plugin) infer requirements from types?

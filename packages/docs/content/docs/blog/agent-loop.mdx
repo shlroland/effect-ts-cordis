@@ -1,0 +1,102 @@
+---
+title: How does AgentLoop stream replies, schedule tools and decide when to retry?
+description: Break a model stream before output and after a tool writes. Trace a retry, a new step and a failed turn through the same loop.
+---
+
+A model calls `save_note`. The tool saves the note, but the model stream breaks before sending its finish marker. The user sees a failure. If the runtime automatically repeats the request, the model might ask to save the same note again.
+
+When can AgentLoop still retry? The answer depends on when a tool can start running.
+
+## Two requests can belong to one step
+
+Run the experiment from the repository root. It uses a local model and a counter to simulate writes, so it needs no API key. Each scenario calls `agent.send("Save a note")` once and registers the same listener. Whenever the listener receives `etsc/agent/request-error`, it returns `"retry"`.
+
+```sh
+bun examples/agent-loop/Run.ts
+```
+
+```text
+scenario steps requests retries writes result
+early 1 2 1 0 Success
+tool 2 2 0 1 Success
+late 1 1 0 1 Failure
+```
+
+- **early** fails before any output. The listener requests a retry, and the second request returns text. Both attempts belong to one step.
+- **tool** writes on the first request. The second request sees the tool result and returns a reply. This turn takes two steps and zero retries.
+- **late** fails after the simulated write. The same retry listener is registered, yet the loop never calls it.
+
+The example counts steps at `pre-step` and requests at the model’s `streamText` entry point. It also checks that each session contains the user input exactly once.
+
+## From one turn to one request
+
+After claiming a new task, [AgentLoopDriver](/docs/blog/agent-loop-driver) passes the session, input and turn ID to [runTurn](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts#L275-L301). It acquires the `session.turns` permit, records `turn-started` and the user message, then enters `runSteps`. Only one turn runs per session at a time. Direct callers of `runTurn` acquire the same permit.
+
+Each step runs in its own Effect Scope. [runStep](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts#L65-L102) assembles the [system prompt](/docs/system-prompt), takes a [tool snapshot](/docs/blog/tool-snapshots) and converts `session.contextHistory` into model messages. It waits for the `etsc/agent/pre-step` listeners in registration order before consuming the model stream.
+
+There are two ways a request can change. Within a step, the [context compaction plugin](/docs/blog/context-compaction) can call `refreshRequest` to reread the session while keeping the original instructions and tool snapshot. Starting a new step rebuilds the instructions and takes another snapshot. A tool registered between steps can therefore appear in the second request.
+
+## How can a tool start before the model finishes?
+
+In both `tool` and `late`, the model emits a complete call and waits for a signal from the tool.
+
+```ts
+const call = Stream.make({ type: "tool-call" as const, id: "save-1", name: "save_note", params: {} })
+return call.pipe(Stream.concat(
+  Stream.fromEffect(Deferred.await(executed)).pipe(
+    Stream.flatMap(() => scenario === "late" ? Stream.fail(failure) : Stream.make(finish))
+  )
+))
+```
+
+The handler increments `writes` before completing `executed`. If the loop waited for the stream to end before starting the tool, each side would wait for the other. The experiment finishes because the handler runs while the stream is still open.
+
+The [stream consumer](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts#L153-L185) handles each part as it arrives.
+
+| Incoming part | What the loop does |
+| --- | --- |
+| `text-delta` or `reasoning-delta` | Accumulate nonempty deltas by type and ID and notify the `withOutput` callback. Only text contributes to the final reply string. |
+| `tool-params-start` | Track the local call ID while waiting for complete arguments. |
+| `tool-call` | Clear the pending argument marker. Skip local execution for provider-executed calls and pass other calls to `admit`. |
+| `finish` | Record the model’s finish signal. Tools may still be running. |
+
+The `admit` function rejects duplicate call IDs within a step. On the final allowed step it withholds new local calls, and the end-of-step check reports that the step limit was reached. The model would need another step to read the results. A turn has no step limit by default. With `maxSteps: 1`, the model can answer directly but cannot complete a local tool round trip.
+
+## How do multiple tools share a step?
+
+With another step available, the runtime records `tool-queued` and submits the call to the [step’s tool batch](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L112-L152). After input checks and approval, it records `tool-started` before entering the handler and `tool-result` when the outcome is available. Those records also determine what [session recovery](/docs/blog/session) can establish.
+
+Suppose the model requests four operations in order. Read A, read B, save C and read D. All three reads declare `parallelSafe: true`. The save uses the default exclusive execution mode.
+
+1. A and B can overlap. A semaphore limits each batch to four concurrent parallel-safe calls.
+2. C waits for both A and B. D waits for C even if the model has already supplied D’s full arguments.
+3. After the model stream ends, `batch.join` waits for the remaining workers before the loop proceeds to the next step.
+
+An expected `ToolError` becomes a failed tool result, giving the model a chance to correct its arguments. If a worker itself fails, for example while writing to the session log, `batch.awaitFailure` lets `Effect.raceFirst` interrupt stream consumption promptly. A stream failure also stops the outstanding workers.
+
+## Why does accepting a call close the retry window?
+
+In `late`, the stream fails after the write. Even if it failed while the tool was still queued, the loop would decline a retry. The [LlmError handler](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts#L185-L196) explains why.
+
+```ts
+if (blocks.size > 0 || calls.size > 0) return yield* error
+const action = yield* events.bail("etsc/agent/request-error", { step: modelStep, error })
+if (Option.isNone(action) || action.value !== "retry") return yield* error
+pendingParams.clear()
+finished = false
+return yield* consume
+```
+
+The `blocks` map tracks nonempty text and reasoning. The `calls` set gets an ID as soon as the loop accepts a complete local call. Either collection having entries makes the loop propagate the error immediately. This rule covers read-only tools too, because observing a call alone cannot establish what its handler will change.
+
+Only when both collections are empty does the loop consult listeners through `bail`. An explicit `"retry"` clears pending argument markers and starts consuming the stream again. That attempt calls `consume` directly, so it bypasses the same retry handler. It also skips `pre-step` and leaves the original user message in place.
+
+Two similar-looking interruptions take different paths. An `LlmError` after only `tool-params-start` can still qualify for a retry if there is no output or accepted call. If the stream ends normally with incomplete arguments, a later integrity check raises `AgentLoopError` without consulting the retry listener.
+
+## What remains after the turn?
+
+A successful step with local calls leads to another step. A text reply without calls gives the loop a chance to collect [steering messages](/docs/blog/agent-loop-driver) if the step budget allows. With no further instructions, the loop returns the text. Reasoning alone, with neither text nor local calls, produces `Model returned no reply`.
+
+On failure, the loop records unresolved tool results, distinguishing calls that never started from calls whose outcome is unknown. If partial output exists, interruption alone produces an assistant message with `interrupted: true`. Other failures leave an `assistant-incomplete` record. Finally, `turn-ended` records the turn status.
+
+Back in the note example, `late` ends in `Failure` with a write count of one. Check the call ID against the session log and the external store before submitting the task again. To follow a real model, run the [tool call example](/docs/agent-loop) or consult the [AgentLoop API](/docs/api/agent-loop).

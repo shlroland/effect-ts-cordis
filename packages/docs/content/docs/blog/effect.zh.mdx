@@ -1,0 +1,75 @@
+---
+title: Effect 是什么？从一个插件的执行过程说起
+description: 从一次笔记读写理解 Effect 的惰性求值、成功值、错误、依赖与资源生命周期。
+---
+
+假设你先写下 `const read = notes.get("greeting")`，再保存一条笔记。第二次执行同一个 `read`，会读到新内容吗？
+
+在 ETSC 的内存笔记插件里，答案是会。**Effect 描述一次计算。** 这里的 `read` 保存了读取步骤，真正查表发生在运行这些步骤时。
+
+## 同一个 read，两次结果
+
+在一个刚启动的内存笔记服务上，下面这段代码放在 `Effect.gen` 的生成器里执行。
+
+```ts
+const read = notes.get("greeting")
+const before = yield* read
+yield* notes.save("greeting", "hello etsc")
+const after = yield* read
+```
+
+第一次 `yield* read` 得到 `null`，第二次得到 `"hello etsc"`。如果把第一次的结果存到变量 `before`，它依然是 `null`。要看出区别，可以直接读插件的全部实现。
+
+```ts title="examples/quickstart/services/MemoryNotes.ts"
+import { Plugin } from "@etsc/core"
+import { Effect, Ref } from "effect"
+import { Notes } from "./Notes.ts"
+
+export const MemoryNotesLive = Plugin.effect(Notes, function*() {
+  const entries = yield* Ref.make<ReadonlyMap<string, string>>(new Map())
+  return Notes.of({
+    save: (key, text) => Ref.update(entries, (current) => new Map(current).set(key, text)),
+    get: (key) => Ref.get(entries).pipe(Effect.map((current) => current.get(key) ?? null))
+  })
+})
+```
+
+`Plugin.effect` 描述插件激活时要做的事。激活时，`Ref.make` 创建一个可更新的引用，返回的 `save` 和 `get` 共用它。每次执行 `read`，`Ref.get` 取出此刻的 Map，`Effect.map` 再按键查值。写入时，`Ref.update` 用包含新笔记的 Map 替换原值。
+
+把 `yield*` 理解为“在当前计算里运行这一步，拿到成功值”就够用了。若读取失败，普通执行路径会在这里停下，后面的保存不会发生。示例最后的 `Effect.runPromise(program)` 在应用入口启动整段程序。
+
+## 从类型看出调用者需要做什么
+
+`Effect.Effect<A, E, R>` 把三个问题写进类型。对照 Notes 的读取契约和 Tools 的注册契约看更直观。
+
+| 类型参数 | `notes.get(key)` | `tools.register(tool)` |
+| --- | --- | --- |
+| A，成功后得到什么 | `string 或 null`，键不存在时返回空值 | `void`，注册完成 |
+| E，预期内可能怎样失败 | `NotesError`，由存储接口约定 | `ToolError`，例如工具定义无效 |
+| R，执行还需要什么 | 默认 `never`，已拿到 Notes 实例 | `Scope.Scope`，用于登记清理操作 |
+
+键不存在是一次成功的查询。存储读取失败才走错误通道。内存实现虽然没有用到 `NotesError`，调用方仍然遵循服务契约，这样换成文件存储也能沿用同一套处理逻辑。
+
+## 为什么工具消失了，笔记还在
+
+在仓库根目录运行[工具示例](/zh/docs/tools)，无需模型密钥。
+
+```sh
+bun examples/quickstart/tools/Run.ts
+```
+
+```text
+Registered: save_note
+Empty key rejected
+Reserved key
+Read-only mode
+Write: saved
+Unknown tool: save_note
+Old snapshot rejected
+```
+
+`Write: saved` 之后紧跟着 `Unknown tool`。这两行之间，示例退出了包住工具注册的内层 `Effect.scoped`。`Tools.register` 用 `Effect.acquireRelease` 把移除函数登记在这个 Scope 上。退出时，运行时调用它，旧快照也不能再执行原工具。
+
+内存笔记插件由外层应用持有，还在运行。示例最后再次读取笔记，断言内容依旧是 `"hello etsc"`。这正是写插件时值得区分的两个动作。撤销注册会收回调用入口，撤销写入则需要存储层另行实现。
+
+接下来可以读 [Scope 与资源管理](/zh/docs/blog/scope)，或按任务查找 [Effect 常用方法](/zh/docs/api/effect)。

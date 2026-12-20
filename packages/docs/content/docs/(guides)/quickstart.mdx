@@ -1,0 +1,122 @@
+---
+title: Quick start
+description: Run a tool-calling agent using DeepSeek's OpenAI Responses endpoint.
+---
+
+Connect to a real DeepSeek model, ask it to call the `uppercase` tool with `hello etsc`, and receive a reply based on the tool result.
+
+Requests use the OpenAI Responses protocol at `https://api.deepseek.com/responses`. See the [DeepSeek Responses guide](https://api-docs.deepseek.com/guides/responses_api/).
+
+## 1. Install dependencies
+
+Use Bun 1.4.4 or later and a valid DeepSeek API key. Running this example incurs model API charges.
+
+```sh
+mkdir etsc-quickstart
+cd etsc-quickstart
+bun init -y
+bun add @etsc/core@1.2.0 @etsc/agent-runtime@0.1.0-alpha.1 @effect/ai-openai@4.1.4 effect@4.1.4
+```
+
+`@etsc/core` supplies the plugin runtime, `@etsc/agent-runtime` supplies agent services, and `@effect/ai-openai` adapts the Responses API.
+
+## 2. Configure the model
+
+Create `.env` in your project root and enter your API key:
+
+```dotenv title=".env"
+DEEPSEEK_API_KEY=your-api-key
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+DEEPSEEK_MODEL=deepseek-flash
+```
+
+Bun loads `.env` automatically. Add `.env` to `.gitignore` and keep credentials out of commits.
+
+Set `DEEPSEEK_BASE_URL` to the base address without `/responses`; the client appends that path. The example uses `deepseek-flash` without reasoning. `store: false` disables server-side response storage; ETSC supplies conversation history in subsequent requests.
+
+## 3. Create the agent and tool
+
+Save the complete program as `index.ts`:
+
+```ts title="index.ts"
+import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
+import { Agents, Llm, memorySessionPersistencePlugin, plugin, Tools } from "@etsc/agent-runtime"
+import { App, Plugin } from "@etsc/core"
+import { Config, Console, Effect, Schema } from "effect"
+import { FetchHttpClient } from "effect/http"
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const apiKey = yield* Config.Redacted("DEEPSEEK_API_KEY")
+  const apiUrl = yield* Config.String("DEEPSEEK_BASE_URL").pipe(Config.withDefault("https://api.deepseek.com"))
+  const model = yield* Config.String("DEEPSEEK_MODEL").pipe(Config.withDefault("deepseek-flash"))
+  const client = yield* OpenAiClient.make({ apiKey, apiUrl }).pipe(Effect.provide(FetchHttpClient.layer))
+  const app = yield* App.launch(Plugin.mergeAll(memorySessionPersistencePlugin(), plugin()))
+  const tools = yield* app.registry.get(Tools)
+  yield* tools.register({
+    name: "uppercase",
+    description: "Convert text to uppercase",
+    inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ text: Schema.String })),
+    run: ({ text }) =>
+      Effect.gen(function*() {
+        const result = text.toUpperCase()
+        yield* Console.log(`Tool uppercase: ${result}`)
+        return result
+      })
+  })
+
+  const llm = yield* app.registry.get(Llm)
+  yield* llm.registerProvider("deepseek", (model) =>
+    OpenAiLanguageModel.make({
+      model,
+      config: { store: false, reasoningModel: false, reasoning: { effort: "none" } }
+    }).pipe(Effect.provideService(OpenAiClient.OpenAiClient, client)))
+
+  const agents = yield* app.registry.get(Agents)
+  const agent = yield* agents.create({ provider: "deepseek", model })
+  const reply = yield* agent.send("Call the uppercase tool with hello etsc. Reply with only the tool result.")
+  yield* Console.log("Agent:", reply)
+  const history = yield* agent.session.history
+  yield* Console.log("Session events:", history.map((event) => event.kind).join(", "))
+}))
+
+await Effect.runPromise(program.pipe(Effect.andThen(Console.log("Runtime closed."))))
+```
+
+`plugin()` composes the default agent services, and `memorySessionPersistencePlugin()` supplies in-memory session storage. `App.launch` waits for plugins to become ready, then Registry provides access to tools, models, and agents.
+
+`tools.register` supplies a description, input schema, and handler. The model receives the tool definition and chooses arguments. AgentLoop validates and executes the call, then submits its result to the model for a reply. The `Tool uppercase` log comes from the local handler and confirms execution.
+
+`OpenAiClient` configures the endpoint and credentials. `OpenAiLanguageModel` adapts Responses to the model interface used by ETSC. `agents.create` creates an agent and session, and `agent.send` waits for the turn to finish.
+
+## 4. Run
+
+```sh
+bun index.ts
+```
+
+A successful tool call produces output like:
+
+```text
+Tool uppercase: HELLO ETSC
+Agent: HELLO ETSC
+Session events: user, assistant, tool-result, assistant
+Runtime closed.
+```
+
+A real model's wording and number of calls can vary. Look for `Tool uppercase: HELLO ETSC` and a `tool-result` session event to confirm that the model requested a tool and the runtime executed and recorded it.
+
+Leaving `Effect.scoped` releases the agent, registrations, and application resources before printing `Runtime closed.` Sessions are stored in memory and do not survive process exit.
+
+## Troubleshooting
+
+- Missing `DEEPSEEK_API_KEY`: check that `.env` is in the directory where you run the command and replace the placeholder.
+- HTTP 401: check the API key.
+- HTTP 404 or unknown model: check the base URL, model name, and Responses support.
+- HTTP 429: check account quota and request limits.
+- No tool execution log: the model may have answered directly. Keep the instruction to call the tool explicit and select a model that supports tool calls.
+
+## Continue building
+
+Change the message to request different text, then extend the tool schema and handler with your own functionality.
+
+Read the [Agent runtime overview](/docs/agent-runtime) to verify tool execution in session history. To split the program into plugins, continue with [Compose plugins](/docs/plugin-graphs) and [Instance lifecycle](/docs/lifecycle).

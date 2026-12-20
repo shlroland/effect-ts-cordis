@@ -1,0 +1,38 @@
+---
+title: Why consumers unload first
+description: Each activation of an Instance must clean up against the services it actually used.
+---
+
+Suppose NotesTools flushes buffered notes on shutdown. If storage closes first, the flush fails. Looking up Notes again could send old data to a replacement store. A service name alone cannot tell cleanup code which connection to use.
+
+## Who orders cleanup?
+
+An Effect Scope can hold several finalizers. ETSC uses plugin dependencies to decide when each activation should release its resources.
+
+Suppose NotesTools registers tools that call a storage plugin. When that provider withdraws Notes:
+
+1. Registry reports the change, and NotesTools enters Unloading.
+2. NotesTools waits for its downstream consumers, disposes nested instances, and closes its activation Scope.
+3. Registered finalizers remove the tools. NotesTools returns to Pending.
+4. The provider finishes waiting for its consumers before releasing its own resources.
+
+Consumer cleanup uses the dependency snapshot captured for that activation. A finalizer can still access the old connection instead of unexpectedly receiving its replacement. This is the committed view.
+
+## Why listeners do not accumulate
+
+Watch these two lines in the [lifecycle example](/docs/lifecycle) when Notes disappears and returns.
+
+```text
+Withdrawn: Pending, tools=0, listeners=0, cleanups=1
+Replacement: Active, read_note=second, activations=2
+```
+
+Closing the first activation's Scope removes its tools and listeners. The Instance remains available to reactivate with a fresh Scope and Notes implementation. A listener registered in the application Scope could survive until the entire app exits.
+
+The example withdraws a Registry binding directly. It verifies consumer cleanup and recovery. To check when a provider releases a connection, inspect the supervisor.
+
+## Implementation references
+
+- [Dependency supervision and activation scopes](https://github.com/shlroland/effect-ts-cordis/blob/710c468f71f2344134b0ebde03c725188513e9c9/packages/core/src/engine/Instance/internal/supervise.ts)
+- [Instance disposal and states](https://github.com/shlroland/effect-ts-cordis/blob/710c468f71f2344134b0ebde03c725188513e9c9/packages/core/src/engine/Instance/internal/lifecycle.ts)
+- [Source reload behavior tests](https://github.com/shlroland/effect-ts-cordis/blob/710c468f71f2344134b0ebde03c725188513e9c9/test/loader/plugin-reload.test.ts)

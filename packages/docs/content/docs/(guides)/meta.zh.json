@@ -1,0 +1,24 @@
+{
+  "title": "Docs",
+  "root": true,
+  "pages": [
+    "index",
+    "quickstart",
+    "---构建 Agent---",
+    "agent-runtime",
+    "providers",
+    "tools",
+    "system-prompt",
+    "agent-loop",
+    "---开发 Cordis 插件---",
+    "plugin-graphs",
+    "services",
+    "lifecycle",
+    "events",
+    "services-events-config",
+    "troubleshooting",
+    "---接入与配置---",
+    "cordis-bridge",
+    "profile"
+  ]
+}

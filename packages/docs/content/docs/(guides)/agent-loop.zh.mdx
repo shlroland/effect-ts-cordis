@@ -1,0 +1,103 @@
+---
+title: 跟踪对话与限制步数
+description: 用执行日志和会话历史确认工具调用，为一轮对话设置步数上限。
+---
+
+调用一次 `agent.send()`，为什么模型收到了两次请求？以[快速开始](/zh/docs/quickstart)里的 `uppercase` 为例，模型先提出工具调用，运行时执行转换，模型再根据结果生成回复。
+
+这整个过程是一轮对话（turn）。`AgentLoop` 把一轮拆成一个或多个模型步骤（step）。**工具在提出调用的步骤内执行，下一步模型才能读到结果。**
+
+## 跟踪一轮对话
+
+沿用快速开始的 `DEEPSEEK_API_KEY`，在仓库根目录运行示例。下面是模型调用一次工具时的典型输出，模型名和调用 ID 可能不同。
+
+```sh
+bun examples/quickstart/agent-loop/Run.ts
+```
+
+```text
+Step 1 deepseek-flash
+Before tool: uppercase call_1
+Tool uppercase: HELLO ETSC
+Step 2 deepseek-flash
+History: user, assistant, tool-result, assistant
+Result: call_1 success
+Reply: HELLO ETSC
+```
+
+先看 `Step 1` 和 `Step 2` 之间的两行。`Before tool` 来自执行前的监听器，`Tool uppercase` 由工具本身打印。最后的 `Result` 是示例在整轮结束后读取历史时打印的。它和 `Before tool` 有相同的 `call_1`，可以据此把结果和调用配对。
+
+| 步骤 | 模型收到的内容 | 模型输出 | 运行时的决定 |
+| --- | --- | --- | --- |
+| 1 | 用户指令和可用工具定义 | 调用 `uppercase({ text: "hello etsc" })` | 执行工具，记录 `HELLO ETSC`，继续 |
+| 2 | 原指令、上一步的调用及对应结果 | 文本 `HELLO ETSC` | 没有新的调用或待处理指令，返回文本 |
+
+`session.history` 按对话顺序展示记录。第一个 `assistant` 的 `calls` 保存调用，紧随其后的 `tool-result` 保存结果，第二个 `assistant` 才是最终回复。即使第一步也输出了「我来转换」，`send()` 也只返回最后一步的文本。
+
+## 为什么最后一步不能再调用工具
+
+省略 `maxSteps` 时，运行时不限制步数。设置时必须传入正的安全整数。示例平时允许 4 步。加上 `--one-step`，让模型只剩一次生成最终回复的机会。
+
+```sh
+bun examples/quickstart/agent-loop/Run.ts --one-step
+```
+
+```text
+Step 1 deepseek-flash
+History: user, turn-failed
+error: Turn reached its 1-step limit
+```
+
+如果模型仍要求调用 `uppercase`，运行时会在执行前拒绝这次调用，因为已经没有下一步能读取结果。日志里也就没有 `Before tool` 和 `Tool uppercase`。如果模型直接回答，单步也能成功。判断工具是否运行过，要检查调用记录和结果，单看大写回复无法确认。
+
+估算预算时，给最终回复留一步。两个独立工具可以在第一步一起提出，第二步就能总结。若要先查询笔记 ID，再根据 ID 读取正文，模型至少需要查询、读取、总结三步。
+
+## 给示例加上观察点
+
+```ts title="examples/quickstart/agent-loop/Run.ts"
+import {
+  type AgentLoopEvents,
+  Agents,
+  memorySessionPersistencePlugin,
+  plugin,
+  type ToolEvents
+} from "@etsc/agent-runtime"
+import { App, Events, Plugin } from "@etsc/core"
+import { Console, Effect } from "effect"
+import { Model, ModelLive } from "../plugins/Model.ts"
+import { UppercaseLive } from "../plugins/Uppercase.ts"
+
+const graph = Plugin.mergeAll(ModelLive, UppercaseLive).pipe(
+  Plugin.provide(Plugin.mergeAll(memorySessionPersistencePlugin(), plugin()))
+)
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const app = yield* App.launch(graph)
+  const agents = yield* app.registry.get(Agents)
+  const selection = yield* app.registry.get(Model)
+  const maxSteps = process.argv.includes("--one-step") ? 1 : 4
+  const agent = yield* agents.create({ ...selection, maxSteps })
+
+  const events = Events.typed<AgentLoopEvents & ToolEvents>(app.events)
+  let step = 0
+  yield* events.on("etsc/agent/pre-step", ({ request }) => Console.log("Step", ++step, request.model.id))
+  yield* events.on("etsc/tools/pre-execute", ({ name, turn }) => Console.log("Before tool:", name, turn?.callId))
+
+  const exit = yield* Effect.exit(agent.send(
+    "Call the uppercase tool once with hello etsc. Reply with only the tool result."
+  ))
+  const history = yield* agent.session.history
+  yield* Console.log("History:", history.map((event) => event.kind).join(", "))
+  for (const event of history) {
+    if (event.kind === "tool-result") yield* Console.log("Result:", event.id, event.result.kind)
+  }
+  const reply = yield* exit
+  yield* Console.log("Reply:", reply)
+}))
+
+await Effect.runPromise(program)
+```
+
+示例只有一个 Agent 和一轮对话，所以可以直接对 `pre-step` 计数。多个会话共享事件总线时，应按 `session` 区分步骤。`Effect.exit` 让示例在失败后仍能打印历史，随后 `yield* exit` 会把原来的失败继续传给调用方。
+
+参阅 [AgentLoop 参数](/zh/docs/api/agent-loop)和[请求重试机制](/zh/docs/blog/agent-loop)。

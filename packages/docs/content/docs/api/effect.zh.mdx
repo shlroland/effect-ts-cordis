@@ -1,0 +1,79 @@
+---
+title: Effect 常用方法速查
+description: 按任务查找 ETSC 中常用的 Effect v4 操作，区分构造、组合、错误处理和资源管理。
+---
+
+从 `effect` 包导入 `Effect`。下表也收录了 `Effect.void` 和 `Effect.scope` 这类可以直接 `yield*` 的值。初次接触 `Effect<A, E, R>`，先读[一个插件的执行过程](/zh/docs/blog/effect)。
+
+## 先看回调返回什么
+
+- 得到普通值，用 `map`。例如 `notes.get(key).pipe(Effect.map(text => text ?? ""))`。
+- 得到另一个 Effect，用 `flatMap`。例如 `notes.get(key).pipe(Effect.flatMap(text => Console.log(text)))`。
+- 想打印内容又要继续使用原值，用 `tap`。例如 `notes.get(key).pipe(Effect.tap(text => Console.log(text)))`。
+
+[保存笔记的工具](/zh/docs/tools)同时处理成功和失败。`as` 把成功值替换成 `"saved"`，`mapError` 把存储错误转换成工具错误。保存失败时调用方只会收到失败。
+
+```ts
+notes.save(key, text).pipe(
+  Effect.as("saved"),
+  Effect.mapError(() => new ToolError({ message: "Could not save note" }))
+)
+```
+
+## 如何读次数
+
+以 ETSC 提交 `710c468` 和 Effect 4.1.4 为基准，统计 `packages/*/src/**/*.ts` 中 TypeScript 语法树里的 `Effect.xxx` 属性访问。排除注释、类型引用、示例和独立测试目录。次数表示源码引用量，不能推断运行频率。`runSync` 的 43 处引用中，40 处在 Cordis 兼容层。插件内部通常直接 `yield*`，让外层运行时负责执行。
+
+## 构造计算
+
+| Effect | 次数 | 用途 |
+| --- | ---: | --- |
+| `gen` | 89 | 用生成器串起多个步骤。`yield*` 取成功值，失败会跳过后续普通语句。 |
+| `fnUntraced` | 66 | 把生成器写成可复用函数。需要命名追踪时选 `Effect.fn("name")`。 |
+| `sync` | 58 | 运行时才执行同步函数。抛出的异常会成为缺陷。 |
+| `try` | 28 | 执行可能抛错的同步操作，用 `catch` 将异常映射为预期错误。 |
+| `void` | 26 | 已经成功、没有返回值的 Effect，常用于检查通过的分支。 |
+| `suspend` | 24 | 运行时再决定返回哪个 Effect，避免提前读取可变状态。 |
+| `succeed` | 22 | 把已有值包装为成功。传入表达式会立即求值。 |
+| `tryPromise` | 8 | 延迟调用异步 API，把拒绝映射成预期错误。 |
+| `promise` | 7 | 包装预期不会拒绝的 Promise。拒绝会成为缺陷。 |
+
+## 组合与转换
+
+| Effect | 次数 | 用途 |
+| --- | ---: | --- |
+| `map` | 18 | 用纯函数转换成功值，如从 Map 查出笔记。 |
+| `flatMap` | 18 | 根据成功值选择并执行下一个 Effect。 |
+| `andThen` | 18 | 顺序执行，保留后一步结果。后一步固定时可直接传入。 |
+| `forEach` | 10 | 对集合逐项执行 Effect，默认串行。 |
+| `tap` | 9 | 追加日志等操作，成功时保留原值。附加操作失败仍会向上传递。 |
+
+## 错误与退出
+
+| Effect | 次数 | 用途 |
+| --- | ---: | --- |
+| `mapError` | 51 | 转换预期错误的类型，计算仍然失败。 |
+| `fail` | 19 | 用给定错误构造失败，如拒绝保留键名。 |
+| `exit` | 13 | 把执行结果转为 Exit 值，供后续检查成功值或失败原因。 |
+| `catch` | 7 | 为预期错误返回恢复计算。只处理某个标签时用 `catchTag`。 |
+| `onExit` | 7 | 结束时根据 Exit 执行收尾操作，包括中断路径。 |
+
+## 依赖与生命周期
+
+| Effect | 次数 | 用途 |
+| --- | ---: | --- |
+| `provideService` | 19 | 给当前计算提供一个服务实现。 |
+| `scope` | 9 | 取得当前 Scope，交给需要明确生命周期的操作。 |
+| `provide` | 9 | 用 Layer 或 Context 满足计算所需的服务。 |
+| `forkIn` | 8 | 在指定 Scope 中启动 Fiber，Scope 关闭时中断仍在运行的任务。 |
+| `acquireRelease` | 7 | 获取资源成功后，把释放动作注册到当前 Scope。 |
+| `scoped` | 3 | 为计算创建局部 Scope，计算退出时关闭它。 |
+
+## 执行与中断
+
+| Effect | 次数 | 用途 |
+| --- | ---: | --- |
+| `runSync` | 43 | 在同步边界立即运行。遇到需要异步等待的操作会抛错。 |
+| `uninterruptible` | 23 | 延迟响应中断，适合短暂的状态提交。长时间等待会拖延关闭。 |
+| `runPromise` | 12 | 在应用入口把 Effect 运行成 Promise。失败时 Promise 被拒绝。 |
+| `uninterruptibleMask` | 7 | 保护关键步骤，用 `restore` 恢复进入前的可中断状态。 |

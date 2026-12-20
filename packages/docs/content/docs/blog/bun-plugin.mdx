@@ -1,0 +1,147 @@
+---
+title: How does the Bun plugin infer dependencies from yield*?
+description: Two preview plugins choose local storage. Follow the TypeScript types to the Registry to find out why only one starts without a remote service.
+---
+
+The [note preview plugin](/docs/blog/plugin) can now show either a local draft or a remote version. You set `useRemote` to `false`. Local storage is ready, yet the preview stays `Pending`, waiting for a remote service it will never read.
+
+Two decisions happen at different times. When Bun loads the module, `@etsc/bun-plugin` extracts the services each node must wait for from its TypeScript type. ETSC runs the initializer once those services are ready. **A branch inside the initializer runs after the wait.**
+
+## Put the choice inside the initializer
+
+Two strings stand in for the storage backends. The local read goes through a helper so we can see whether inference works across function calls.
+
+```ts
+import { Plugin } from "@etsc/bun-plugin/auto"
+import { Effect } from "effect"
+
+const Local = Plugin.service("notes/local")<string>()
+const Remote = Plugin.service("notes/remote")<string>()
+const Preview = Plugin.service("notes/preview")<string>()
+const readLocal = Effect.fnUntraced(function*() {
+  return yield* Local
+})
+
+let starts = 0
+const chooseInSetup = (useRemote: boolean) =>
+  Plugin.effect(Preview, function*() {
+    starts++
+    return useRemote ? yield* Remote : yield* readLocal()
+  })
+```
+
+Run the experiment from the repository root. It prints the keys in `node.requirements` for both versions, then mounts them in turn. Both select the local draft.
+
+```sh
+bun examples/bun-plugin/Branches.ts
+```
+
+```text
+Inside setup: notes/local, notes/remote
+Outside setup: notes/local
+Pending: waiting for service notes/remote | starts: 0
+Both available: draft | starts: 1
+Remote removed: Pending
+Outside setup with Local alone: draft
+```
+
+Look at the third line. Even though `starts++` comes before the first `yield*`, the count is still zero. Once both services are available, setup runs once and returns the local `draft`. Removing the remote service then deactivates the preview and sends it back to waiting.
+
+## What does Bun change?
+
+The [repository preload](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/Preload.ts) calls `makeRequirements(import.meta.dir)` to restrict the transform to `examples/`. Bun's [onLoad hook](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/bun-plugin/src/Plugin.ts) reads matching local `.ts`, `.mts`, and `.tsx` files and skips `node_modules`. It loads TypeScript only when the source looks like a candidate for transformation.
+
+Here is the actual output of the transform for `chooseInSetup`.
+
+```ts
+const chooseInSetup = (useRemote: boolean) =>
+  Plugin.effect(Preview, [Plugin.service("notes/local")(), Plugin.service("notes/remote")()], function*() {
+    starts++
+    return useRemote ? yield* Remote : yield* readLocal()
+  })
+```
+
+The new array goes immediately before the initializer. Its entries identify services. The runtime supplies the actual draft and remote version. This is intermediate code sent to Bun. Keep the two-argument form in your `/auto` source.
+
+Notice that the generator mentions only `readLocal()`, yet the array contains `notes/local`. Searching for variable names after `yield*` would miss that key.
+
+## From the Effect environment to service keys
+
+The [transformer](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/bun-plugin/src/Transform.ts#L76-L103) walks the TypeScript abstract syntax tree looking for direct calls to `Plugin.effect(tag, setup)` and `Plugin.gen(setup)`. It checks the import binding, so it recognizes `import { Plugin as P }` and skips a local object with the same name.
+
+Next, [inferredKeys](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/bun-plugin/src/Transform.ts#L36-L74) asks the type checker for the **PluginGraph returned by this particular constructor call**. Follow the first version through those steps.
+
+1. The value of `Local` is a `string`. Its service identity is [`PluginId<"notes/local">`](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/core/src/engine/Plugin/internal/service.ts#L7-L16). The Effect returned by `readLocal()` retains that identity in its environment parameter `R`.
+2. Both generator branches are possible. At this call site TypeScript sees `useRemote` as a `boolean`, so the graph's `_R` includes both requirements. Passing `false` to the outer function does not specialize the body at this call site.
+3. The transformer uses the unique symbol on `PluginId` to extract literal service keys. It deduplicates them and checks them against `_Provides` to reject self-dependencies. Then it sorts the keys and inserts them into the array.
+
+```ts
+type Needs = Plugin.PluginId<"notes/local"> | Plugin.PluginId<"notes/remote">
+```
+
+`Needs` above summarizes the inferred environment. A type assertion that erases a helper's requirements also removes the evidence the transformer needs. If a service key widens to `string`, the transformer reports an error at the constructor call because it cannot emit one specific key.
+
+## How does the list affect the lifecycle?
+
+Before activating an [Instance](/docs/blog/instance), the supervisor uses the node's `requirements` to [check services and capture their bindings](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/core/src/engine/Instance/internal/committed.ts#L20-L57) in the current realm. The [loader](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/core/src/engine/Instance/internal/load.ts#L21-L44) supplies those values to the Effect and then runs the initializer. Only now does `yield* Local` read a value.
+
+That makes `Remote` an activation condition even though this execution never reads it. After removing it, the experiment checks both that the instance returns to `Pending` and that the Registry can no longer supply `Preview`.
+
+## Where should the choice go if only one backend is needed?
+
+Make the choice when building the graph. Now there are two separate `Plugin.effect` calls, each with only one storage dependency in its return type.
+
+```ts
+const chooseInGraph = (useRemote: boolean) =>
+  useRemote
+    ? Plugin.effect(Preview, function*() {
+      return yield* Remote
+    })
+    : Plugin.effect(Preview, function*() {
+      return yield* readLocal()
+    })
+
+const inside = chooseInSetup(false)
+const outside: typeof inside = chooseInGraph(false)
+```
+
+`chooseInGraph(false)` constructs only the local node. The `typeof inside` annotation gives `Instance.use` one graph type that accepts either branch. The transformer inspects each `Plugin.effect` call directly, so this outer annotation leaves the local node’s requirements unchanged.
+
+The experiment disposes the first instance and mounts the second version in the same Registry. The remote service is still absent, yet the preview returns `draft`.
+
+The same reasoning applies to other common patterns. Check whether a requirement remains in `R` and whether it identifies a plugin service.
+
+| Initializer code | What the node waits for |
+| --- | --- |
+| `yield* readLocal()` | Waits for `notes/local` as long as the helper preserves the requirement type. |
+| `yield* Effect.serviceOption(Local)` | Adds no wait. An optional read alone does not subscribe to Registry changes. |
+| `yield* Local.pipe(Effect.provideService(Local, "draft"))` | The local value satisfies the requirement. |
+| `yield* Host` for an ordinary `Context.Service` | Keeps an Effect environment requirement for the caller to supply. |
+| `.pipe(Plugin.requires(Gate))` | Explicitly waits for a service whose readiness matters even when the body never reads its value. |
+
+## How can you verify the transform ran?
+
+The [constructors](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/bun-plugin/src/Constructors.ts#L25-L47) in `@etsc/bun-plugin/auto` set the unlisted plugin requirements to `never` in the graph type and retain ordinary host requirements. At runtime they check for the extra argument. Even a node with no dependencies receives an empty array. Without the transform, construction fails with `InvalidRequirement`.
+
+The transformer also handles shorthand imported directly from `@etsc/core`, but a separate `tsc` run still checks for unlisted dependencies on that entry point. Use the explicit core overloads when you want to supply the list yourself. See [Composing plugins](/docs/plugin-graphs) for the standalone preload configuration.
+
+When publishing JavaScript, pass the plugin explicitly to `Bun.build` so the consumer receives code with the lists already inserted.
+
+```ts
+import { requirements } from "@etsc/bun-plugin/build"
+
+await Bun.build({
+  entrypoints: ["./src/Plugin.ts"],
+  target: "bun",
+  outdir: "./dist",
+  external: ["@etsc/core", "effect"],
+  plugins: [requirements]
+})
+```
+
+The following commands check the [inference rules](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/bun-plugin/fixtures/Check.ts), [running a bundle without the preload](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/bun-plugin/build.test.ts), and the project's types. Bun queries TypeScript during transformation. The separate `tsc` run performs full type checking.
+
+```sh
+bun test test/bun-plugin
+bun run check-types
+```

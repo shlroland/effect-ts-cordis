@@ -1,0 +1,103 @@
+---
+title: Trace a turn and limit steps
+description: Verify tool execution and set a step budget for a turn.
+---
+
+Why does one `agent.send()` produce two model requests? In the [Quick Start](/docs/quickstart), the model asks for `uppercase`, the runtime converts the text, and the model uses the result to answer.
+
+That sequence is one **turn**. `AgentLoop` divides a turn into one or more **steps**. A tool runs in the step that requested it. The model sees its result in the next step.
+
+## Trace a turn
+
+Use the `DEEPSEEK_API_KEY` from the Quick Start and run the example from the repository root. A turn with one tool call typically looks like this. The model name and call ID may differ.
+
+```sh
+bun examples/quickstart/agent-loop/Run.ts
+```
+
+```text
+Step 1 deepseek-flash
+Before tool: uppercase call_1
+Tool uppercase: HELLO ETSC
+Step 2 deepseek-flash
+History: user, assistant, tool-result, assistant
+Result: call_1 success
+Reply: HELLO ETSC
+```
+
+Look at the lines between `Step 1` and `Step 2`. A listener prints `Before tool` just before execution. The tool prints `Tool uppercase`. The example prints `Result` later, when it reads the history after the turn. The shared ID `call_1` connects the result to the original call.
+
+| Step | Model input | Model output | Runtime decision |
+| --- | --- | --- | --- |
+| 1 | User instruction and tool definitions | Call `uppercase({ text: "hello etsc" })` | Run the tool, record `HELLO ETSC`, and continue |
+| 2 | Original instruction, previous call, and matching result | Text `HELLO ETSC` | Return the text because no calls or pending instructions remain |
+
+`session.history` presents events in conversational order. The first `assistant` carries the request in `calls`, the following `tool-result` holds its result, and the second `assistant` contains the final reply. Even if the first step also says “I'll convert that,” `send()` returns only the last step's text.
+
+## Why the last step cannot run tools
+
+Omit `maxSteps` to leave the step count uncapped. If you set a limit, use a positive safe integer. The example normally allows four steps. Run it with `--one-step` to give the model a single chance to answer.
+
+```sh
+bun examples/quickstart/agent-loop/Run.ts --one-step
+```
+
+```text
+Step 1 deepseek-flash
+History: user, turn-failed
+error: Turn reached its 1-step limit
+```
+
+If the model asks for `uppercase`, the runtime rejects the call before execution because no step remains to read the result. Neither `Before tool` nor `Tool uppercase` appears. A direct answer can still succeed. Check the call and result records to verify execution. Uppercase text alone proves nothing about how the model produced it.
+
+Reserve one step for the final answer. The model can request two independent tools together and summarize both results in step two. Looking up a note ID, fetching its contents by ID, and summarizing the note requires at least three steps.
+
+## Instrument the example
+
+```ts title="examples/quickstart/agent-loop/Run.ts"
+import {
+  type AgentLoopEvents,
+  Agents,
+  memorySessionPersistencePlugin,
+  plugin,
+  type ToolEvents
+} from "@etsc/agent-runtime"
+import { App, Events, Plugin } from "@etsc/core"
+import { Console, Effect } from "effect"
+import { Model, ModelLive } from "../plugins/Model.ts"
+import { UppercaseLive } from "../plugins/Uppercase.ts"
+
+const graph = Plugin.mergeAll(ModelLive, UppercaseLive).pipe(
+  Plugin.provide(Plugin.mergeAll(memorySessionPersistencePlugin(), plugin()))
+)
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const app = yield* App.launch(graph)
+  const agents = yield* app.registry.get(Agents)
+  const selection = yield* app.registry.get(Model)
+  const maxSteps = process.argv.includes("--one-step") ? 1 : 4
+  const agent = yield* agents.create({ ...selection, maxSteps })
+
+  const events = Events.typed<AgentLoopEvents & ToolEvents>(app.events)
+  let step = 0
+  yield* events.on("etsc/agent/pre-step", ({ request }) => Console.log("Step", ++step, request.model.id))
+  yield* events.on("etsc/tools/pre-execute", ({ name, turn }) => Console.log("Before tool:", name, turn?.callId))
+
+  const exit = yield* Effect.exit(agent.send(
+    "Call the uppercase tool once with hello etsc. Reply with only the tool result."
+  ))
+  const history = yield* agent.session.history
+  yield* Console.log("History:", history.map((event) => event.kind).join(", "))
+  for (const event of history) {
+    if (event.kind === "tool-result") yield* Console.log("Result:", event.id, event.result.kind)
+  }
+  const reply = yield* exit
+  yield* Console.log("Reply:", reply)
+}))
+
+await Effect.runPromise(program)
+```
+
+This example counts `pre-step` events for a single agent running one turn. If sessions share an event bus, group steps by `session`. Wrapping the send in `Effect.exit` lets the example print history even after failure. The subsequent `yield* exit` propagates the original failure to the caller.
+
+See [AgentLoop options](/docs/api/agent-loop) and [how the loop handles retries](/docs/blog/agent-loop).

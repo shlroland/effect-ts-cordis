@@ -1,0 +1,98 @@
+---
+title: How does Session Persistence recover a log missing one byte?
+description: Open a Session across processes and compare how JSONL and Zstd handle an incomplete tail and a damaged batch.
+---
+
+A user asks question A and the assistant returns answer B. After a restart you can still see B on the last line of the log. The JSON even parses. Yet after `sessions.resume(id)`, the history contains only A. Open the file again and the line containing B is gone.
+
+The missing byte was a newline. In ETSC's plain JSONL backend, **the newline marks the end of a batch**. That convention determines which records reach the Session after a restart.
+
+The [Session article](/docs/blog/session) explored how existing records let the runtime recover an interrupted tool call. Here we take one step back. How does the storage plugin decide which records to return?
+
+## Introduce two faults into copies of the same log
+
+Run this example from the repository root. It writes fixed messages in a temporary directory and cleans up afterward. No model credentials are needed.
+
+```sh
+bun examples/session-persistence/Run.ts
+```
+
+```text
+none corrupt batch: rejected, file unchanged
+none missing last byte: restored A, appended C, reopened A + C
+zstd corrupt batch: rejected, file unchanged
+zstd missing last byte: restored A, appended C, reopened A + C
+```
+
+A child process creates a Session, appends A, and exits normally. The parent finds the Session on disk, saves a snapshot of the file containing only A, resumes the Session, appends B, and closes the host. Both experiments start from the same complete bytes for A and B.
+
+| Change | Plain JSONL | Zstd | Result on reopen |
+| --- | --- | --- | --- |
+| Change one byte without changing the length | Damage the final `]` but keep the newline | Alter the last frame's checksum | Return `SessionError` and leave the bytes untouched |
+| Remove the last byte | Lose the newline | Leave the frame one checksum byte short | Truncate the file to the end of A and allow C to be appended |
+
+The example simulates damage by editing a closed temporary file. It writes just user and assistant messages so that recovery of an interrupted turn cannot introduce extra records.
+
+## Why is a saved Session missing from the manager's list?
+
+The example launches two plugins. One provides log storage. The other manages Sessions open in the current host.
+
+```ts
+const storage = jsonlSessionPersistencePlugin({ root, compression })
+const host = yield* App.launch(Plugin.mergeAll(storage, sessionManagerPlugin()))
+const sessions = yield* host.registry.get(SessionManager)
+const persistence = yield* host.registry.get(SessionPersistence)
+```
+
+After the child exits, the parent's `sessions.list` is empty while `persistence.list` finds one ID. The two queries answer different questions.
+
+- [SessionPersistence](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence/src/SessionPersistence.ts) defines `create`, `open`, and `list`. The JSONL plugin filters filenames by the configured suffix and checks that each ID is a UUID. Listing an ID leaves the file contents unchecked.
+- [SessionManager](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/agent-runtime/src/Session.ts#L447-L487) keeps loaded Sessions in memory. A call to `resume(id)` returns a cached instance when one exists. Only a cache miss opens the log and rebuilds state. That is why each reopen check in the experiment starts a fresh host.
+
+Omitting `compression` selects `<id>.jsonl.zstd` by default. Set `compression: "none"` to use `<id>.jsonl`. Changing the option leaves existing files in their original format. If a Session seems to have disappeared after a restart, check the resolved `root` directory and filename suffix first.
+
+## What does one line contain?
+
+Here is a plain log immediately after the child wrote A. UUIDs and timestamps vary between runs.
+
+```text
+{"kind":"session","version":1,"id":"919484cf-c452-4912-ac2c-1848b3017704","initialSegmentId":"b98025e5-78fd-487d-b411-4e58fe90bf1e"}
+[{"kind":"record","record":{"type":"plugin:etsc/session-event","seq":0,"time":1797647597309,"data":{"kind":"user","text":"A"}}}]
+```
+
+The header identifies the Session and its initial history segment. To [create the log](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence-jsonl/src/JsonlSessionPersistence.ts#L122-L141), the plugin writes and syncs the header in a temporary file in the same directory. It then publishes the final name with a hard link and syncs the directory.
+
+Notice the square brackets around the second line. Each nonempty `log.append(batch)` writes an array. A `record` stores an event. A `segment` specifies a base segment and the sequence boundary for inheriting history. For example, when recovering an interrupted tool call, [makeSession](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/agent-runtime/src/Session.ts#L350-L369) can append a tool result and the end of the turn together. Those two records have separate sequence numbers but share a single line.
+
+In Zstd mode, each line becomes an independent frame with a checksum. The header takes one frame. Since A and B arrive in separate appends, the complete file in this experiment has three frames.
+
+## When is it safe to truncate the tail?
+
+[decodeLog](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence-jsonl/src/JsonlSessionPersistence.ts#L27-L52) keeps `offset` at the end of the last validated row. Each iteration looks for the end of the next row before parsing its contents.
+
+```ts
+const end = compressed
+  ? yield* Effect.try({ try: () => frameEnd(bytes, offset), catch: persistenceError })
+  : bytes.indexOf(0x0a, offset) + 1
+if (!end) break
+```
+
+In plain mode, a missing newline makes `indexOf` return `-1`. Adding one gives zero, so the decoder stops after A even if B is valid JSON. In compressed mode, [frameEnd](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence-jsonl/src/SessionZstd.ts#L21-L44) accounts for the frame header, blocks, and checksum bytes. Until the last checksum byte arrives, the frame has no complete end.
+
+With a valid header matching the requested ID, [openLog](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence-jsonl/src/JsonlSessionPersistence.ts#L77-L94) can truncate this incomplete tail, sync the file, and seek to `offset`. Before appending C, the experiment compares the repaired file byte for byte with the original snapshot containing only A.
+
+A complete boundary with invalid contents produces a different result. The broken bracket fails JSON decoding. The altered checksum fails Zstd decompression. Both errors return before truncation. Plain JSONL has no frame checksum, so a change that still passes JSON and Schema validation can escape detection at this layer.
+
+After decoding, [applyEntries](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/agent-runtime/src/Session.ts#L279-L305) checks record sequence numbers and history segment references. With B discarded, C takes sequence number 1. A final reopen returns A and C with sequence numbers 0 and 1.
+
+## What if a write fails while the process is running?
+
+The experiment simulates bytes found during reopen. When a write reports an error while the process is still running, the plugin can act immediately.
+
+1. The [Session commit](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/agent-runtime/src/Session.ts#L377-L381) computes the next state and waits for `log.append` to succeed before updating its `SubscriptionRef`.
+2. The [shared writer](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence/src/SessionLogWriter.ts#L29-L59) serializes reads, appends, and flushes with a single-permit semaphore. It validates the batch and waits for the backend write before adding entries to the in-memory log.
+3. The [JSONL backend](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence-jsonl/src/JsonlSessionPersistence.ts#L95-L120) runs `writeAll` and `file.sync` for each batch. If either fails, it attempts to truncate to the previous offset, sync, and seek back. If rollback itself fails, the handle rejects further nonempty appends and flushes.
+
+One limit matters when deploying multiple processes. Each storage instance has its own [set of active writers](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence/src/SessionLogWriter.ts#L10-L27). Closing the Scope releases the claim. This prevents duplicate opens within one instance and leaves coordination across processes to the application. The experiment waits for the child to exit before taking over the file.
+
+Logs can keep growing. Opening one currently reads the whole file and decodes each batch. [Context compaction](/docs/blog/context-compaction) addresses a separate cost. It shortens the history sent to the model while preserving the original records on disk.

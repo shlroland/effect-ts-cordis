@@ -1,0 +1,179 @@
+---
+title: 组合插件
+description: 将 Quick Start 拆成模型、工具和应用插件，用显式依赖管理注册顺序与资源归属。
+---
+
+本教程沿用[快速开始](/zh/docs/quickstart)的 DeepSeek Responses 接口与 `uppercase` 工具，将单文件程序拆成三个可组合插件。运行后，Agent 仍会调用工具并回复结果。
+
+## 准备项目
+
+沿用快速开始的模型配置。本章使用仓库内的 `@etsc/core` 2.x 接口。请在仓库根目录运行 `bun install --frozen-lockfile`，设置 `DEEPSEEK_API_KEY`，然后进入 `examples/quickstart/plugins`。服务声明采用 `Plugin.service("key")<Shape>()`，与快速开始独立安装的 1.x 写法不同。
+
+```text
+.env
+Model.ts
+Uppercase.ts
+Application.ts
+Run.ts
+```
+
+## 1. 模型插件
+
+`Model` 是服务标识，保存注册完成后的 provider 名称和默认模型。`ModelLive` 是提供它的插件：读取配置，向 `Llm` 注册 DeepSeek，然后返回模型选择。
+
+
+```ts title="Model.ts"
+import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
+import { Llm, Model as RuntimeModel } from "@etsc/agent-runtime"
+import { Plugin } from "@etsc/core"
+import { Config, Effect } from "effect"
+import { FetchHttpClient } from "effect/http"
+
+export const Model = Plugin.service("example/model")<{ readonly model: RuntimeModel.Ref }>()
+
+export const ModelLive = Plugin.effect(Model, function*() {
+  const llm = yield* Llm
+  const apiKey = yield* Config.Redacted("DEEPSEEK_API_KEY")
+  const apiUrl = yield* Config.String("DEEPSEEK_BASE_URL").pipe(Config.withDefault("https://api.deepseek.com"))
+  const model = yield* Config.String("DEEPSEEK_MODEL").pipe(Config.withDefault("deepseek-flash"))
+  const client = yield* OpenAiClient.make({ apiKey, apiUrl }).pipe(Effect.provide(FetchHttpClient.layer))
+  const ref = RuntimeModel.make({ providerId: "deepseek", id: model })
+  yield* llm.registerProvider(ref.providerId, (model) =>
+    OpenAiLanguageModel.make({
+      model,
+      config: { store: false, reasoningModel: false, reasoning: { effort: "none" } }
+    }).pipe(Effect.provideService(OpenAiClient.OpenAiClient, client)))
+  return { model: ref }
+}).pipe(Plugin.requires([Llm]))
+```
+
+`Plugin.effect` 的返回值成为服务值。只有正文成功完成，`Model` 才会被提供。因此，依赖 `Model` 表示等待 DeepSeek 注册完成，而依赖 `Llm` 只表示等待模型注册表可用。
+
+`Plugin.requires([Llm])` 声明运行时依赖，`yield* Llm` 在正文中取得服务。注册 provider 需要的 Scope 由插件运行时注入，不作为动态服务列入 `requires`。
+
+## 2. 工具插件
+
+`UppercaseLive` 等待 `Tools`，完成工具注册后提供 `Uppercase` 服务。该服务给应用返回工具名称，同时表达这个工具已经注册就绪。
+
+
+```ts title="Uppercase.ts"
+import { Tools } from "@etsc/agent-runtime"
+import { Plugin } from "@etsc/core"
+import { Console, Effect, Schema } from "effect"
+
+export const Uppercase = Plugin.service("example/uppercase")<{ readonly name: string }>()
+
+export const UppercaseLive = Plugin.effect(Uppercase, function*() {
+  const tools = yield* Tools
+  yield* tools.register({
+    name: "uppercase",
+    description: "Convert text to uppercase",
+    inputSchema: Schema.toStandardSchemaV1(Schema.Struct({ text: Schema.String })),
+    run: ({ text }) =>
+      Effect.gen(function*() {
+        const result = text.toUpperCase()
+        yield* Console.log(`Tool uppercase: ${result}`)
+        return result
+      })
+  })
+  return { name: "uppercase" }
+}).pipe(Plugin.requires([Tools]))
+```
+
+工具注册属于当前插件激活的 Scope。插件卸载时，注册项随 Scope 清理；不用在应用入口再维护一份工具注销列表。
+
+## 3. 应用插件
+
+应用显式依赖 `Agents`、`Model` 和 `Uppercase`。模型注册表、工具注册表和 Agent 服务可以先启动，但应用只有在所选模型和具体工具就绪后才创建 Agent。
+
+
+```ts title="Application.ts"
+import { type Agent, Agents } from "@etsc/agent-runtime"
+import { Plugin } from "@etsc/core"
+import { Model } from "./Model.ts"
+import { Uppercase } from "./Uppercase.ts"
+
+export const Application = Plugin.service("example/application")<{ readonly agent: Agent; readonly toolName: string }>()
+
+export const ApplicationLive = Plugin.effect(Application, function*() {
+  const agents = yield* Agents
+  const selection = yield* Model
+  const tool = yield* Uppercase
+  const agent = yield* agents.create(selection)
+  return { agent, toolName: tool.name }
+}).pipe(Plugin.requires([Agents, Model, Uppercase]))
+```
+
+`Application` 提供创建好的 Agent 和工具名称。模型网络请求放在启动完成之后执行，避免把远程响应耗时算进插件初始化等待时间。Agent 的创建发生在应用插件的 Scope 内，卸载应用插件时会释放该 Agent。
+
+## 4. 组合并启动
+
+
+```ts title="Run.ts"
+import { memorySessionPersistencePlugin, plugin } from "@etsc/agent-runtime"
+import { App, Plugin } from "@etsc/core"
+import { Console, Effect } from "effect"
+import { Application, ApplicationLive } from "./Application.ts"
+import { ModelLive } from "./Model.ts"
+import { UppercaseLive } from "./Uppercase.ts"
+
+const graph = ApplicationLive.pipe(
+  Plugin.provide(Plugin.mergeAll(ModelLive, UppercaseLive)),
+  Plugin.provide(Plugin.mergeAll(memorySessionPersistencePlugin(), plugin()))
+)
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const { registry } = yield* App.launch(graph)
+  const { agent, toolName } = yield* registry.get(Application)
+  const reply = yield* agent.send(`Call the ${toolName} tool with hello etsc. Reply with only the tool result.`)
+  yield* Console.log("Agent:", reply)
+  const history = yield* agent.session.history
+  yield* Console.log("Session events:", history.map((event) => event.kind).join(", "))
+}))
+
+await Effect.runPromise(program.pipe(Effect.andThen(Console.log("Runtime closed."))))
+```
+
+`Plugin.mergeAll` 将多个插件图组合，`Plugin.provide` 为消费方接入提供者。最后一次 `provide` 接入默认 Agent Runtime 和内存会话存储。
+
+启动顺序由声明的依赖决定，不能靠 `mergeAll` 参数的先后顺序保证。这里的关键关系是：模型插件依赖 `Llm`，工具插件依赖 `Tools`，应用插件依赖两个注册完成后的服务以及 `Agents`。
+
+`App.launch` 等待图中的插件就绪后返回 Registry。入口取得 `Application` 并发送消息。整个应用只启动一次，也只在程序边界调用一次 `Effect.runPromise`。
+
+## 5. 运行与观察
+
+```sh
+bun Run.ts
+```
+
+成功调用时输出类似：
+
+```text
+Tool uppercase: HELLO ETSC
+Agent: HELLO ETSC
+Session events: user, assistant, tool-result, assistant
+Runtime closed.
+```
+
+回复和调用次数取决于真实模型。`Tool uppercase` 日志与 `tool-result` 事件用于确认实际工具执行。运行命令会调用 DeepSeek API，需要有效凭据。
+
+程序结束时，外层 Scope 关闭应用。插件释放各自拥有的资源，包括 Agent、provider 注册和工具注册。依赖方先完成卸载，再释放其依赖的服务。下一轮激活会建立新的 Scope；资源不会因为拆成多个文件而失去归属。
+
+下一步阅读[服务与依赖](/zh/docs/services)以及[实例生命周期](/zh/docs/lifecycle)。
+
+实现原理：[Plugin 如何描述一个可组合的插件](/zh/docs/blog/plugin)。
+
+## 使用 Bun 推导依赖
+
+上面的示例通过 `@etsc/core` 显式声明依赖。仓库也提供 `@etsc/bun-plugin/auto`。从这里导入 `Plugin` 后，Bun 插件会读取 TypeScript 类型，把初始化函数中使用的服务写入等待列表。推导时不会运行初始化函数。只需要等待但没有读取的服务仍可用 `Plugin.requires` 补充。
+
+在仓库根目录运行 `bun examples/plugin-gen-demo.ts` 查看完整示例。其他工作区应用需安装 `@etsc/bun-plugin` 和 TypeScript 6 作为开发依赖，并在运行目录的 `bunfig.toml` 配置预加载。
+
+```toml
+preload = ["@etsc/bun-plugin"]
+
+[test]
+preload = ["@etsc/bun-plugin"]
+```
+
+[Bun Plugin](/zh/docs/blog/bun-plugin) 如何从类型推导等待列表？

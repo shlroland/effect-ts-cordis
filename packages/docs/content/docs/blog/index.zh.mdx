@@ -1,0 +1,22 @@
+---
+title: 从零实现 ETSC
+description: 沿着七个实现问题，理解一个基于 Effect、类 Cordis 的可组合 Agent 框架。
+---
+
+工具插件卸载后，谁来清理资源？依赖它的插件怎么办？如果模型已经看到了工具定义，这次调用还能执行吗？这组文章从资源管理讲到一次模型请求。
+
+1. [Effect 基础](/zh/docs/blog/why)。实现插件系统时，可以直接复用哪些机制？再从[一个插件的执行过程](/zh/docs/blog/effect)理解 Effect。 接着看 [Scope 如何执行逆操作](/zh/docs/blog/scope)。
+2. [Cordis 语义](/zh/docs/blog/architecture)。[如何描述一个可组合的插件](/zh/docs/blog/plugin)？[Bun Plugin](/zh/docs/blog/bun-plugin) 如何从类型推导等待列表？[Instance 如何管理插件生命周期？](/zh/docs/blog/instance)再看[事件分发](/zh/docs/blog/events)、[Context 与 Registry 的分工](/zh/docs/blog/context-registry)、[卸载顺序](/zh/docs/blog/unload)和[MountSettings 的配置继承与服务隔离](/zh/docs/blog/realms)。
+3. [桥接 Cordis](/zh/docs/blog/bridge)。原生消费者如何感知 Cordis 服务被撤销？
+4. [Agent Runtime](/zh/docs/blog/agent-runtime)。多个 Agent 如何共用一张插件图，又各自保留会话？[Session](/zh/docs/blog/session) 如何恢复中断的工具调用？[Session Persistence](/zh/docs/blog/session-persistence) 如何处理没写完的日志？[上下文压缩](/zh/docs/blog/context-compaction)如何保留原文并缩短请求？[AgentLoopDriver 与 Inbox](/zh/docs/blog/agent-loop-driver) 如何处理排队、插话与中断？[AgentLoop](/zh/docs/blog/agent-loop)。何时可以执行工具，何时还能重试？ [工具快照](/zh/docs/blog/tool-snapshots)如何处理发出请求后的插件替换？ [Agent Headless](/zh/docs/blog/agent-headless) 如何让新窗口接手等待审批的任务？
+5. [混合运行时](/zh/docs/blog/mixed-runtime)。DSH 工具和原生工具如何共用一套执行循环？
+6. [Loader 与 Profile](/zh/docs/blog/loader-profile)。配置改变时，哪些插件需要重新挂载？改动共享源码时，[ModuleCache](/zh/docs/blog/module-cache) 如何找到受影响的入口？[AppBoot](/zh/docs/blog/app-boot) 如何判断应用已经就绪？
+7. [DSH Headless](/zh/docs/blog/dsh-headless)。ETSC 如何运行官方插件并拿到一次任务的结果？ 接着看 [DSH SDK](/zh/docs/blog/dsh-sdk) 如何将工具结果交给应用，并在进程重启后恢复会话。 在 [DSH ACP](/zh/docs/blog/dsh-acp) 中，编辑器如何显示工具进度、恢复会话和取消任务？ [DSH Web](/zh/docs/blog/dsh-web) 如何在同一界面里切换 DSH 和 ETSC 两套 Agent？
+
+## 为什么这样设计
+
+Effect 提供了一套现成、成熟且设计一致的 TypeScript 工具集，覆盖依赖注入、资源管理、并发、错误处理、重试、配置和可观测性。ETSC 可以直接复用这些机制，将开发精力放在插件系统和 Agent 能力上，减少重复实现基础设施的成本。
+
+这些工具遵循共同的类型与组合规则，也减少了拼接不同工具库时的适配工作和维护负担。开发者不必为每个模块重新约定错误如何传播、任务如何取消、资源何时释放。
+
+这种一致性也有利于 AI 辅助开发。明确的类型、统一的 API 和可复用的实现模式，让 AI 更容易理解代码、遵循已有约定，并通过类型检查验证修改。

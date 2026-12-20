@@ -1,0 +1,98 @@
+---
+title: ModuleCache 如何追踪源码变化并重载受影响的插件？
+description: 修改包外的共享文件，跟踪 Loader 如何找到两个导入它的插件，刷新 Bun 和 Node 的模块缓存，并保留无关实例。
+---
+
+[上一篇](/zh/docs/blog/loader-profile)改了存储插件的配置，Loader 对比指纹就知道该替换哪个条目。现在把配置文件放在一边，只改两个插件共同导入的 `shared.mjs`。插件入口的内容、路径和配置都没变，再次执行 `import()` 还能拿到新代码吗？
+
+## 改一个文件，观察三个服务
+
+在仓库根目录运行实验。示例在临时目录里创建三个 Cordis 插件包，结束后自动清理。
+
+```sh
+bun examples/module-cache.ts
+```
+
+```text
+Dependents: reader, writer
+Reloaded: reader v2, writer v2
+Same timer: true
+```
+
+`reader` 和 `writer` 在各自的入口导入同一个版本号，挂载时通过 `ctx.provide` 发布 `{ version }`。`timer` 使用自己定义的常量。
+
+```text
+reader/index.mjs ──┐
+                  ├── ../shared.mjs
+writer/index.mjs ──┘
+
+timer/index.mjs
+```
+
+实验把共享文件里的版本从 `v1` 改成 `v2`，显式把文件路径交给 `reloadProfile`。这样可以单独验证依赖追踪与重载，不受文件系统通知时机影响。
+
+```ts
+yield* publish("v2")
+const hits = yield* initial.moduleCache.dependents([shared])
+const affected = hits.map((file) => basename(dirname(file))).sort()
+assert.deepEqual(affected, ["reader", "writer"])
+
+const next = yield* reloadProfile(initial, options, [shared])
+assert.equal(next.launched, initial.launched)
+assert.deepEqual(ctx.get("reader"), { version: "v2" })
+assert.deepEqual(ctx.get("writer"), { version: "v2" })
+assert.equal(ctx.get("timer"), timer)
+```
+
+前两项检查版本，最后一项检查对象身份。如果 Loader 重启了所有插件，新的 timer 仍然可以返回 `fixed`，但它无法通过同一对象的断言。
+
+## 为什么只清一个缓存条目还不够？
+
+假设入口在加载时执行 `import { version } from "../shared.mjs"`。运行时可能同时缓存入口和共享模块。[Bun 与 Node 的契约测试](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/test/loader/module-cache.test.ts)用两份独立的模块对照了以下情况。
+
+| 让哪些模块失效 | 再次读取入口 | 原因 |
+| --- | --- | --- |
+| 只有共享模块 | 旧值 | 已加载的入口仍引用原来的模块。 |
+| 只有入口 | 旧值 | 重新执行入口时，依赖仍可能命中缓存。 |
+| 入口和共享模块 | 新值 | 两者都重新加载，入口取得新的导出。 |
+
+因此，重载需要先从变化文件反查入口，再让相关代码失效，最后重新挂载插件。单独执行 `invalidate` 不会改写已运行的服务对象。
+
+## ModuleCache 如何知道谁导入了它？
+
+[load](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/ModuleCache.ts#L218-L247) 成功后，ModuleCache 按真实路径保存模块命名空间，并为入口记录一组能从源码追踪到的文件。[closureOf](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/ModuleCache.ts#L125-L196) 从入口开始，用栈继续扫描相对导入，用集合避免循环导入导致重复遍历。
+
+对本例来说，reader 的集合包含自身和 shared，writer 也一样。调用 `dependents([shared])` 时，[查询逻辑](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/ModuleCache.ts#L198-L216)逐个检查入口的文件集合，返回命中的入口路径。`importedFiles` 则把这些集合合并去重，供 `watchProfile` 找出插件包外也需要监听的文件。
+
+这种追踪有边界。当前实现通过正则识别 `from`、副作用导入和带字符串字面量的动态导入。像 `import(chosenPath)` 这样的运行时选择无法由它推导。裸包名只记录解析到的入口，遇到 `node_modules` 也不会继续扫描内部源码。每个入口沿相对路径遍历的文件数上限为 256。排查漏掉的更新时，可以先看目标文件是否出现在 `importedFiles` 中。
+
+## 从入口路径到插件实例
+
+[reloadProfile](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L458-L505) 先向旧缓存查询受影响的入口。变化文件或这些入口只要落在某个插件包目录里，该包就会被标记为已变化。Loader 将变化文件、受影响的包目录和命中的入口一起交给 `invalidate`，再重新规划挂载。即使配置指纹完全相同，命中的包也会重新挂载。
+
+这里有一个实际踩到的坑。第一次运行示例时，`dependents` 正确返回了 reader 和 writer，读到的却还是 `v1`。临时目录经过了符号链接，ModuleCache 返回真实路径，Loader 的 `within` 却按路径字符串前缀判断入口属于哪个包。两种写法指向同一处，字符串却对不上。
+
+示例在创建 `packageDirs` 之前统一了目录路径。
+
+```ts
+const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped())
+```
+
+这也给出了一个排查顺序。查不到入口时，检查导入关系。能查到入口却没有重新挂载时，检查入口真实路径和包目录是否匹配。
+
+## Bun 和 Node 怎么让下次导入读到新代码？
+
+两套实现对 Loader 暴露相同的 `load` 和 `invalidate`，具体操作由运行时决定。
+
+- [Bun 实现](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/ModuleCache.ts#L89-L111)按真实路径删除 `require.cache` 中的键。目标为目录时，删除该目录下的缓存条目。
+- [Node 实现](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/ModuleCache.ts#L267-L347)也清理 CommonJS 缓存。对 ESM，它为失效的文件和目录记录版本号。解析钩子给匹配的文件 URL 加上 `etsc_v` 参数，让入口及其导入的依赖使用新的模块标识。拥有钩子的 Scope 关闭时会注销钩子。
+
+## 导入失败后，旧插件还在吗？
+
+`lastLoaded(path)` 保留最近一次成功导入的命名空间。它能回答“上一次读到了什么代码”，无法证明对应插件仍在运行。
+
+在当前的 [Loader 重载流程](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L465-L530)中，模块导入失败会让旧挂载退出，并记录 `restored: false`。如果导入成功、新插件却在激活时失败，Loader 才会尝试按上一次挂载计划重新启动。即使恢复成功，原实例的内存状态也不会自动回来。
+
+实验用显式路径模拟变化。要让编辑器保存文件后自动触发这套流程，可以继续看 [Profile 文件监听](/zh/docs/profile)和 [watchProfile 的实现](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L645-L793)。
+
+下一篇从 [AppBoot](/zh/docs/blog/app-boot) 的一次完整启动看插件何时可以开始工作，以及启动失败时由谁清理资源。

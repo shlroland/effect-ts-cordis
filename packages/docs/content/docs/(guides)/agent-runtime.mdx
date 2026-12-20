@@ -1,0 +1,88 @@
+---
+title: Agent runtime overview
+description: Follow one agent.send call through model requests, tool execution, and the two assistant messages in session history.
+---
+
+The [Quick Start](/docs/quickstart) calls `agent.send()` once. When the model uses `uppercase` as requested, the output typically looks like this.
+
+```text
+Tool uppercase: HELLO ETSC
+Agent: HELLO ETSC
+Session events: user, assistant, tool-result, assistant
+```
+
+Why are there two `assistant` entries for one message? The first contains the model's tool request. The second contains its reply after it receives the result. **One conversation turn can span several model steps.** This example takes one turn, two steps, and one tool execution.
+
+## What starts with the application
+
+The Cordis runtime manages plugin dependencies and resource cleanup. The Agent runtime uses those plugins to accept messages, call models, execute tools, and maintain sessions.
+
+```ts
+const app = yield* App.launch(
+  Plugin.mergeAll(memorySessionPersistencePlugin(), plugin())
+)
+```
+
+In this Quick Start snippet, `plugin()` from `@etsc/agent-runtime` combines six services.
+
+| Service | Role in this example |
+| --- | --- |
+| `Agents` | Creates an agent, binds it to a session, and manages its message queue. |
+| `SessionManager` | Creates or resumes sessions and provides access to history. |
+| `AgentLoop` | Advances a turn and decides when to request another step or return a reply. |
+| `SystemPrompt` | Assembles instructions for each model step. |
+| `Llm` | Looks up the provider factory and issues a request using the selected model. |
+| `Tools` | Supplies tool definitions, validates model arguments, and executes handlers. |
+
+`SessionManager` also requires `SessionPersistence`. The example adds `memorySessionPersistencePlugin()` separately. To resume sessions after restarting the application, choose a durable storage implementation.
+
+After launch, the application registers `deepseek` with `Llm` and `uppercase` with `Tools`. If you move registration into separate plugins, use the dependencies in [Compose plugins](/docs/plugin-graphs) to make the application wait for those registrations.
+
+## Create an agent and send a message
+
+This fragment uses the package versions pinned in the Quick Start. Run it in the same Scope after registering the provider and tool. When working from the repository, select the model with [Model.Ref](/docs/api/agents).
+
+```ts
+const agents = yield* app.registry.get(Agents)
+const agent = yield* agents.create({ provider: "deepseek", model })
+const reply = yield* agent.send(
+  "Call the uppercase tool with hello etsc. Reply with only the tool result."
+)
+```
+
+Without a `sessionId`, `agents.create` starts a new session. Passing an existing ID asks it to resume that session. The same `Agents` service rejects a second active agent for a session.
+
+`send` queues the message for the next turn and waits for its result. When the turn begins, `AgentLoop` records the turn start and user input. To continue the conversation, call `send` again on the same agent.
+
+Match call IDs in the session to verify tool execution. Uppercase output alone is inconclusive.
+
+## Verify the call in your session
+
+Insert this fragment after `agent.send` in the Quick Start, before the outer `Effect.scoped` ends. It reads existing records without making another model request.
+
+```ts
+for (const event of yield* agent.session.history) {
+  if (event.kind === "assistant") {
+    yield* Console.log("assistant", event.text)
+    for (const call of event.calls ?? []) {
+      yield* Console.log("requested", call.id, call.name)
+    }
+  } else if (event.kind === "tool-result") {
+    yield* Console.log("result", event.id, event.name, event.result)
+  }
+}
+```
+
+Match the IDs in the `requested` and `result` lines. Check the tool name and outcome. The first `assistant` entry can have empty text because its output was a tool request. If the result indicates failure, inspect the arguments and handler. The Quick Start's `Tool uppercase` log also confirms that execution reached that line.
+
+`session.history` presents a conversation view. It groups requests under `assistant.calls` and omits the start and end markers for completed turns. Model requests use a separate view, `contextHistory`. After context compaction, that view can retain a summary and recent messages.
+
+## Limits and lifetimes
+
+- **Step limit.** The current repository version limits steps only when you set `maxSteps`. The last step cannot start a tool that needs another step to process its result. With `maxSteps` set to 1, a tool request causes the turn to fail at the limit.
+- **Provider lifetime.** `agents.create` stores the model selection. `Llm` looks up the provider at request time. For `Unknown provider: deepseek`, check the registered name and whether the registration Scope has closed.
+- **Agent lifetime.** Closing the Scope that created the agent stops its work. For a multi-turn conversation, keep that Scope open across calls.
+
+Continue with [Models and providers](/docs/providers) to test the model connection independently.
+
+See [tool snapshots and plugin replacement](/docs/blog/tool-snapshots) for changes while a request is in flight.

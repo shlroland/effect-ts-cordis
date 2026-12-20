@@ -1,0 +1,102 @@
+---
+title: AgentLoop 如何处理模型流、调度工具并决定是否重试？
+description: 让模型分别在输出前和工具写入后断流，追踪同一步重试、进入下一步和整轮失败这三种结果。
+---
+
+模型要求调用 `save_note`。工具已经保存了笔记，模型流却在发出结束标记前断开。用户看到的是一次失败。此时如果自动重发请求，模型可能再次要求保存同一条笔记。
+
+AgentLoop 在什么时候还能重试？要找到这条边界，先看工具究竟什么时候开始运行。
+
+## 两次请求，可能只走了一步
+
+在仓库根目录运行实验。它使用本地模拟模型，用计数器代替真实写入，无需 API Key。三个场景各调用一次 `agent.send("Save a note")`，并注册同一个监听器。只要收到 `etsc/agent/request-error`，监听器就返回 `"retry"`。
+
+```sh
+bun examples/agent-loop/Run.ts
+```
+
+```text
+scenario steps requests retries writes result
+early 1 2 1 0 Success
+tool 2 2 0 1 Success
+late 1 1 0 1 Failure
+```
+
+- **early** 在输出前失败。监听器请求重试，第二次请求直接返回文本。整轮只有一步。
+- **tool** 第一次请求触发写入，第二次请求读到工具结果后给出回复。这是两步，重试次数为零。
+- **late** 在工具完成模拟写入后断流。虽然也注册了重试监听器，它却一次都没被调用。
+
+示例用 `pre-step` 事件统计步骤，在模型的 `streamText` 入口统计请求。三个场景还分别检查了会话历史，确认用户输入只出现一次。
+
+## 从一轮对话到一次请求
+
+[AgentLoopDriver](/zh/docs/blog/agent-loop-driver) 从收件箱领取新任务后，把会话、输入和轮次 ID 交给 [runTurn](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts#L275-L301)。它取得 `session.turns` 的许可，写入 `turn-started` 和用户消息，然后进入 `runSteps`。同一会话一次只运行一轮。即使调用方直接使用 `runTurn`，也要经过这道检查。
+
+每一步都在独立的 Effect Scope 中运行。[runStep](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts#L65-L102) 先组装[系统提示词](/zh/docs/system-prompt)，取得[工具快照](/zh/docs/blog/tool-snapshots)，再把 `session.contextHistory` 转成模型消息。运行时按注册顺序等待 `etsc/agent/pre-step` 监听器执行完，才开始消费模型流。
+
+这里有两种更新请求的方式。在同一步里，[上下文压缩插件](/zh/docs/blog/context-compaction)可以调用 `refreshRequest` 重新读取会话，沿用这一步的系统提示词和工具快照。进入下一步时，循环会重新组装提示词并获取新的快照。因此，两步之间注册的工具有机会出现在第二步的请求中。
+
+## 工具为什么能在模型流结束前启动？
+
+实验在 `tool` 和 `late` 两个场景中都先发出一条完整调用，然后等待工具发出信号。
+
+```ts
+const call = Stream.make({ type: "tool-call" as const, id: "save-1", name: "save_note", params: {} })
+return call.pipe(Stream.concat(
+  Stream.fromEffect(Deferred.await(executed)).pipe(
+    Stream.flatMap(() => scenario === "late" ? Stream.fail(failure) : Stream.make(finish))
+  )
+))
+```
+
+工具处理函数先将 `writes` 加一，再完成 `executed`。如果循环要等到模型流结束才启动工具，模型和工具就会互相等待。实验能跑完，说明工具已经在模型流仍然打开时执行。
+
+[消费模型流的代码](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts#L153-L185)按事件类型逐条处理。
+
+| 收到的事件 | 循环做什么 |
+| --- | --- |
+| `text-delta` 或 `reasoning-delta` | 按类型和 ID 累积非空增量，同时通知 `withOutput` 回调。最终回复只拼接文本。 |
+| `tool-params-start` | 记住尚未收齐参数的本地调用 ID，继续等完整调用。 |
+| `tool-call` | 移除对应的待收参数标记。提供方已经执行的调用跳过本地执行，其余调用交给 `admit`。 |
+| `finish` | 标记模型已发出结束信号。工具此时可能仍在执行。 |
+
+`admit` 先检查本步骤有没有重复的调用 ID。若已到最后一步，循环会拒绝启动新工具，并在本步结束检查时报告步数超限。模型至少还需要下一步来读取工具结果。省略 `maxSteps` 时没有固定步数上限。设置 `maxSteps: 1` 时可以直接返回文本，却无法完成一次本地工具往返。
+
+## 同一步的多个工具怎样调度？
+
+有剩余步骤时，运行时先写入 `tool-queued`，再把调用交给[本步的工具批次](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L112-L152)。通过参数检查和执行前审批后，运行时在进入处理函数前写入 `tool-started`，拿到结果后写入 `tool-result`。这几个时间点也决定了[会话恢复](/zh/docs/blog/session)时能判断出什么。
+
+假设模型按顺序请求读取 A、读取 B、保存 C、读取 D。三个读取工具都声明了 `parallelSafe: true`，保存工具使用默认的独占执行方式。
+
+1. A 和 B 可以重叠执行。当前实现用四份 Semaphore 许可限制同一批次中可并行的调用。
+2. C 必须等 A 和 B 都结束。D 即使已经收到完整参数，也要等 C 结束。
+3. 模型流结束后，循环通过 `batch.join` 等待这一批任务完成，再把结果交给下一步。
+
+可预期的 `ToolError` 会写成失败的工具结果，模型还有机会修正参数。若工作任务本身失败，例如写入会话日志失败，`batch.awaitFailure` 会通过 `Effect.raceFirst` 让循环及时停止消费模型流。反过来，模型流失败时，循环也会停止尚在执行的批次。
+
+## 重试边界为什么在接收调用时？
+
+再看 `late`。工具已经写入，模型流才失败。即使把断流时间提前到工具还在排队时，循环也会拒绝同一步重试。原因就在 [LlmError 处理分支](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts#L185-L196)。
+
+```ts
+if (blocks.size > 0 || calls.size > 0) return yield* error
+const action = yield* events.bail("etsc/agent/request-error", { step: modelStep, error })
+if (Option.isNone(action) || action.value !== "retry") return yield* error
+pendingParams.clear()
+finished = false
+return yield* consume
+```
+
+`blocks` 记录非空文本和推理内容。`calls` 在接收完整本地调用时就加入 ID。只要其中一个集合非空，循环就直接返回错误。这个判断连只读工具也覆盖，因为循环仅凭一次调用无法确定处理函数会产生哪些外部影响。
+
+只有两个集合都为空时，循环才通过 `bail` 询问监听器。监听器明确返回 `"retry"` 后，循环会清空未完成的参数标记，重新消费模型流。第二次直接执行 `consume`，不会再次进入同一个重试处理器，也不会重新触发 `pre-step` 或重复写入用户输入。
+
+这里要区分两种看似相同的断流。如果仅收到 `tool-params-start` 后发生 `LlmError`，且还没有其他输出或调用，仍有机会重试。如果流正常结束却仍有参数没收齐，后续完整性检查会返回 `AgentLoopError`，这条重试路径不会运行。
+
+## 这一轮最后留下什么？
+
+成功时，有本地调用就继续下一步。没有调用且已有文本时，如果还剩步骤预算，循环会先领取[本轮插话](/zh/docs/blog/agent-loop-driver)。没有新指令就返回文本。只有推理内容、既无回复文本又无调用时，循环会报告 `Model returned no reply`。
+
+失败时，循环会为尚未记录结果的工具补写失败信息，区分尚未启动和结果未知。若已收到部分输出，主动中断会留下带 `interrupted: true` 的助手消息，其他失败则记录为 `assistant-incomplete`。最后，`turn-ended` 记录本轮状态。
+
+回到开头的笔记。实验里 `late` 的结果是 `Failure`，写入计数却是 1。排查时应先按调用 ID 核对会话日志和外部存储，再决定是否重新提交任务。要观察真实模型的请求过程，可以运行[工具调用示例](/zh/docs/agent-loop)，或查阅 [AgentLoop API](/zh/docs/api/agent-loop)。

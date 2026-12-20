@@ -1,0 +1,33 @@
+---
+title: AgentLoop
+description: Run a single turn on an existing session with @etsc/agent-runtime.
+---
+
+## runTurn(options)
+
+```ts
+import { AgentLoop, Model } from "@etsc/agent-runtime"
+
+const loop = yield* registry.get(AgentLoop)
+const model = Model.make({ providerId: "deepseek", id: "deepseek-flash" })
+const reply = yield* loop.runTurn({ session, text, model, maxSteps: 4 })
+```
+
+Returns an Effect yielding the final step's text. The caller supplies the session and bypasses the input queue. Use [Agent.submit](/docs/api/agents) for queued input.
+
+## RunTurnOptions
+
+| Field | Contract |
+| --- | --- |
+| `session`, `text` | Existing Session and user input string |
+| `model` | `Model.Ref` with `providerId`, `id`, and optional `reasoningEffort` |
+| `maxSteps` | Positive safe integer including the final reply step. Omit for unlimited steps. |
+| `maxOutputTokens` | Optional output limit per model request. Requires a positive safe integer and provider support. |
+| `publisher` | Optional `EventFeed.Publisher<RuntimeEvent>` for live events |
+| `turnId`, `takeSteering` | Optional turn ID and callback to claim pending instructions |
+
+## AgentLoopError
+
+Invalid budgets, incomplete calls, requests for tools on the last step, and empty replies without calls fail the turn. Model, prompt, and session errors can also propagate.
+
+[Trace a turn](/docs/agent-loop) · [Retry behavior](/docs/blog/agent-loop)

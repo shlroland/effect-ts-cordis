@@ -1,0 +1,98 @@
+---
+title: 混合运行时如何让 DSH 和原生插件共用一个 AgentLoop？
+description: 在同一轮里调用一个 DSH 工具和一个 Effect 工具，跟踪两次执行前检查、模型收到的结果和 DSH 会话日志。
+---
+
+假设我们已经写好了一个基于 Effect 的 Agent，现在希望它能直接使用 DeepSeek Harness（DSH）的工作区工具。模型在同一次响应里要求做两件事，先读取工作区依赖，再把 `hello` 转成大写。第一项由 DSH 插件处理，第二项由原生插件处理。
+
+如果要在 AgentLoop 里按工具名判断该调用哪套 API，每加入一个插件，循环就可能需要跟着改。ETSC 把这个选择放在组装服务的时候。**这一轮始终由原生 AgentLoop 驱动。它从同一个 Tools 快照取得两项工具，通过同一个 Session 写入结果。**
+
+## 一次发送，两项工具，两个模型步骤
+
+在仓库根目录运行下面的离线实验。它加载实际的 DSH npm 插件，使用本地模拟模型，无需 API Key。[工作区夹具](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/Profile.ts)在临时目录里创建依赖清单和一个占位文件。返回的 Python 路径用于核对工具结果，不能用来运行 Python。
+
+```sh
+bun examples/mixed-runtime/SharedTurn.ts
+```
+
+```text
+Pre-execute: load_workspace_dependencies, uppercase
+Results: workspace, upper
+Shared log: plugin:etsc/session-event, user/message
+```
+
+第一步，模型确认自己能看到两个工具，然后在同一条流中发出两次调用。
+
+```ts
+return Stream.make(
+  { type: "tool-call", id: "workspace", name: "load_workspace_dependencies", params: {} },
+  { type: "tool-call", id: "upper", name: "uppercase", params: { text: "hello" } },
+  finish
+)
+```
+
+`workspace` 和 `upper` 是调用 ID。第二步，模型检查收到的工具消息是否同时包含临时目录中的 Python 路径和 `HELLO`，再返回 `done`。示例还按 ID 核对两条成功结果。这样能分别验证工具对模型可见、执行前检查生效，以及结果确实回到了下一次请求。
+
+## 两种插件在哪里汇合？
+
+[cordis.yml](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/cordis.yml) 声明了 DSH 会话存储、投影、系统提示词、工具注册相关组件和工作区插件。[cordis.patch.yml](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/cordis.patch.yml) 再插入 `@etsc/mixed-runtime-plugins`。打开[这个包的入口](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/runtime/index.ts)，可以看到原生部分只组装了这些节点。
+
+```ts
+export const plugin = () =>
+  Plugin.mergeAll(sessions, uppercase, llmPlugin(), systemPromptPlugin(), agentLoopPlugin(), agentsPlugin())
+```
+
+对照[纯原生运行时](/zh/docs/blog/agent-runtime)，这里有两个关键选择。
+
+- **Tools** 由 [Tools.ts](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/Tools.ts) 配置的 Cordis 适配器提供。它接入 DSH 的作用域查找、Schema 检查和工具执行流水线。原生的 `uppercase` 仍然通过 `yield* Tools` 获取服务，再调用 `tools.register`。
+- **SessionManager** 由 [Sessions.ts](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/runtime/Sessions.ts) 适配 DSH 的 `SessionStore`。原生 Agent 继续使用 Session 接口，底层事件进入 DSH 持有的会话。
+
+这也解释了为什么示例逐项组合插件。若再把完整的原生 `plugin()` 加进图里，它也会提供 Tools 和 SessionManager，与已经选定的实现发生冲突。
+
+## 一个工具调用怎样经过两套 API？
+
+[工具适配器](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/compat/CordisTools.ts#L120-L202) 在同一份注册表上提供 Cordis 和原生入口。上面的两次调用都先经过[工具快照](/zh/docs/blog/tool-snapshots)，然后交给 DSH 的 `ToolExecutionPipeline`。这里有两个容易混淆的批次。
+
+1. AgentLoop 在模型步骤内调度多个调用，决定哪些可以重叠执行。
+2. 适配器把每个调用分别包装成只含一项的 DSH 批次，序列化参数并交给流水线。流水线查找实现时，适配器会核对当前步骤的注册项和 DSH 工具定义，防止同名替换接走旧调用。
+
+流水线调用包装后的 `execute` 时，原生工具通过 `nativePrepare` 校验输入并准备 Effect，DSH 工具则把返回 Promise 的处理函数包装成 Effect。两条路径都经过 `startTool`，所以实验里的 `etsc/tools/pre-execute` 监听器能看到两种工具。这里的监听器只记录名称，实际审批可以在这一阶段拒绝调用。
+
+[替换回归测试](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/test/agent/mixed-runtime.test.ts)还验证了更晚发生的变化。DSH 的 `tools/execute` 中间件在调用 `next()` 前卸载旧工具并注册同名新工具。旧调用会失败，下一步重新取得快照后，模型才能发起新调用。
+
+## 共用日志，为什么还有两种事件？
+
+实验从 Cordis Context 取得 `sessions`，用 Agent 的会话 ID 找到 DSH Session，再逐条比较两边的记录。
+
+```ts
+const session = store.get(SessionId(agent.id))
+assert.ok(session)
+const records = yield* agent.session.records
+assert.deepEqual(records, session.snapshotEvents())
+```
+
+这里的 `assert.deepEqual` 验证两边读出的内容一致。[会话适配器](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/compat/CordisSessions.ts#L87-L151)读取时会复制 DSH 的 `snapshotEvents()`，写入时根据事件类型选择格式。
+
+| 原生侧操作 | DSH 日志中的记录 |
+| --- | --- |
+| 追加用户输入 | 通过 DSH 的 `createUserMessage` 构造 `user/message` |
+| 追加原生助手消息、工具状态和轮次边界 | 写入 `plugin:etsc/session-event`，保留原生事件的 `kind` |
+
+假如一个 DSH 投影只统计 `user/message`，它可以同时统计从两侧提交的用户输入。反过来，只监听 `assistant/message` 的插件就看不到上述原生助手记录。排查“工具明明执行了，界面却没显示”时，可以先检查日志里的 `type`，再看投影订阅了哪些事件。
+
+## 哪些会话能力可以跨过去？
+
+原生 [Session](/zh/docs/blog/session) 支持在当前会话内切换历史段。这份 DSH 适配器没有提供原生历史段和 `commitCompaction`，因此不能直接使用原生的[上下文压缩](/zh/docs/blog/context-compaction)。要从上一轮之前继续，示例提供了 `forkBefore`。
+
+它要求会话空闲，传入最近一个已结束轮次的起始序号。新会话只继承该序号之前的记录，得到新的 ID，原会话保持不变。下面两个实验都无需密钥。
+
+```sh
+bun examples/mixed-runtime/Run.ts
+bun examples/mixed-runtime/Dsh.ts
+```
+
+[Run.ts](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/Run.ts) 分别用 TOML 和 DSH YAML 加补丁启动，核对双向写入、投影和分支。最后卸载工作区插件，确认 `uppercase` 仍能执行。[Dsh.ts](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/mixed-runtime/Dsh.ts) 则把执行循环也交给 DSH 原版插件，验证它能从 ETSC 创建的会话分支继续对话。
+
+接入新的 DSH 插件时，可以先找出它依赖的服务，再检查它实际读取的事件类型。工具调用成功证明执行路径已经接通，下一轮能否读回正确历史，还要看会话适配和投影。
+
+下一篇跟踪 [Loader 与 Profile](/zh/docs/blog/loader-profile)，看配置文件如何变成运行中的插件，以及配置变化时哪些实例可以保留。

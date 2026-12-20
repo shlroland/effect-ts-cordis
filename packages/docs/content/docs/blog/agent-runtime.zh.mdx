@@ -1,0 +1,96 @@
+---
+title: Agent Runtime 如何用一张插件图运行多个 Agent？
+description: 让两个 Agent 共用一个模型，再关闭并恢复其中一个。沿着 Agents.create 和 agent.send 找到会话、任务与插件各自的生命周期。
+---
+
+假设两个 Agent 共用一个模型。先给 A 连发两条消息，再给 B 发一条。模型处理 B 的请求时，能看到 A 的两条消息吗？如果关闭 A，再用原来的会话 ID 创建一个 Agent，它还记得前两条消息吗？
+
+为了让答案可以验证，我们给模型换了一个非常简单的实现。它只数本次请求中 `role` 为 `user` 的消息，返回这个数字。模型本身不保存计数，也不需要 API Key。在仓库根目录运行下面的示例。
+
+```sh
+bun examples/quickstart/agent-runtime/Run.ts
+```
+
+```text
+Active agents: 2
+User messages in A, A, B: 1, 2, 1
+Active agents after closing A: 1
+User messages after resuming A: 3
+```
+
+B 从 1 开始，恢复后的 A 却从 3 继续。要解释这两件事，先看看 `App.launch` 和 `agents.create` 各自创建了什么。
+
+## 启动一次应用，创建两个 Agent
+
+```ts
+const graph = Plugin.mergeAll(memorySessionPersistencePlugin(), plugin())
+const host = yield* App.launch(graph)
+const agents = yield* host.registry.get(Agents)
+const llm = yield* host.registry.get(Llm)
+const selection = { model: Model.make({ providerId: "local", id: "counter" }) }
+const first = yield* agents.create(selection)
+const second = yield* agents.create(selection)
+```
+
+[plugin()](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/index.ts) 用 `Plugin.mergeAll` 组合了六个插件。把它们的 `Plugin.requires` 声明画出来，每一层的关系可以读成“上层依赖下层”。
+
+```text
+Agents
+├── SessionManager
+│   └── SessionPersistence
+└── AgentLoop
+    ├── Llm
+    ├── SystemPrompt
+    └── Tools
+```
+
+图里有七个服务。多出来的 `SessionPersistence` 由应用显式提供。这里选了内存存储，`SessionManager` 通过它创建或打开会话日志。如果希望日志写入磁盘，替换的是这条分支上的存储实现，调用 `agent.send()` 的代码可以保持原样。
+
+另一条分支负责执行。图里的 `Llm` 管理模型提供方，`SystemPrompt` 组装系统提示词，`Tools` 管理工具。`AgentLoop` 依赖这三项能力。两个 Agent 共用这份循环实现，每轮执行时各自传入会话。
+
+示例故意在创建两个 Agent **之后**才调用 `llm.registerProvider(selection.model.providerId, ...)`。为什么能成功？插件图要求 `Llm` 服务就绪，[Llm 的实现](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/Llm.ts)在实际请求时才按名称查找提供方。若一直没有注册 `local`，创建 Agent 仍能成功，发送消息时才会遇到 `Unknown provider: local`。
+
+## 一次 create 分配哪些状态？
+
+[Agents 插件](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/Agents.ts)激活时创建一张活动 Agent 表。调用 `agents.create(selection)` 时，它从 `SessionManager` 取得一个会话，为这个 Agent 创建独立的 Scope 和消息驱动器，再按会话 ID 登记 Agent。
+
+同一个 `Agents` 服务内，一个会话 ID 只能对应一个活动 Agent。创建过程通过 `Semaphore` 串行执行，避免两个并发调用同时通过重复检查。这个限制只约束创建过程，A 等待模型响应时，B 仍然可以处理消息。
+
+驱动器和循环之间的连接只有一个回调。下面是 `Agents.ts` 中传给 `makeAgentLoopDriver` 的函数。
+
+```ts
+(turn) => loop.runTurn({ ...limits, model, session, publisher, ...turn })
+```
+
+`model` 保存提供方和模型 ID，`limits` 包含可选的步数与输出上限。`publisher` 把执行事件发给该 Agent 的订阅者。`session` 决定这次读取和追加哪份历史。`turn` 则携带本轮输入、轮次 ID 和读取追加指令的方法。共享的循环每次都从参数取得会话，这就是 B 能从 1 开始的原因。
+
+## 一条消息怎样到达模型？
+
+以 A 的第二次 `send("two")` 为例。
+
+1. [AgentLoopDriver](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoopDriver.ts) 把输入提交到 A 的收件箱，目标是 `next-turn`。`send` 等待这次提交对应的结果。如果上一轮还没结束，新消息先排队。
+2. 轮到这条消息时，驱动器在 A 的 Scope 里启动一个 Effect Fiber，调用上面的回调。B 有自己的收件箱和驱动器。
+3. [AgentLoop.runTurn](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts) 把输入写入 A 的会话，用当前上下文构造请求。此时模型收到两条用户消息和上一轮的助手回复。计数模型只统计用户消息，所以返回 `2`。
+4. 驱动器把执行结果交还给对应的提交，等待中的 `send` 得到回复。
+
+这个分工也解释了 `send` 和 `steer` 的区别。前者安排下一轮，后者尝试把指令交给当前轮的下一步。没有正在接收指令的轮次时，`steer` 会失败。
+
+关于输入排队、撤回和中断的具体时序，见 [AgentLoopDriver 与 Inbox](/zh/docs/blog/agent-loop-driver)。
+
+## 关闭 A 后，为什么历史还在？
+
+`yield* first.dispose` 关闭的是 A 的 Scope。驱动器停止工作，尚未完成的提交会收到失败，Scope 上的清理函数将 A 从活动表移除。B 仍在表里。即使省略手动释放，创建者的 Scope 结束或 Agents 插件卸载时，也会触发回收。
+
+会话的生命周期由 [SessionManager](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Session.ts) 管理。它有自己的会话表。用原 ID 调用 `resume` 时，先查询已经打开的会话，找不到才通过持久化服务打开日志。
+
+```ts
+const resumed = yield* agents.create({ ...selection, sessionId: first.id })
+assert.notEqual(resumed, first)
+assert.equal(resumed.id, first.id)
+const reply = yield* resumed.send("four")
+assert.equal(reply, "3")
+```
+
+这里有三个独立的断言。Agent 对象换了，会话 ID 保持不变，模型收到了第三条用户消息。这个实验在同一个宿主内完成，命中的是已打开的会话。内存存储无法保证进程重启后仍能恢复历史。
+
+[运行时使用指南](/zh/docs/agent-runtime)展示了真实模型调用工具时的会话记录。下一篇让宿主进程退出，再从 [Session 日志](/zh/docs/blog/session)恢复一轮中断的工具调用。

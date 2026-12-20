@@ -8,20 +8,20 @@ import { HomeLayout } from "fumadocs-ui/layouts/home"
 const copy = {
   en: {
     description:
-      "An agent framework built for production with Effect. Compose plugins, manage service lifecycles, and integrate the Cordis ecosystem in one runtime.",
+      "A composable, Cordis-like agent framework built on Effect. Compose plugins, manage service lifecycles, and integrate the Cordis ecosystem in one runtime.",
     navigation: "Explore the framework",
     docs: "Guides and runnable examples",
-    api: "Service interfaces and internals",
-    blog: "Architecture and engineering insights",
+    api: "Service methods, options, and errors",
+    blog: "Building ETSC with Effect and Cordis",
     baseline: "Build commit"
   },
   zh: {
     description:
-      "基于 Effect、面向生产环境的 Agent 框架。在统一运行时中组合插件、管理服务生命周期，并接入 Cordis 生态。",
+      "基于 Effect、类 Cordis 的可组合 Agent 框架。在统一运行时中组合插件、管理服务生命周期，并接入 Cordis 生态。",
     navigation: "探索框架",
     docs: "使用指南与运行示例",
-    api: "服务接口与实现机制",
-    blog: "架构设计与工程实践",
+    api: "服务方法、参数与错误",
+    blog: "从零实现 ETSC 的设计与取舍",
     baseline: "构建版本"
   }
 }
@@ -57,8 +57,8 @@ function HomePage() {
           </p>
           <nav aria-label={text.navigation} className="mt-12 grid gap-4 sm:grid-cols-3">
             <Entry title="Docs" description={text.docs} slug="" />
-            <Entry title="API" description={text.api} slug="registry" />
-            <Entry title="Blog" description={text.blog} slug="why" />
+            <Entry title="API" description={text.api} slug="api" />
+            <Entry title="Blog" description={text.blog} slug="blog" />
           </nav>
           <p className="mt-12 text-xs text-fd-muted-foreground">
             {text.baseline}{" "}

@@ -2,7 +2,7 @@ import { useMDXComponents } from "@/components/mdx"
 import { localeOf } from "@/lib/i18n"
 import { baseOptions } from "@/lib/layout.shared"
 import { docs, source } from "@/lib/source"
-import { createFileRoute, notFound } from "@tanstack/react-router"
+import { createFileRoute, notFound, redirect } from "@tanstack/react-router"
 import { createServerFn } from "@tanstack/react-start"
 import { useFumadocsLoader } from "fumadocs-core/source/client"
 import { DocsLayout } from "fumadocs-ui/layouts/docs"
@@ -16,6 +16,14 @@ export const Route = createFileRoute("/{-$lang}/docs/$")({
   },
   loader: async ({ params }) => {
     const slugs = params._splat?.split("/").filter(Boolean) ?? []
+    const oldPath = slugs.join("/")
+    if (oldPath === "why" || oldPath === "architecture" || oldPath === "registry") {
+      throw redirect({
+        to: "/{-$lang}/docs/$",
+        params: { lang: params.lang, _splat: oldPath === "registry" ? "api/registry" : `blog/${oldPath}` },
+        replace: true
+      })
+    }
     const data = await serverLoader({ data: { slugs, lang: localeOf(params.lang) } })
     await docs.getPage(data.path)?.preload()
     return data
@@ -69,7 +77,12 @@ function Page() {
   const data = useFumadocsLoader(Route.useLoaderData())
 
   return (
-    <DocsLayout {...baseOptions(lang)} tree={data.pageTree}>
+    <DocsLayout
+      {...baseOptions(lang)}
+      links={[]}
+      tree={data.pageTree}
+      tabMode="top"
+    >
       <Suspense>
         <Content path={data.path} />
       </Suspense>

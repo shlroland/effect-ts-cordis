@@ -1,0 +1,109 @@
+---
+title: Plugin：如何描述一个可组合的插件
+description: 让笔记预览和保存工具共享同一份存储，从四个节点看懂插件图如何构建、校验与启动。
+---
+
+假设你给笔记助手加了一个预览面板。工具把内容写进 `Notes`，面板从 `Notes` 读取。两个模块单独运行时都能工作，放到一起，怎样保证面板读到的就是工具刚写入的内容？
+
+最直接的办法是创建一份存储，把它传给两个模块。但我们还想保留插件的生命周期。存储暂时退出时，两个模块都应该暂停使用它。换上新实现后，两边都应该重新初始化。
+
+[上一篇](/zh/docs/blog/context-registry)讲了运行时如何追踪服务绑定。这次我们往前走一步，看看在服务对象还没创建时，ETSC 怎样描述这两个模块的关系。
+
+## 先描述一个消费者
+
+预览只提供一个操作，读取键为 `greeting` 的笔记。这里额外放了一个计数器，帮助我们观察初始化函数什么时候执行。
+
+```ts
+const Preview = Plugin.service("example/preview")<{
+  readonly read: Effect.Effect<string | null, NotesError>
+}>()
+
+let activations = 0
+const PreviewLive = Plugin.effect(Preview, function*() {
+  const notes = yield* Notes
+  activations++
+  return { read: notes.get("greeting") }
+}).pipe(Plugin.requires([Notes]))
+```
+
+`Plugin.service` 创建一个带类型的服务标识。`Preview` 约定了调用方能读到什么。此刻还没有存储，也没有可用的预览实例。
+
+`Plugin.effect` 把初始化函数包装成一个延迟执行的 Effect，返回一张只有一个节点的插件图。`Plugin.requires` 补上这个节点需要等待的服务。翻开 [PluginNode 的定义](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Plugin/internal/graph.ts#L18-L38)，节点的核心只有三项。
+
+| 字段 | 预览节点中的值 | 运行时怎样使用 |
+| --- | --- | --- |
+| `requirements` | `[Notes]` | 判断依赖是否就绪，跟踪后续变化 |
+| `provides` | `[Preview]` | 确定把初始化结果注册到哪个服务名下 |
+| `effect` | 包装初始化函数的 Effect | 在每轮激活时执行，取得含 `read` 的对象 |
+
+这个结构也解释了 `Plugin.gen` 的用途。比如只想注册一条审计监听器，其他插件无需通过服务名取得它，就可以用 `Plugin.gen`。它仍有初始化逻辑和生命周期，`provides` 为空。
+
+## 两张图相加，为什么只有四个节点
+
+应用入口选择内存存储。预览模块需要 Notes，已有的 [NotesTools 插件](/zh/docs/services)还需要 Tools 来注册保存和读取工具。
+
+```ts
+const preview = PreviewLive.pipe(Plugin.provide(MemoryNotesLive))
+const toolbox = NotesToolsLive.pipe(Plugin.provide(Plugin.mergeAll(MemoryNotesLive, toolsPlugin())))
+const graph = Plugin.mergeAll(preview, toolbox)
+```
+
+`preview` 有两个节点，`toolbox` 有三个。两边都用了同一个 `MemoryNotesLive`。合并时，[concatNodes](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Plugin/internal/graph.ts#L150-L201) 按节点引用去重，最终留下四个节点。
+
+| 节点 | 等待 | 提供 |
+| --- | --- | --- |
+| `MemoryNotesLive` | 无 | `Notes` |
+| `toolsPlugin()` | 无 | `Tools` |
+| `PreviewLive` | `Notes` | `Preview` |
+| `NotesToolsLive` | `Notes`、`Tools` | `NotesTools` |
+
+这里有一个容易踩的坑。把同一个节点放进图里两次可以共享它。若两边分别构造一个新的 Notes 提供者，即使代码完全一样，合并时也会因为两个节点声明了相同的 `pluginKey` 而抛出 `DuplicateProvide`。如果目标是让两份存储各自独立，参阅[同名服务隔离](/zh/docs/blog/realms)。
+
+## 为什么同时需要 mergeAll 和 provide
+
+看[组合函数的实现](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Plugin/internal/core.ts#L181-L230)，两者都把节点合到一张图里。差别还体现在 TypeScript 如何描述合并后的依赖。
+
+- `mergeAll(a, b)` 把两张图并列组合，保留双方的环境需求。示例用它把存储和工具注册表放在一起。
+- `consumer.pipe(Plugin.provide(dependency))` 表达供需方向。类型上，从消费者的环境需求里扣掉提供方能满足的部分，再加上提供方自身的需求。两个节点仍各自保留生命周期。
+
+例如，预览原本需要 Notes。接入 `MemoryNotesLive` 后，外部无需再提供 Notes。但 `PreviewLive` 节点上的 `requirements` 仍然有 Notes，因为运行期间存储可能被撤销。
+
+这也是 `Plugin.requires` 要在合并前调用的原因。它修改的是单个节点的等待条件。在多节点图上调用会抛出 `InvalidRequirement`。合并时若发现两个节点互相等待，还会在启动前抛出 `CircularDependency`。
+
+## 启动后验证共享存储
+
+在仓库根目录运行，无需模型密钥。
+
+```sh
+bun examples/quickstart/plugin/Run.ts
+```
+
+```text
+Before launch: 4 nodes, 0 preview activations
+Preview: hello etsc
+```
+
+第一行在 `App.launch` 之前打印。图已经可以检查，预览初始化函数还没运行。启动后，示例先确认预览读到 `null`，再通过工具写入，最后从预览读取同一个键。
+
+```ts
+const program = Effect.scoped(Effect.gen(function*() {
+  assert.equal(graph.nodes.length, 4)
+  assert.equal(activations, 0)
+  yield* Console.log("Before launch:", graph.nodes.length, "nodes,", activations, "preview activations")
+
+  const { registry } = yield* App.launch(graph)
+  const names = yield* registry.get(NotesTools)
+  const tools = yield* registry.get(Tools)
+  const view = yield* registry.get(Preview)
+  assert.equal(activations, 1)
+  assert.equal(yield* view.read, null)
+  yield* tools.execute(names.save, { key: "greeting", text: "hello etsc" })
+  const text = yield* view.read
+  assert.equal(text, "hello etsc")
+  yield* Console.log("Preview:", text)
+}))
+```
+
+预览和保存工具没有互相调用。应用把同一个提供者节点接到两条依赖路径上，两个消费者激活时就拿到了同一份存储。如果以后换成文件存储，修改组合处的选择即可。
+
+上面手写了等待列表。下一篇看 [Bun Plugin 如何从 `yield*` 推导插件依赖](/zh/docs/blog/bun-plugin)，以及条件分支怎样影响预览插件的启动。想把同样的写法用到 Agent 上，可以参阅[组合插件指南](/zh/docs/plugin-graphs)。

@@ -1,0 +1,96 @@
+---
+title: How does MountSettings handle configuration inheritance and service isolation?
+description: Mount two Notes plugins in one Registry and trace how settings reach each plugin and how consumers find the right service.
+---
+
+Two agents use Notes. Every note should end with `!`, but each agent adds its own prefix, either `A:` or `B:`.
+
+Can different prefixes stop B from overwriting A’s notes? Have both agents save a note under `greeting`, then read it back from A after B finishes. If both agents use the same store, A sees B’s last write.
+
+**Configuration determines how Notes formats a note. The service binding determines which Notes implementation a caller gets.**
+
+## Deriving a context in Cordis
+
+In the [original Cordis Context](https://github.com/cordiverse/cordis/blob/bea04dec3a50c4f90e89de348c96b57725a13840/packages/core/src/context.ts#L53-L75), `ctx.extend(meta)` derives a context through the prototype chain. A child can override some properties and still look up the rest on its ancestors. Two operations build on this mechanism.
+
+- `ctx.intercept(name, config)` derives a configuration table and records a service’s configuration there. The service can walk the prototype chain to read successive layers.
+- `ctx.isolate(name, label)` derives an isolation table and selects a label for one service. Cordis creates a fresh symbol if you omit the label.
+
+Two branches can isolate Notes while sharing a logger. Native ETSC plugins receive dependencies through Effect. To support the same per-service choices, the runtime needs to locate dependencies before running a plugin and expose configuration while it runs.
+
+## One mount, two maps
+
+[MountSettings](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/engine/MountSettings/internal/core.ts) holds two Effect `HashMap` values. Both use the same key, `Notes.pluginKey`. The entry in `interceptMap` holds configuration fragments in insertion order. The entry in `isolateMap` selects a realm.
+
+```ts
+const key = Notes.pluginKey
+const defaults = MountSettings.intercept(MountSettings.make(), key, {
+  prefix: "Default:",
+  suffix: "!"
+})
+const settingsA = MountSettings.intercept(MountSettings.isolate(defaults, key), key, { prefix: "A:" })
+const settingsB = MountSettings.intercept(MountSettings.isolate(defaults, key), key, { prefix: "B:" })
+```
+
+When deriving A, `isolate` updates the realm selection and reuses the configuration map. Then `intercept` appends a fragment and keeps the selected realm. Both return new settings, so B can start from the original defaults.
+
+| Settings | Resolved prefix | Resolved suffix | Notes realm |
+| --- | --- | --- | --- |
+| `defaults` | `Default:` | `!` | Default realm |
+| `settingsA` | `A:` | `!` | First symbol |
+| `settingsB` | `B:` | `!` | Second symbol |
+
+Inheritance happens **when you derive settings**. The `parent` option in [Instance.use](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/engine/Instance/internal/use.ts) controls disposal. If you mount a child graph separately and omit `settings`, it starts with empty settings even when you pass a parent. Pass `settings: settingsA` to reuse A’s configuration and service selections.
+
+## Why does the suffix survive?
+
+During initialization, the [load function](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/engine/Instance/internal/load.ts) uses `Effect.provideService` to supply a [ServiceConfig](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/engine/ServiceConfig/internal/core.ts) bound to the current mount. Notes reads and validates its configuration with Schema.
+
+```ts
+const configs = yield* ServiceConfig.ServiceConfig
+const settings = yield* Schema.decodeUnknownEffect(Settings)(yield* configs.get(Notes.pluginKey))
+```
+
+When Notes calls `get`, `resolveConfig` merges the fragments in order with `Object.assign`. A’s second fragment only supplies `prefix`, leaving the original `suffix` intact.
+
+The merge is shallow. If you nest both fields under `format`, a later fragment of `{ format: { prefix: "A:" } }` replaces the entire `format` object. Merge the nested fields explicitly to keep the suffix.
+
+## How does a consumer find its provider?
+
+Suppose A also mounts NotesTools, which requires Notes. Two operations must agree on the realm.
+
+1. **Register Notes.** Once the plugin returns its implementation, `load` calls `realmFor(settingsA, key)` and passes the result to `registry.provide`. The Registry identifies the binding by service key and realm.
+2. **Activate NotesTools.** The runtime [checks dependencies and takes a snapshot](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/engine/Instance/internal/committed.ts) using the consumer’s settings. Once the dependencies are ready, it injects the selected implementation into Effect. The plugin only needs to write `yield* Notes`.
+
+Calling `isolate(defaults, key)` again for a separate NotesTools mount creates a third symbol. Even with A and B active, the consumer stays `Pending` because no one provides Notes in that third realm. Reuse `settingsA` or give both mounts the same explicit label to connect the consumer to A.
+
+## Test isolation with a single key
+
+The [complete example](/docs/services-events-config) provides `Registry.layer` once. Two independent calls to `App.launch` would create separate registries, so different results would tell us nothing about realms. The example’s `mount` helper calls `Instance.use`, waits for the child to become active and uses `Effect.acquireRelease` to dispose of the mount on exit.
+
+```ts
+yield* mount("notes-a", settingsA)
+yield* mount("notes-b", settingsB)
+const notesA = yield* registry.get(Notes, MountSettings.realmFor(settingsA, key))
+const notesB = yield* registry.get(Notes, MountSettings.realmFor(settingsB, key))
+
+yield* notesA.save("greeting", "hello")
+yield* notesB.save("greeting", "world")
+yield* Console.log(yield* notesA.get("greeting"))
+yield* Console.log(yield* notesB.get("greeting"))
+```
+
+Run the example from the repository root.
+
+```sh
+bun examples/quickstart/config/Run.ts
+```
+
+```text
+A:hello!
+B:world!
+```
+
+Both exclamation marks show that the suffix survived. The crucial observation is that A still reads `hello` after B writes. Each initialization created its own `Ref`, and the two realms let callers reach them independently.
+
+Try removing both `isolate` calls while keeping the prefix overrides. Both providers now compete for the same slot in the default realm, and the Registry rejects the second registration. Conversely, keep the realms separate and have both plugins write to the same file. They can still overwrite each other’s data. **Realms isolate service bindings.** Data isolation also depends on which file or database each implementation opens.

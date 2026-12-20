@@ -1,0 +1,79 @@
+---
+title: Effect quick reference
+description: Find common Effect v4 operations in ETSC by task, from composition to resource management.
+---
+
+Import `Effect` from `effect`. This list includes values you can yield directly, such as `Effect.void` and `Effect.scope`. For an introduction to `Effect<A, E, R>`, read [How a plugin runs](/docs/blog/effect).
+
+## What does the callback return?
+
+- A plain value calls for `map`, as in `notes.get(key).pipe(Effect.map(text => text ?? ""))`.
+- Another effect calls for `flatMap`, as in `notes.get(key).pipe(Effect.flatMap(text => Console.log(text)))`.
+- To log and keep the original value, use `notes.get(key).pipe(Effect.tap(text => Console.log(text)))`.
+
+The [save note tool](/docs/tools) handles both outcomes. `as` replaces a success with `"saved"`. `mapError` translates a storage failure into a tool error. A failed write still fails the call.
+
+```ts
+notes.save(key, text).pipe(
+  Effect.as("saved"),
+  Effect.mapError(() => new ToolError({ message: "Could not save note" }))
+)
+```
+
+## Reading the counts
+
+Counts refer to ETSC commit `710c468` with Effect 4.1.4. They count `Effect.xxx` property access expressions in the TypeScript syntax trees of `packages/*/src/**/*.ts`, excluding comments, type references, examples, and separate test directories. They measure source references, not runtime frequency. The Cordis bridge accounts for 40 of the 43 references to `runSync`. Inside a plugin, normally use `yield*` and let the surrounding runtime execute the work.
+
+## Construct an effect
+
+| Effect | Count | Usage |
+| --- | ---: | --- |
+| `gen` | 89 | Sequence steps in a generator. `yield*` extracts a success or propagates failure. |
+| `fnUntraced` | 66 | Define a reusable generator function. Use `Effect.fn("name")` for named tracing. |
+| `sync` | 58 | Defer a synchronous function. A throw becomes a defect. |
+| `try` | 28 | Wrap a throwing operation and map the exception to a typed failure with `catch`. |
+| `void` | 26 | An existing successful effect with no value. Useful when a check passes. |
+| `suspend` | 24 | Choose an effect at execution time, for example after reading mutable state. |
+| `succeed` | 22 | Lift an existing value. The argument is evaluated immediately. |
+| `tryPromise` | 8 | Defer a Promise API and turn rejection into a typed failure. |
+| `promise` | 7 | Wrap a Promise expected to succeed. Rejection becomes a defect. |
+
+## Compose and transform
+
+| Effect | Count | Usage |
+| --- | ---: | --- |
+| `map` | 18 | Transform a success with a pure function, such as a map lookup. |
+| `flatMap` | 18 | Choose and run the next effect from a success. |
+| `andThen` | 18 | Sequence operations and keep the second result. Pass a fixed next effect directly. |
+| `forEach` | 10 | Run an effect per item, sequentially by default. |
+| `tap` | 9 | Run an extra operation and keep the original value on success. Failures still propagate. |
+
+## Failures and exits
+
+| Effect | Count | Usage |
+| --- | ---: | --- |
+| `mapError` | 51 | Translate a typed error. The effect still fails. |
+| `fail` | 19 | Fail with a supplied error, for example to reject a reserved key. |
+| `exit` | 13 | Capture the outcome as an Exit to inspect success or failure. |
+| `catch` | 7 | Recover from typed errors with another effect. Use `catchTag` for a specific tag. |
+| `onExit` | 7 | Run cleanup with the Exit on success, failure, or interruption. |
+
+## Dependencies and lifetimes
+
+| Effect | Count | Usage |
+| --- | ---: | --- |
+| `provideService` | 19 | Supply one service implementation to a computation. |
+| `scope` | 9 | Read the current Scope for operations that need an explicit lifetime. |
+| `provide` | 9 | Supply dependencies with a Layer or Context. |
+| `forkIn` | 8 | Start a Fiber in a given Scope. Closing the Scope interrupts unfinished work. |
+| `acquireRelease` | 7 | After successful acquisition, register cleanup in the current Scope. |
+| `scoped` | 3 | Create a local Scope and close it when the computation exits. |
+
+## Execution and interruption
+
+| Effect | Count | Usage |
+| --- | ---: | --- |
+| `runSync` | 43 | Execute at a synchronous boundary. Throws if execution needs to wait asynchronously. |
+| `uninterruptible` | 23 | Defer interruption during a short state change. Long waits can delay shutdown. |
+| `runPromise` | 12 | Run an effect at the application boundary. Failure rejects the Promise. |
+| `uninterruptibleMask` | 7 | Protect critical steps and use `restore` to reinstate the previous interruptibility. |

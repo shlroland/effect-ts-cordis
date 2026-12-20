@@ -1,0 +1,75 @@
+---
+title: Why use Effect for a Cordis plugin system and a DSH-style agent?
+description: Follow an agent tool from its schema to a running conversation. See how Effect handles type inference, plugin cleanup, model streams, retries, and cancellation.
+---
+
+The business logic of a tool that converts text to uppercase fits in one line, `text.toUpperCase()`. Most of the work is deciding what happens around that line. What if the model passes a number? When should the plugin remove the tool? If a user stops the agent halfway through a reply, how much of that reply should the next turn see?
+
+ETSC uses Effect-TS (Effect) because its TypeScript tools work together across those decisions. **TypeScript can infer which services an operation needs and how it can fail. Input validation, resource management, streaming, and cancellation all share Effect's types and execution model.** The plugin author can define validation and cleanup alongside the tool. The agent author can then decide when to call it and what the model should see afterward.
+
+## One schema gives the tool its types
+
+Here is the registration from the repository's `uppercase` plugin, extracted as a standalone Effect. Look at `text` in the handler, then trace back to where TypeScript learned it was a string. [Complete plugin](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/test/agent/profile/Uppercase.ts)
+
+```ts
+import { Tools } from "@etsc/agent-runtime"
+import { Effect, Schema } from "effect"
+
+const input = Schema.Struct({ text: Schema.String }).pipe(
+  Schema.toStandardSchemaV1,
+  Schema.toStandardJSONSchemaV1
+)
+
+const registerUppercase = Effect.gen(function*() {
+  const tools = yield* Tools
+  yield* tools.register({
+    name: "uppercase",
+    description: "Convert text to uppercase",
+    inputSchema: input,
+    run: ({ text }) => Effect.succeed(text.toUpperCase())
+  })
+})
+```
+
+Three consumers use the same schema. TypeScript infers the handler's argument type. The model receives a JSON Schema describing the input. The runtime validates the value the model sends back. Change the field to a number and leave `toUpperCase()` in place, and the compiler flags the method call. Keep the string schema and let the model send a number, and the registry reports an input error before the handler runs. [Tool validation tests](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/test/agent/tools.test.ts#L9-L72)
+
+Inference also works across function calls. A TypeScript `Promise<string>` describes the value a successful call produces. Effect's `Effect<A, E, R>` also describes expected errors and required services. TypeScript infers all three parameters of `registerUppercase` from the two `yield*` expressions, without a return type annotation. [The Effect type in v4](https://effect.website/docs/v4/getting-started/the-effect-type)
+
+| Type parameter | Inferred for this Effect | What the caller learns |
+| --- | --- | --- |
+| `A`, success value | `void` | This operation registers the tool. The handler returns a string when the tool runs. |
+| `E`, expected error | `ToolError` | The caller can handle a duplicate registration or another expected failure, or propagate it. |
+| `R`, required environment | The `Tools` service and `Scope.Scope` | Registration needs a tool registry and a scope that owns the registration. |
+
+The type changes as you compose the program. Wrap `registerUppercase` in `Effect.scoped` and that wrapper supplies the scope, leaving only the `Tools` requirement. The lifetime you choose matters. A plugin puts registration in the scope of **the current activation**. Give the registration statement its own short-lived scope and the new tool is removed as soon as that statement finishes. [Registration and cleanup](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/packages/agent-runtime/src/Tools.ts#L302-L327)
+
+## How Effect supports two ideas from Cordis
+
+The Cordis paper describes two relationships between a plugin and its host. With **revertible effects**, a plugin can withdraw the tools and listeners it registered with the host when it unloads. With **reactive dependencies**, the services it requires determine when it can run. For `uppercase`, adding and removing the tool is a revertible effect. Waiting for the tool registry to become available is a reactive dependency. [Cordis paper](https://arxiv.org/abs/2608.25512)
+
+**A library can own both registration and cleanup.** ETSC implements `tools.register` with Effect's `acquireRelease`. Successful registration adds the corresponding removal action to the scope. The plugin author registers the tool once. When the host unloads the plugin and closes its scope, Effect runs the registered cleanup and waits for it to finish. In the test, `uppercase` is callable while its plugin is loaded, and the tool list is empty after unloading it. The same pattern pairs opening a connection with closing it, or subscribing to an event with unsubscribing. [Effect scopes](https://effect.website/docs/v4/resource-management/scope) · [Plugin unloading test](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/test/agent/tools.test.ts#L9-L30)
+
+**The compiler and the host each handle part of a reactive dependency.** Effect's `Context` gives a service a typed identifier, and a `Layer` can supply an implementation to a program that uses it. Cordis also cares whether the implementation is available *right now*. The plugin calls `Plugin.requires(Tools)` to give the runtime the identifier it should watch. ETSC's registry tracks registrations and withdrawals so dependent plugins can wait, unload, or reactivate. The same `Tools` identifier tells TypeScript which methods the author can call and tells the host which service to wait for. [Plugin dependency type checks](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/test/engine/plugin-cover-types.ts#L24-L69) · [Instance lifecycle](/docs/lifecycle)
+
+## What Effect brings to an agent turn
+
+DeepSeek Harness (DSH) packages model adapters, tools, sessions, and the `AgentLoop` that drives a conversation as Cordis plugins. ETSC can load tested DSH plugins through its compatibility layer. It also has a native AgentLoop written in Effect. Follow one request through that loop to see what the agent author can reuse. [DSH architecture](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/docs/blog/architecture.md) · [Running the upstream DSH loop](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/examples/mixed-runtime/Dsh.ts)
+
+**Model clients are reusable.** The DeepSeek example reads credentials with `Config.Redacted`, supplies an HTTP client with `FetchHttpClient.layer`, and calls the Responses API through `@effect/ai-openai`. The native AgentLoop requests a model through its `Llm` service, which uses the `LanguageModel` interface from `effect/ai`. Tests substitute a local model built with `LanguageModel.make`, so the same loop can exercise both valid and invalid tool calls. The call with `"hello"` receives `HELLO`. The one with a number receives a validation error. The next model request carries both results, each with its original call ID. [DeepSeek adapter](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/examples/chatbot/DeepSeek.ts) · [Full turn test](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/test/agent/agent-loop.test.ts#L121-L172)
+
+You can add a timeout and tracing at the call site. Apply `Effect.timeout("10 seconds")` to `llm.generate(request)` and TypeScript widens the error type from `LlmError` to `LlmError | TimeoutError`. Add `Effect.withSpan("agent.model")` and a configured tracer can record how long the call took. The model adapter still has one job, sending the request.
+
+**Retrying a model request depends on how far it got.** Effect's `Stream` lets the loop consume text fragments and tool calls as they arrive. `Effect.catchTag` handles `LlmError` specifically, and Effect supplies composable timeout and retry tools through `Effect.timeout` and `Schedule`. ETSC uses the progress of the stream to decide when a retry is appropriate. Once the loop has received text or reasoning content, or accepted a tool call, it propagates a request failure. Before that point, an error hook can request a retry. Replaying a request after the user has seen half a sentence or a tool call has been accepted risks duplicating output or work. [Stream handling and retry conditions](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/packages/agent-runtime/src/AgentLoop.ts#L156-L196)
+
+**A user can stop one turn.** An Effect fiber is a task that can be interrupted and awaited. The driver matches the turn ID, interrupts that turn's fiber, and waits for it to settle. In `Effect.onExit`, the native loop checks how the task ended and records the text already shown to the user along with an interruption marker. A test pauses the model after it emits `Partial reply`, queues another user message, then cancels the active turn. The next request sees the partial reply in its history. A late cancellation for the old turn leaves the new reply running. [Turn cancellation test](https://github.com/shlroland/effect-ts-cordis/blob/6cfe714cea58031e3150f2749f741efe69ebbda2/test/agent/agent-loop.test.ts#L329-L409)
+
+Run the type checker and the local-model tests from the repository root to verify the tool's type constraints, input validation, and turn cancellation. These tests run without an API key.
+
+```sh
+bun run check-types
+bun test test/agent/tools.test.ts test/agent/llm.test.ts test/agent/agent-loop.test.ts
+```
+
+For a plugin author, changing one tool definition updates the types the compiler checks, the input description the model sees, and the validation the handler relies on. For an agent author, reusing Effect's clients, streams, and concurrency tools leaves room for the decisions users actually experience, such as when a request can be retried and what happens to the unfinished sentence in their conversation.
+
+Next, [follow a plugin from startup to cleanup](/docs/blog/effect).

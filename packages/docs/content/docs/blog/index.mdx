@@ -1,0 +1,22 @@
+---
+title: Building ETSC
+description: How Effect, Cordis, and DSH shaped a composable agent framework.
+---
+
+What happens to a tool when its plugin unloads? Answering that question takes us from resource cleanup to the model request that advertised the tool.
+
+1. [Effect foundations](/docs/blog/why). Which parts of a plugin runtime can we reuse from Effect? Then [follow a plugin through execution](/docs/blog/effect). See [how Scope runs cleanup](/docs/blog/scope).
+2. [Cordis semantics](/docs/blog/architecture). [What makes a plugin composable?](/docs/blog/plugin) How does the [Bun plugin](/docs/blog/bun-plugin) infer requirements from types? [How does Instance manage the lifecycle?](/docs/blog/instance) Explore [event dispatch](/docs/blog/events), [Context and Registry](/docs/blog/context-registry), [unload order](/docs/blog/unload) and [configuration inheritance and service isolation with MountSettings](/docs/blog/realms).
+3. [Bridging Cordis](/docs/blog/bridge). How does a native consumer notice that a Cordis service disappeared?
+4. [Agent Runtime](/docs/blog/agent-runtime). How do agents share a plugin graph while keeping separate sessions? How does a [session](/docs/blog/session) recover interrupted calls? How does [Session Persistence](/docs/blog/session-persistence) handle an unfinished write? How does [context compaction](/docs/blog/context-compaction) preserve the original history? How do [AgentLoopDriver and Inbox](/docs/blog/agent-loop-driver) handle steering and cancellation? [AgentLoop](/docs/blog/agent-loop). When can a tool start, and when is it safe to retry? What happens to [tool snapshots](/docs/blog/tool-snapshots) during a reload? How can a new window use [Agent Headless](/docs/blog/agent-headless) to take over a pending approval?
+5. [Mixing DSH and native plugins](/docs/blog/mixed-runtime). How can two kinds of tools share one loop?
+6. [Loader and Profile](/docs/blog/loader-profile). Which plugins need a new mount when configuration changes? How does [ModuleCache](/docs/blog/module-cache) find the entries affected by a shared source edit? How does [AppBoot](/docs/blog/app-boot) decide when the application is ready?
+7. [DSH Headless](/docs/blog/dsh-headless). How does ETSC run the official plugins and collect a task result? Next, see how the [DSH SDK](/docs/blog/dsh-sdk) delivers tool results to an application and restores a Session after a restart. How does an editor use [DSH ACP](/docs/blog/dsh-acp) to show tool progress, resume a Session, and cancel a task? How can [DSH Web](/docs/blog/dsh-web) use the same interface with DSH and ETSC Agents?
+
+## Why this design
+
+Effect provides a ready-made, mature TypeScript toolkit with a consistent design. It covers dependency injection, resource management, concurrency, error handling, retries, configuration, and observability. ETSC can reuse these mechanisms and focus development on its plugin system and agent capabilities, reducing the cost of rebuilding infrastructure.
+
+These tools share common type conventions and composition rules. This reduces the integration work and maintenance burden of assembling separate libraries. Developers do not need to define new conventions for error propagation, task cancellation, and resource cleanup in every module.
+
+This consistency also supports AI-assisted development. Explicit types, consistent APIs, and reusable implementation patterns help AI understand the code, follow existing conventions, and check changes through type checking.

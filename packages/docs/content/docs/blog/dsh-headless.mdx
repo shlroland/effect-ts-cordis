@@ -1,0 +1,113 @@
+---
+title: How does DSH Headless run a task on ETSC?
+description: Trace two CLI invocations through argument parsing, readiness, Agent execution, and exit handling.
+---
+
+Two invocations of the same launcher exit with code 0. One prints help. The other sends a question to a model and returns an answer. The help command never even provides `headlessStartup`, a service the launcher marks as required. Why does it succeed?
+
+The [AppBoot experiment](/docs/blog/app-boot) used a small plugin to request an exit. This time we'll load the published DSH Base and Headless bundles and see where the two paths diverge.
+
+## Run both commands
+
+From the repository root, install the two pinned bundles in a temporary directory. Installation needs network access. The test supplies model responses locally and needs no API key.
+
+```sh
+headless_dir="$(mktemp -d)"
+(cd "$headless_dir" && bun add --exact @deepseek-ai/dsh-base@0.2.3-alpha.4 @deepseek-ai/dsh-headless@0.2.3-alpha.4)
+anchor="$headless_dir/package.json"
+bun test/compat/dsh/headless.ts "$anchor"
+```
+
+```text
+headless displayed help, resolved the CLI task and directory grant, and completed a model turn
+```
+
+The [test script](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/compat/dsh/headless.ts) starts two child processes, one with `--help` and one with `--json --add-dir <directory> "What is the headless startup probe?"`. Both use a temporary workspace and `DSH_HOME`. Both point `DEEPSEEK_BASE_URL` at the same local HTTP server, so its request log tells us which invocation reached the model.
+
+## What does ETSC supply?
+
+The [launcher](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-headless/Run.ts) consumes only the first argument, `anchor`. It forwards everything else to `bootDsh`.
+
+```ts
+const { awaitExit } = yield* bootDsh({
+  profileDir: join(import.meta.dir, "profile"),
+  name: "headless",
+  installAnchor,
+  args,
+  requiredServices: ["headlessStartup"]
+})
+return yield* awaitExit
+```
+
+Three directories matter here. The repository's [Profile](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-headless/profile/package.json) lists Base and Headless in load order. The Loader resolves packages relative to `installAnchor`, the temporary installation's `package.json`. The child process runs the task in a separate working directory.
+
+The [local patch](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-headless/profile/cordis.patch.yml) disables `ptc-runtime`. This optional tool runtime imports Node's `stripTypeScriptTypes`, which the example's Bun environment lacks. The Profile changes which plugins mount while leaving the published packages intact.
+
+[bootDsh](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/app-boot/src/DshBoot.ts) exposes `cmdlineArgs.get()`, `loader.await()`, and `appExit(code)` through the [Cordis bridge](/docs/blog/bridge). You can follow the plugin code below in `$headless_dir/node_modules/@deepseek-ai/dsh-headless`.
+
+## Why can help exit early?
+
+The official package's `src/startup.ts` reads arguments from `cmdlineArgs`. On `--help`, the parser prints usage and requests an exit. The plugin skips registration of `headlessStartup`. The host already has an explicit exit code and can stop waiting for readiness.
+
+The launcher preserves that code during startup with this handler.
+
+```ts
+Effect.catchTag("DshStartupExit", ({ code }) => Effect.succeed(code))
+```
+
+Only `DshStartupExit` takes this path. A missing required service without an exit request still triggers `DshStartupError`. The test checks for `Usage: dsh --profile headless`, exit code 0, and zero model requests.
+
+## How do two plugins share one command line?
+
+On the second invocation, `headless-startup` parses the task and options and publishes them as the `headlessStartup` service. The following excerpt comes from the bundle's `cordis.patch.yml`.
+
+```yaml
+- id: headless-runner
+  name: '@deepseek-ai/dsh-headless'
+  inject: [headlessStartup]
+  config:
+    task: !!js ctx.headlessStartup.task
+    sessionId: !!js ctx.headlessStartup.sessionId
+    json: !!js ctx.headlessStartup.json
+```
+
+The runner gets the task, Session ID, and output mode from configuration. The same patch passes `headlessStartup.additionalWritableRoots` to `sandbox-policy`. One parse supplies both the task for the Agent and the directory grants for the workspace. The test passes an extra directory. Verifying write access would require a separate operation.
+
+There is a timing problem here. The host waits for plugin initialization before announcing readiness, while the runner needs readiness before submitting work. In the package's `src/index.ts`, `apply` starts `void run(...)` and returns. The asynchronous `run` waits on `ctx.get('loader')?.await()`, leaving the host free to finish mounting and wake the runner.
+
+## Why check again after the Agent goes idle?
+
+This Profile uses the official DSH Agent services. The runner records `agent.session.seq` before submitting a user message through `agent.followup`. It derives the answer and stop reason from Session events for this run, keeping older answers out of the result when resuming a Session.
+
+Suppose a child Agent delivers a result just after its parent goes idle. That result can wake the parent. Printing the answer as soon as `whenIdle()` resolves could leave the child's work out of the response. The official runner handles this case with a loop.
+
+```ts
+while (true) {
+  await agent.whenIdle()
+  const idleSeq = agent.session.seq
+  if (!await subagents?.waitForTreeWork(agent)
+    && agent.status === 'idle' && agent.session.seq === idleSeq) break
+}
+```
+
+Even if the parent becomes busy and returns to `idle` during the wait, the changed sequence number reveals the extra work. Once the loop ends, the runner awaits `sessions.flush(agent.session)`, writes the result, and requests an exit. The host receives the code through `awaitExit` and unmounts plugins when it leaves `Effect.scoped`.
+
+## How do we verify the model request?
+
+The local server records requests to `/v1/messages` and sends simulated streaming events. The test checks the request body for the original question, parses stdout one line at a time, and checks these fields on the `final` event.
+
+```json
+{
+  "type": "final",
+  "text": "The headless startup probe worked.",
+  "reason": { "kind": "completed" }
+}
+```
+
+This exercises the round trip from CLI arguments to an HTTP request and from a streamed response to the Session result. To use DeepSeek directly, set `DEEPSEEK_API_KEY` in the same shell and run the command below. It uses the current directory as its workspace and can incur model charges.
+
+```sh
+bun examples/dsh-headless/Run.ts "$anchor" --json "Reply with hello"
+```
+
+Next, see how the [DSH SDK](/docs/blog/dsh-sdk) delivers tool results to an application and restores a Session after a restart.

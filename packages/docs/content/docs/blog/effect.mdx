@@ -1,0 +1,75 @@
+---
+title: What is Effect? Follow a plugin from startup to cleanup
+description: Read and write a note to explore lazy execution, success values, errors, dependencies, and resource lifetimes.
+---
+
+Suppose you define `const read = notes.get("greeting")` before saving a note. Will running the same `read` a second time pick up the new text?
+
+With ETSC's in-memory notes plugin, it will. **An Effect describes a computation.** Here `read` holds the steps for a lookup. The lookup happens when those steps run.
+
+## One read, two results
+
+Run this fragment inside an `Effect.gen` generator with a fresh in-memory Notes service.
+
+```ts
+const read = notes.get("greeting")
+const before = yield* read
+yield* notes.save("greeting", "hello etsc")
+const after = yield* read
+```
+
+The first `yield* read` produces `null`. The second produces `"hello etsc"`. The value saved in `before` remains `null`. The whole plugin fits in a few lines.
+
+```ts title="examples/quickstart/services/MemoryNotes.ts"
+import { Plugin } from "@etsc/core"
+import { Effect, Ref } from "effect"
+import { Notes } from "./Notes.ts"
+
+export const MemoryNotesLive = Plugin.effect(Notes, function*() {
+  const entries = yield* Ref.make<ReadonlyMap<string, string>>(new Map())
+  return Notes.of({
+    save: (key, text) => Ref.update(entries, (current) => new Map(current).set(key, text)),
+    get: (key) => Ref.get(entries).pipe(Effect.map((current) => current.get(key) ?? null))
+  })
+})
+```
+
+`Plugin.effect` describes the work to do on activation. At that point `Ref.make` allocates a mutable reference shared by `save` and `get`. Each time `read` runs, `Ref.get` retrieves the current Map and `Effect.map` looks up the key. A write uses `Ref.update` to replace the Map with a copy containing the new note.
+
+Read `yield*` as “run this step in the current computation and give me its success value.” A failed read stops the normal sequence before the write. At the application boundary, `Effect.runPromise(program)` starts the whole program.
+
+## What the caller needs to know
+
+The three parameters of `Effect.Effect<A, E, R>` answer different questions. Compare the Notes read contract with tool registration.
+
+| Parameter | `notes.get(key)` | `tools.register(tool)` |
+| --- | --- | --- |
+| A, success | A string or `null` for a missing key | `void` once registered |
+| E, expected failure | `NotesError` from the storage contract | `ToolError` for an invalid definition, for example |
+| R, remaining requirements | Defaults to `never` once you have Notes | `Scope.Scope` to register cleanup |
+
+A missing key is a successful lookup. A storage failure takes the error path. The in-memory implementation never needs to raise `NotesError`, but callers can handle it according to the contract and keep that logic when switching to file storage.
+
+## Why the tool disappears but the note survives
+
+Run the [tools example](/docs/tools) from the repository root. It needs no model credentials.
+
+```sh
+bun examples/quickstart/tools/Run.ts
+```
+
+```text
+Registered: save_note
+Empty key rejected
+Reserved key
+Read-only mode
+Write: saved
+Unknown tool: save_note
+Old snapshot rejected
+```
+
+Between `Write: saved` and `Unknown tool`, the example leaves the inner `Effect.scoped` block that owns tool registration. `Tools.register` uses `Effect.acquireRelease` to attach a removal function to that Scope. Closing it runs the function. Even an old snapshot can no longer invoke the tool.
+
+The outer application still owns the in-memory plugin. The example reads the note again and asserts that the value is still `"hello etsc"`. Unregistering the tool withdraws access to the operation. Undoing a write would require a separate storage operation.
+
+Continue with [Scope and resource management](/docs/blog/scope) or look up an operation in the [Effect quick reference](/docs/api/effect).

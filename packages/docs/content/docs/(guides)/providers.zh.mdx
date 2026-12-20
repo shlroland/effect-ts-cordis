@@ -1,0 +1,126 @@
+---
+title: 模型与 Provider
+description: 注册 DeepSeek Provider，直接调用模型，并比较完整响应、流式输出和 Agent 对话。
+---
+
+仓库示例用 `Model.Ref` 指定模型。`providerId` 选择已注册的工厂，`id` 指定要请求的模型。为了和示例里的 `Model` 服务区分，这里把运行时的 `Model` 导入为 `RuntimeModel`。
+
+如果 Agent 没有回复，可以先绕开会话和工具，直接向模型发送一句话。下面的示例复用快速开始的 DeepSeek 配置，分别读取完整响应和流式输出。
+
+## 先验证模型连接
+
+在仓库根目录执行 `bun install`，按[快速开始的配置说明](/zh/docs/quickstart)设置 `DEEPSEEK_API_KEY`。示例还读取两个可选变量。`DEEPSEEK_BASE_URL` 默认为 `https://api.deepseek.com`，`DEEPSEEK_MODEL` 默认为 `deepseek-flash`。这里的地址是基础地址，客户端会追加 `/responses`。
+
+每条命令都会发起一次真实模型请求。先运行第一条，再按需测试流式响应。
+
+```sh
+bun examples/quickstart/provider/Run.ts
+bun examples/quickstart/provider/Run.ts --stream
+```
+
+两次请求都要求模型只回复 `hello`。第一条在取得完整响应后打印文本，第二条收到文本增量就写入终端。回复很短时，两次输出看起来可能完全相同。
+
+## 注册一个 Provider
+
+[组合插件](/zh/docs/plugin-graphs)中的 `ModelLive` 把客户端配置、Provider 注册和默认模型选择放在一起。本章直接复用这个文件。
+
+```ts title="examples/quickstart/plugins/Model.ts"
+import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
+import { Llm, Model as RuntimeModel } from "@etsc/agent-runtime"
+import { Plugin } from "@etsc/core"
+import { Config, Effect } from "effect"
+import { FetchHttpClient } from "effect/http"
+
+export const Model = Plugin.service("example/model")<{ readonly model: RuntimeModel.Ref }>()
+
+export const ModelLive = Plugin.effect(Model, function*() {
+  const llm = yield* Llm
+  const apiKey = yield* Config.Redacted("DEEPSEEK_API_KEY")
+  const apiUrl = yield* Config.String("DEEPSEEK_BASE_URL").pipe(Config.withDefault("https://api.deepseek.com"))
+  const model = yield* Config.String("DEEPSEEK_MODEL").pipe(Config.withDefault("deepseek-flash"))
+  const client = yield* OpenAiClient.make({ apiKey, apiUrl }).pipe(Effect.provide(FetchHttpClient.layer))
+  const ref = RuntimeModel.make({ providerId: "deepseek", id: model })
+  yield* llm.registerProvider(ref.providerId, (model) =>
+    OpenAiLanguageModel.make({
+      model,
+      config: { store: false, reasoningModel: false, reasoning: { effort: "none" } }
+    }).pipe(Effect.provideService(OpenAiClient.OpenAiClient, client)))
+  return { model: ref }
+}).pipe(Plugin.requires([Llm]))
+```
+
+这里有三个容易混淆的名字。
+
+| 名称 | 谁定义 | 在哪里使用 |
+| --- | --- | --- |
+| `example/model` | 应用定义的插件服务键 | `app.registry.get(Model)` 读取注册完成后的默认选择。 |
+| `deepseek` | 应用注册的 Provider 名称 | `Llm` 在自己的注册表里按这个字符串查找工厂。 |
+| `deepseek-flash` | 示例默认使用的远端模型 ID | 工厂收到请求中的 `model.id`，传给 `OpenAiLanguageModel.make`。 |
+
+`OpenAiClient.make` 在插件初始化时创建 HTTP 客户端。`registerProvider` 保存的是一个函数。调用 `llm.generate` 或消费 `llm.stream` 时，`Llm` 才调用这个函数，为当前请求构造 Effect 的 `LanguageModel`。因此注册成功只说明本地工厂已就绪，凭据和模型是否可用仍需发起请求验证。
+
+`Plugin.requires([Llm])` 让模型插件等到注册表可用。其他插件若需要等到 `deepseek` 注册完成，应依赖 `Model`。注册所在的 Scope 关闭时，`Llm` 会移除该名称。若要同时使用两套地址或凭据，为两份工厂选择不同的名称。
+
+## 选择完整响应或流式输出
+
+下面是刚才运行的入口。`llmPlugin()` 提供 `Llm`，`ModelLive` 注册 Provider。直接请求模型不需要启动会话存储、工具服务或 AgentLoop。
+
+```ts title="examples/quickstart/provider/Run.ts"
+import { Llm, llmPlugin } from "@etsc/agent-runtime"
+import { App, Plugin } from "@etsc/core"
+import { Console, Effect, Stream } from "effect"
+import { Model, ModelLive } from "../plugins/Model.ts"
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const app = yield* App.launch(ModelLive.pipe(Plugin.provide(llmPlugin())))
+  const llm = yield* app.registry.get(Llm)
+  const selection = yield* app.registry.get(Model)
+  const request = { ...selection, prompt: "Reply with only the word hello." }
+
+  if (process.argv.includes("--stream")) {
+    yield* llm.stream(request).pipe(
+      Stream.runForEach((part) =>
+        part.type === "text-delta" ? Effect.sync(() => process.stdout.write(part.delta)) : Effect.void
+      )
+    )
+    yield* Console.log()
+  } else {
+    const response = yield* llm.generate(request)
+    yield* Console.log(response.text)
+  }
+}))
+
+await Effect.runPromise(program)
+```
+
+`llm.generate(request)` 返回一个 Effect。成功后可以读取 `response.text` 和 `response.toolCalls`。`llm.stream(request)` 返回 Stream，消费流时才开始请求。示例只打印 `text-delta`，其他类型的片段不会出现在终端。
+
+两种调用都使用 `LlmRequest`。`prompt` 可以是简单文本，也可以是 Effect AI 的结构化提示。直接调用时，应用负责准备历史、系统指令和可选的 `tools`。即使传入工具定义，`Llm` 也只把模型请求的调用交给调用方处理。需要执行工具、记录结果并继续对话时，使用[Agent 运行时](/zh/docs/agent-runtime)的 `agent.send`。
+
+## 切换模型与推理参数
+
+修改 `DEEPSEEK_MODEL` 并重新运行示例，可以切换默认模型。要在同一进程中临时选择其他模型，可以在请求中覆盖 `model`。下面的 `otherModelId` 代表同一接口支持的另一个模型 ID。
+
+```ts
+import { Model as RuntimeModel } from "@etsc/agent-runtime"
+
+const model = RuntimeModel.make({ providerId: request.model.providerId, id: otherModelId })
+const response = yield* llm.generate({ ...request, model })
+```
+
+`model.reasoningEffort` 是可选的请求参数。传入后，`Llm` 会把它放进工厂的第二个参数 `options`。本例工厂只接收 `model`，并固定设置 `reasoning.effort` 为 `"none"`，所以单独修改请求的 `model.reasoningEffort` 不会改变这里的配置。要支持按请求调整，工厂需要读取 `options?.reasoningEffort`，校验取值并映射到对应客户端的配置。
+
+## 按失败阶段排查
+
+| 现象 | 优先检查 |
+| --- | --- |
+| `ChildFailed`，模型插件初始化失败 | 检查 `DEEPSEEK_API_KEY` 是否可读取。参见[启动故障排查](/zh/docs/troubleshooting)。 |
+| `Provider already registered: deepseek` | 同一个 `Llm` 中已有同名注册。检查是否既加载了 `ModelLive` 又手动注册。 |
+| `Unknown provider: deepseek` | 核对请求名称、注册顺序和注册 Scope，确认调用方使用同一个 `Llm`。 |
+| 模型请求失败 | 在直接调用的 `LlmError` 中查看 `message` 和可选的 `cause`，核对地址、认证与模型 ID。 |
+| `reason` 为 `context-overflow` | 检查输入历史和工具定义的长度，减少输入或压缩上下文。 |
+| 流式请求的 `reason` 为 `output-limit` | 模型以 `length` 结束输出。缩短预期回复或检查客户端的输出限制。 |
+
+`LlmError.reason` 只在运行时识别到对应的限制时出现。排查流式请求时要消费完整条流，收到首段文本之后仍可能发生错误。
+
+接下来阅读[工具系统](/zh/docs/tools)，了解应用如何校验和执行模型请求的工具调用。

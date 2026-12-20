@@ -1,0 +1,93 @@
+---
+title: Instance：如何实现插件生命周期状态机
+description: 在初始化中途替换依赖，观察一次成功返回的加载为什么跳过 Active，以及同一个实例如何恢复。
+---
+
+[笔记预览插件](/zh/docs/blog/plugin)从存储里读一条笔记。假设这次初始化要等一会儿。插件先拿到旧存储，等它准备好预览，应用已经切换到了新存储。这次初始化没有抛错，预览能直接交给其他插件吗？
+
+ETSC 在这里做两次判断。第一次判断依赖是否就绪，决定能否开始初始化。第二次判断**初始化用到的那一批依赖是否仍然有效**，决定能否进入 `Active`。两次判断之间，其他插件可以继续工作，服务也可能被替换。
+
+## 让替换恰好发生在 Loading 期间
+
+在仓库根目录运行这个实验，无需模型密钥。
+
+```sh
+bun examples/quickstart/instance/Run.ts
+```
+
+```text
+Pending -> Loading -> Unloading -> Pending -> Loading -> Active
+Preview: second
+Released: first, second
+```
+
+注意第一个 `Loading` 后面紧跟着 `Unloading`。预览插件初始化了两次，只有第二次进入 `Active`。两次加载属于同一个 Instance。
+
+为了只观察替换时机，示例把存储简化成一个提供文本的 `Source` 服务。`started` 和 `resume` 是两个 Effect `Deferred`，分别表示“已拿到第一份数据”和“可以继续”。这样就不用靠计时器猜测初始化进度。
+
+```ts
+const PreviewLive = Plugin.effect(Preview, function*() {
+  const source = yield* Source
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      released.push(source.text)
+    })
+  )
+  if (source.text === "first") {
+    yield* Deferred.succeed(started, undefined)
+    yield* Deferred.await(resume)
+  }
+  return { text: source.text }
+}).pipe(Plugin.requires([Source]))
+```
+
+第一次加载拿到 `first`，登记清理动作，通知示例入口，然后暂停。入口确认消费者处于 `Loading`，让同一个提供者原地替换绑定，再允许初始化返回。
+
+```ts
+yield* Deferred.await(started)
+assert.equal(yield* child.status, "Loading")
+yield* registry.provide(Source, { text: "second" }, undefined, owner)
+yield* Deferred.succeed(resume, undefined)
+```
+
+这里手动创建了一个处于 `Active` 的提供者来控制实验。消费者的状态变化全部由 ETSC 驱动。换成另一个提供者直接覆盖同一服务会触发注册冲突，详见 [Registry](/zh/docs/api/registry)。
+
+## 谁在推动状态变化
+
+[Instance.use](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/use.ts#L26-L65) 为图中的每个节点创建子实例，在它的 Scope 中通过 `Effect.forkIn` 启动监督任务，然后返回根实例。Instance 保存插件的身份和状态，Effect Fiber 执行监督任务。一次挂载可以经历多轮激活。
+
+[状态转换表](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/lifecycle.ts#L37-L48)规定哪些转换合法。例如从 `Pending` 直接跳到 `Active` 会产生 `IllegalInstanceTransition`。具体何时走哪条路径，由[监督循环](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/supervise.ts#L129-L222)决定。下面只画出实验涉及的路径。
+
+```text
+Pending ──→ Loading ──→ Active
+              │           │
+              └─────┬─────┘
+                    ↓
+                Unloading ──→ Pending
+```
+
+1. **等待依赖。** `waitReady` 检查声明的服务。若有缺失，就把原因写入 `waitReason`，订阅 `registry.changes`，收到变更后重新检查。
+2. **开始加载。** 进入 `Loading`，创建本轮作用域，记录依赖的服务对象和注册代次。若此时已无法取得快照，直接清理并回到 `Pending`。
+3. **核对加载结果。** `load` 成功返回后，`isStale` 重新检查绑定。实验中服务名还在，注册代次却变了。因此第一轮跳过 `Active`，直接进入卸载。
+4. **结束本轮。** 监督器等待下游消费者完成卸载，释放嵌套实例，关闭本轮作用域。第一次登记的清理动作把 `first` 写入 `released`。实例回到 `Pending`。
+5. **重新激活。** 新绑定已经就绪，第二轮可能只在 `Pending` 短暂停留。这次代次一致，监督器发布 `Active`，随后等待依赖失效或重载请求。
+
+为什么还需要 `Loading` 这个状态？[load](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/load.ts#L33-L45) 在返回前就可能把预览服务写进 Registry。此时普通查询可能已经能读到对象。依赖方的严格就绪检查会排除仍在加载的提供者，避免把这个短暂出现的对象当成可用服务。
+
+## 过期、失败和永久释放
+
+三种情况都会清理资源，但下一步不同。
+
+| 情况 | 监督器的处理 | 后续还能激活吗 |
+| --- | --- | --- |
+| 初始化成功，依赖已过期 | `Loading → Unloading → Pending` | 可以，重新检查依赖 |
+| 初始化失败，且没有更新排队 | 关闭本轮作用域，进入 `Failed` 并记录原因 | 默认等待 Registry 变化或重载请求，`holdRetry` 模式只等待重载 |
+| 调用 `Instance.dispose` | 走独立的释放流程，发布 `Disposed` 并关闭实例作用域 | 不能，需要重新挂载 |
+
+如果初始化失败时已有更新排队，监督器会记录旧错误，将更新留给下一轮处理，回到 `Pending`。这样一次过时的失败不会替新配置决定结果。
+
+回看实验最后一行。第一次到达 `Active` 时，示例断言 `released` 只有 `first`。随后它等待 `Instance.dispose(child)` 返回，才检查 `second` 是否也被释放。[释放流程](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/lifecycle.ts#L175-L215) 会先发布 `Disposed` 再关闭作用域，所以观察到终态和等待清理完成是两件事。
+
+排查实际插件时，`child.states` 适合看当前等待原因和失败原因。要还原本例转瞬即逝的状态变化，可以像示例一样读取 `child.lifecycle` 的 `StatusChanged` 事件。它只回放有限的近期记录，需要长期追踪时应尽早订阅。
+
+继续阅读[插件间的事件通信](/zh/docs/blog/events)，或在[生命周期指南](/zh/docs/lifecycle)里验证依赖缺失和恢复。

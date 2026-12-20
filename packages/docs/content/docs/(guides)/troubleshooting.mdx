@@ -1,0 +1,112 @@
+---
+title: Troubleshooting plugin startup
+description: Use graph errors, instance states, and reload results to diagnose startup failures and unexpected configuration.
+---
+
+Start with the stage that failed. If composition throws, inspect the dependency graph. If `App.launch` times out, check whether a child is waiting for a service or running its initializer. If an old value survives a Profile change, check whether the loader restored the previous implementation.
+
+Run the following command from the repository root. `examples/troubleshooting.ts` triggers each failure deliberately and checks the diagnostics and recovery with assertions. It requires no model credentials and leaves Profile files untouched.
+
+```sh
+bun examples/troubleshooting.ts
+```
+
+## CircularDependency during graph composition
+
+Reader requires Notes. Making Notes wait for Reader leaves neither plugin able to initialize first.
+
+```ts
+const cyclicNotes = MemoryNotesLive.pipe(Plugin.requires([Reader]))
+Plugin.mergeAll(ReaderLive, cyclicNotes)
+```
+
+`Plugin.mergeAll` throws synchronously during composition. The example prints the cycle from `error.path`.
+
+```text
+CircularDependency example/reader → example/notes → example/reader
+```
+
+Check the `requires` declarations along the path. Storage can start independently here, so remove its dependency on Reader. If both plugins need the same capability, extract a service that both can depend on. Changing merge order leaves the cycle intact.
+
+## Two providers claim the same service
+
+The example registers Notes twice at two different stages. The error tells you where to look.
+
+| Error | Trigger | Fix |
+| --- | --- | --- |
+| `DuplicateProvide` | `Plugin.mergeAll(MemoryNotesLive, otherNotes)` | Select one implementation before composition. Check for distinct tags with the same `pluginKey`. |
+| `ServiceAlreadyRegistered` | Calling `app.registry.provide(Notes, notes)` while Notes is registered | Identify the existing provider. For replacement, let it exit and finish cleanup before registering the new provider. |
+
+To run both implementations, mount them in [separate realms](/docs/services-events-config) and select the corresponding realm for each consumer.
+
+## Pending while waiting for Notes
+
+Mounting `ReaderLive` alone produces `Pending waiting for service example/notes`. New instances also start in Pending, so the diagnostic waits for a populated `waitReason` before reporting a missing dependency.
+
+This helper inspects the single child of the root returned by `Instance.use`. It waits for a missing dependency, failure, or readiness.
+
+```ts
+const inspect = Effect.fn("inspect")(function*(graph: typeof ReaderLive | typeof broken) {
+  const root = yield* Effect.acquireRelease(Instance.use(graph), Instance.dispose)
+  const [child] = yield* root.children
+  assert.ok(child)
+  const state = yield* child.states.pipe(
+    Stream.filter((s) => Option.isSome(s.waitReason) || s.status === "Failed" || s.status === "Active"),
+    Stream.runHead,
+    Effect.timeout("2 seconds")
+  )
+  return Option.getOrThrow(state)
+})
+```
+
+Check the service key, whether the provider mounted, and the realm on each side. Adding memory storage produces `Fixed reader: ready`.
+
+```ts
+const graph = ReaderLive.pipe(Plugin.provide(MemoryNotesLive))
+const app = yield* App.launch(graph)
+```
+
+Run this fragment inside `Effect.scoped`. For services that arrive later, see the [lifecycle example](/docs/lifecycle) for staged mounting with `Instance.use`.
+
+## ChildFailed during initialization
+
+The Reader initializer runs `Effect.fail({ _tag: "ReaderOffline" })`. Two independent mounts show how the same failure appears at different levels.
+
+```text
+Failed {"_tag":"ReaderOffline"}
+ChildFailed example/reader Failed
+```
+
+`App.launch` reports the child name and status in `ChildFailed`. A failed launch returns no application handle. Log the original failure inside the initializer or mount the plugin separately with `Instance.use` and inspect `state.failure`. The example uses `Cause.squash` to display a single error. Preserve the complete Cause when investigating concurrent failures.
+
+Fix Reader first. Its downstream consumers may only report a missing service. Check them again once Reader recovers.
+
+## LaunchTimeout during slow initialization
+
+A plugin with no dependencies waits 200 milliseconds in its initializer. Starting it with `App.launch(slow, { within: "20 millis" })` produces `LaunchTimeout example/reader 20 millis`. These durations deliberately reproduce the timeout.
+
+The default `within` is five seconds per direct child. For `Pending` with a wait reason, trace the missing upstream service. For a child stuck in `Loading`, inspect network requests, connections, and other waits in the initializer. Move the first model request after startup. For connections required at startup, set a connection timeout and adjust `within` based on measured startup time.
+
+## SchemaError identifies a configuration field
+
+Storage requires a string for `root`. Passing `{ root: 42 }` to the decoder for `Schema.Struct({ root: Schema.String })` produces this diagnostic.
+
+```text
+SchemaError Expected string
+  at ["root"]
+```
+
+Follow the field path in the final configuration passed to the plugin. Change the value to `{ root: "second" }`. For Profiles, check the last applicable override. It replaces the entire `config` object and can omit required fields from earlier layers.
+
+## Old configuration after a reload
+
+The example starts Storage with `root: "first"` and submits the same invalid value `42` through a patch to `reloadProfile`. Validation fails during activation. The loader logs an expected Schema warning and attempts to remount the previous implementation.
+
+```text
+Rollback: storage restored = true
+Fixed storage: second
+```
+
+Find the entry by `id` in the returned `rolledBack` list. Inspect `message` and `restored`. Here, `true` means the previous implementation started again. The new configuration has yet to take effect. If restoration failed, check service availability. A module import failure can also stop the old plugin.
+
+Pass the last returned Profile into the next `reloadProfile` call after correcting the patch. The example checks that `rolledBack` is empty, fetches Storage again from Registry, and verifies that `root` is now `second`. See [Profile loading and hot reload](/docs/profile) for details.

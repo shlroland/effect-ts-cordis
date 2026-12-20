@@ -1,0 +1,126 @@
+---
+title: Models and providers
+description: Register a DeepSeek provider, call a model directly, and compare complete responses, streaming, and agent turns.
+---
+
+The repository example selects a model with a `Model.Ref`. Its `providerId` selects a registered factory and its `id` names the model to request. The example imports the runtime’s `Model` as `RuntimeModel` to distinguish it from the application’s `Model` service.
+
+If an agent gives no reply, try sending a short prompt directly to the model. This example reuses the DeepSeek setup from the Quick Start and reads both complete and streaming responses.
+
+## Check the connection
+
+Run `bun install` from the repository root and set `DEEPSEEK_API_KEY` as described in the [Quick Start](/docs/quickstart). The example also reads two optional variables. `DEEPSEEK_BASE_URL` defaults to `https://api.deepseek.com` and `DEEPSEEK_MODEL` defaults to `deepseek-flash`. The client appends `/responses` to the base URL.
+
+Each command sends one live model request. Run the first command, then try the streaming version if needed.
+
+```sh
+bun examples/quickstart/provider/Run.ts
+bun examples/quickstart/provider/Run.ts --stream
+```
+
+Both requests ask the model to reply with just `hello`. The first command prints the completed response. The second writes text fragments as they arrive. A short reply may look identical in both modes.
+
+## Register a provider
+
+`ModelLive` from [Compose plugins](/docs/plugin-graphs) configures the client, registers a provider, and supplies the default selection. This example reuses that file.
+
+```ts title="examples/quickstart/plugins/Model.ts"
+import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
+import { Llm, Model as RuntimeModel } from "@etsc/agent-runtime"
+import { Plugin } from "@etsc/core"
+import { Config, Effect } from "effect"
+import { FetchHttpClient } from "effect/http"
+
+export const Model = Plugin.service("example/model")<{ readonly model: RuntimeModel.Ref }>()
+
+export const ModelLive = Plugin.effect(Model, function*() {
+  const llm = yield* Llm
+  const apiKey = yield* Config.Redacted("DEEPSEEK_API_KEY")
+  const apiUrl = yield* Config.String("DEEPSEEK_BASE_URL").pipe(Config.withDefault("https://api.deepseek.com"))
+  const model = yield* Config.String("DEEPSEEK_MODEL").pipe(Config.withDefault("deepseek-flash"))
+  const client = yield* OpenAiClient.make({ apiKey, apiUrl }).pipe(Effect.provide(FetchHttpClient.layer))
+  const ref = RuntimeModel.make({ providerId: "deepseek", id: model })
+  yield* llm.registerProvider(ref.providerId, (model) =>
+    OpenAiLanguageModel.make({
+      model,
+      config: { store: false, reasoningModel: false, reasoning: { effort: "none" } }
+    }).pipe(Effect.provideService(OpenAiClient.OpenAiClient, client)))
+  return { model: ref }
+}).pipe(Plugin.requires([Llm]))
+```
+
+Each name has a different role.
+
+| Name | Defined by | Where it is used |
+| --- | --- | --- |
+| `example/model` | Application service key | `app.registry.get(Model)` reads the default selection after registration. |
+| `deepseek` | Provider name chosen by the application | `Llm` looks up the factory by this string in its own registry. |
+| `deepseek-flash` | Default remote model ID in the example | The factory passes the requested `model.id` to `OpenAiLanguageModel.make`. |
+
+`OpenAiClient.make` creates the HTTP client during plugin initialization. `registerProvider` stores a function. When you run `llm.generate` or consume `llm.stream`, `Llm` calls that function to construct an Effect `LanguageModel` for the request. Registration confirms the local factory is ready. A model request verifies the credentials and model selection.
+
+`Plugin.requires([Llm])` waits for the registry. Plugins that need the `deepseek` registration to be ready should depend on `Model`. Closing the registration Scope removes the name from `Llm`. Use distinct names to keep two factories with different endpoints or credentials active at once.
+
+## Choose a complete response or a stream
+
+This is the entry point you just ran. `llmPlugin()` supplies `Llm` and `ModelLive` registers the provider. A direct request needs no session storage, tool service, or AgentLoop.
+
+```ts title="examples/quickstart/provider/Run.ts"
+import { Llm, llmPlugin } from "@etsc/agent-runtime"
+import { App, Plugin } from "@etsc/core"
+import { Console, Effect, Stream } from "effect"
+import { Model, ModelLive } from "../plugins/Model.ts"
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const app = yield* App.launch(ModelLive.pipe(Plugin.provide(llmPlugin())))
+  const llm = yield* app.registry.get(Llm)
+  const selection = yield* app.registry.get(Model)
+  const request = { ...selection, prompt: "Reply with only the word hello." }
+
+  if (process.argv.includes("--stream")) {
+    yield* llm.stream(request).pipe(
+      Stream.runForEach((part) =>
+        part.type === "text-delta" ? Effect.sync(() => process.stdout.write(part.delta)) : Effect.void
+      )
+    )
+    yield* Console.log()
+  } else {
+    const response = yield* llm.generate(request)
+    yield* Console.log(response.text)
+  }
+}))
+
+await Effect.runPromise(program)
+```
+
+`llm.generate(request)` returns an Effect. On success, inspect `response.text` and `response.toolCalls`. `llm.stream(request)` returns a Stream that starts the request when consumed. The example prints only `text-delta` parts.
+
+Both methods accept an `LlmRequest`. Its `prompt` can contain plain text or a structured Effect AI prompt. For direct requests, the caller supplies history, system instructions, and optional `tools`. Even when you include tool definitions, the caller handles any tool calls returned by the model. Use `agent.send` in the [Agent runtime](/docs/agent-runtime) to execute tools, record results, and continue the conversation.
+
+## Change the model and reasoning settings
+
+Change `DEEPSEEK_MODEL` and restart the example to select a different default. To override the model for one request, supply another ID supported by the same endpoint as `otherModelId`.
+
+```ts
+import { Model as RuntimeModel } from "@etsc/agent-runtime"
+
+const model = RuntimeModel.make({ providerId: request.model.providerId, id: otherModelId })
+const response = yield* llm.generate({ ...request, model })
+```
+
+When a request includes `model.reasoningEffort`, `Llm` forwards it in the factory's second argument, `options`. This example accepts only `model` and fixes `reasoning.effort` at `"none"`. Setting `model.reasoningEffort` on the request alone has no effect here. For per-request control, read `options?.reasoningEffort` in the factory, validate the value, and map it to the client's configuration.
+
+## Diagnose failures by stage
+
+| Symptom | What to check |
+| --- | --- |
+| `ChildFailed` during model plugin startup | Check that `DEEPSEEK_API_KEY` is available. See [Troubleshooting plugin startup](/docs/troubleshooting). |
+| `Provider already registered: deepseek` | A registration already exists in this `Llm`. Check whether you loaded `ModelLive` and registered the provider manually. |
+| `Unknown provider: deepseek` | Check the name, registration order, and Scope. Confirm that both sides use the same `Llm` instance. |
+| Model request fails | Inspect `message` and the optional `cause` on the direct call's `LlmError`. Verify the endpoint, credentials, and model ID. |
+| `reason` is `context-overflow` | Check history and tool definition sizes. Reduce the input or compact the context. |
+| A stream fails with `output-limit` | The model finished with `length`. Ask for a shorter reply or check the client's output limit. |
+
+`LlmError.reason` is optional and appears when the runtime recognizes a specific limit. Consume the entire stream when diagnosing a request. Errors can occur after the first text fragment.
+
+Continue with [Tools](/docs/tools) to validate and execute the calls requested by a model.

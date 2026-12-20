@@ -1,0 +1,124 @@
+---
+title: How does the Cordis bridge run plugins on Effect?
+description: Follow ctx.inject through dependency tracking and dynamic registration, then replace a Cordis plugin and watch its native consumer recover.
+---
+
+We already have a native Notes store written with Effect. An existing Cordis reader uses `ctx.get` to access Notes and `ctx.provide` to expose a query service. We want a native Report plugin to reuse that query logic.
+
+Calling `reader.read()` once is easy. The harder question comes before the second call. If someone removes the reader, how does Report know its reference is stale? When a replacement arrives, who hands Report the new object?
+
+Run the [bridge example](/docs/cordis-bridge) from the repository root to see both transitions.
+
+```sh
+bun examples/quickstart/bridge/Run.ts
+```
+
+```text
+Native Report → Cordis reader → native Notes: hello from native Notes
+Cordis reader disposed: native Report Pending, cleanup=1
+Reader remounted: native Report Active, hello after remount
+Final reader cleanup=2
+```
+
+## Get a Context from the same host
+
+```ts
+const host = yield* App.launch(MemoryNotesLive)
+const ctx = yield* Cordis.Context.from(host)
+```
+
+The first line starts Notes. [Context.from](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/bridge/internal/core/bootstrap.ts) then builds a Cordis Context using the host’s root Instance, Registry, events, logger and mount settings. Calling `from` again with the same host returns the cached Context.
+
+Using `Cordis.Context.make` here would launch an empty graph and build a Context for that new host. Even with an identical service name, the reader would have no way to find the Notes we just started.
+
+This adds one decision to the [realm lookup](/docs/blog/realms) from the previous article. The host determines which Registry to query. The realm and service key select an entry within it.
+
+## How does ctx.inject become a plugin node?
+
+The reader needs Notes before it can start. This sketch leaves out the runtime shape checks and uses `makeReader` as shorthand for building the query object.
+
+```ts
+ctx.inject([Notes.pluginKey], (local) => {
+  const notes = local.get(Notes.pluginKey)
+  local.provide(LegacyReader.pluginKey, makeReader(notes))
+})
+```
+
+[Context.inject](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/bridge/internal/core/assemble.ts) wraps the dependency list and callback in a component with `inject` and `apply` fields. It passes that component to the same mounting code as `ctx.plugin`.
+
+Next, [componentToGraph](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/bridge/internal/pluginEntry.ts) turns the component into a graph with a single node. Leaving out type and configuration handling, the node looks like this.
+
+```ts
+{ requirements, provides: [], effect }
+```
+
+- `requirements` comes from the declared dependencies. The bridge removes duplicate names and creates a service tag for each with `Plugin.service(name)()`. The Instance now knows to wait for Notes.
+- `effect` describes one activation. It obtains the current Instance and Scope, derives the callback’s `local` Context and invokes the component.
+- `provides` starts empty. A Cordis plugin can decide whether to call `local.provide` based on its configuration at runtime. The bridge cannot know all those services when it builds the graph.
+
+The [mounting code](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/bridge/internal/core/plugin.ts) passes the node to `mountNode`. On the Cordis side, `ctx.fiber` represents the Instance that manages the plugin lifecycle. An Effect Fiber runs a concurrent task.
+
+This distinction between `inject` and `get` matters. The declaration tells the runtime which dependency to track. A call to `get` reads the current value. That read alone gives the runtime no instruction to reactivate the plugin later.
+
+## How does Report find a reader with an empty provides list?
+
+The native side declares the reader’s query interface.
+
+```ts
+const LegacyReader = Plugin.service("example/legacy-reader")<{
+  readonly read: (key: string) => Promise<string | null>
+}>()
+```
+
+When the reader calls [local.provide](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/bridge/internal/core/provide.ts), the bridge selects a realm using the service name and mount settings. It registers the object and its owner in the host Registry. A native consumer can now find it using the same service key and realm.
+
+```ts
+const ReportLive = Plugin.effect(Report, function*() {
+  const reader = yield* LegacyReader
+  return { read: Effect.tryPromise({ try: () => reader.read("greeting"), catch: (cause) => new ReadError({ cause }) }) }
+}).pipe(Plugin.requires([LegacyReader]))
+```
+
+`Plugin.requires` declares the dependency. The expression `yield* LegacyReader` retrieves the object selected for this activation. Report only needs to know the query interface.
+
+**The Registry shares service objects. Each method keeps its own calling convention.** Calling the native `notes.get(key)` returns an Effect, which the reader runs with `Effect.runPromise`. In the other direction, Report uses `Effect.tryPromise` to turn a rejected promise into a typed `ReadError`. Long-running operations also need an explicit way to cancel the underlying work.
+
+## Who withdraws the service?
+
+A successful `registry.provide` returns a `generation` identifying that registration. The bridge registers `withdrawAtGeneration` with the Scope. Even if another provider later occupies the same slot, the old cleanup can only withdraw its own generation.
+
+The reader separately registers a counter with [local.effect](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/bridge/internal/core/effect.ts). Plugin authors supply cleanup for resources they own. The `provide` call already handles service withdrawal.
+
+```ts
+local.effect(() => () => {
+  released += 1
+})
+```
+
+Remove the reader from the middle of the chain while keeping the Notes and Report instances.
+
+```ts
+yield* Effect.promise(() => reader.dispose())
+yield* awaitStatus(reportInstance, "Pending")
+assert.equal(released, 1)
+assert.equal(ctx.get(LegacyReader.pluginKey), undefined)
+```
+
+Each observation answers a different question. The `Pending` status shows that Report lost a required dependency and left its activation. The check for `released === 1` counts the reader’s own cleanup. The `undefined` result from `ctx.get` confirms that the binding is gone. See [plugin unload order](/docs/blog/unload) for how consumers and providers coordinate teardown.
+
+## The same Instance returns with a new object
+
+The example updates the note to `hello after remount` before mounting a replacement reader.
+
+```ts
+const replacement = mountReader()
+yield* awaitStatus(replacement, "Active")
+yield* awaitStatus(reportInstance, "Active")
+const updated = yield* host.registry.get(Report)
+assert.notEqual(updated, report)
+assert.equal(yield* updated.read, "hello after remount")
+```
+
+Both waits on Report use the same `reportInstance`. When the new reader satisfies the dependency, the runtime runs Report’s initialization again. The new `read` closure captures the newly injected reader. The old variable `report` still points to the original object, so the example reads from the Registry again and checks identity with `assert.notEqual`. Checking the note text alone would miss this distinction because both readers use the same Notes store.
+
+This example establishes that both plugin APIs can share services and lifecycle transitions. Integrating a particular DSH plugin also requires checking its event semantics and data formats. [Mixing DSH and native plugins](/docs/blog/mixed-runtime) explores that question through the session log.

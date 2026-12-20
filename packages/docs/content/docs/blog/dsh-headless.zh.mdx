@@ -1,0 +1,113 @@
+---
+title: DSH Headless 如何在 ETSC 上跑完一次任务？
+description: 从 --help 和一次 JSON 任务追踪官方插件如何读取参数、等待就绪、驱动 Agent 并交还退出码。
+---
+
+同一个启动器，两次都以状态码 0 退出。第一次只打印了帮助，第二次向模型提问并拿到了回答。更有意思的是，第一次连启动器声明的必需服务 `headlessStartup` 都没有提供。为什么也算成功？
+
+上一篇的 [AppBoot](/zh/docs/blog/app-boot) 实验用一个小插件模拟退出。这次直接加载官方发布的 DSH Base 和 Headless，看看这两条路径在哪里分开。
+
+## 先跑两次命令
+
+在仓库根目录执行以下命令。把依赖装进临时目录，可以单独固定两个 bundle 的版本。安装需要联网，测试中的模型响应由本地服务生成，无需 API 密钥。
+
+```sh
+headless_dir="$(mktemp -d)"
+(cd "$headless_dir" && bun add --exact @deepseek-ai/dsh-base@0.2.3-alpha.4 @deepseek-ai/dsh-headless@0.2.3-alpha.4)
+anchor="$headless_dir/package.json"
+bun test/compat/dsh/headless.ts "$anchor"
+```
+
+```text
+headless displayed help, resolved the CLI task and directory grant, and completed a model turn
+```
+
+[测试脚本](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/compat/dsh/headless.ts) 启动两个独立的子进程，分别传入 `--help` 和 `--json --add-dir <目录> "What is the headless startup probe?"`。脚本给它们指定临时工作区和 `DSH_HOME`，并把 `DEEPSEEK_BASE_URL` 指向同一个本地 HTTP 服务。这样只要查看请求记录，就知道哪条命令调用了模型。
+
+## 哪些代码来自 ETSC？
+
+打开[启动器](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-headless/Run.ts)，可以看到它只取走第一个参数 `anchor`。余下的参数全部交给 `bootDsh`。
+
+```ts
+const { awaitExit } = yield* bootDsh({
+  profileDir: join(import.meta.dir, "profile"),
+  name: "headless",
+  installAnchor,
+  args,
+  requiredServices: ["headlessStartup"]
+})
+return yield* awaitExit
+```
+
+这里有三个容易混淆的目录。仓库里的 [Profile](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-headless/profile/package.json) 声明要按顺序加载 Base 和 Headless。`installAnchor` 指向临时安装目录的 `package.json`，Loader 从这里解析包。子进程的工作目录则是 Agent 执行任务的工作区。
+
+示例的[本地补丁](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-headless/profile/cordis.patch.yml) 禁用了 `ptc-runtime`。这个可选工具运行时依赖 Node 的 `stripTypeScriptTypes`，示例所用的 Bun 环境没有提供它。保留官方包的源码，只在 Profile 中调整挂载列表，就能单独验证 Headless 的任务流程。
+
+[bootDsh](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/app-boot/src/DshBoot.ts) 通过 [Cordis 桥接层](/zh/docs/blog/bridge) 提供 `cmdlineArgs.get()`、`loader.await()` 和 `appExit(code)`。下面涉及的插件源码都可以在 `$headless_dir/node_modules/@deepseek-ai/dsh-headless` 下找到。
+
+## 为什么帮助命令可以提前退出？
+
+官方包的 `src/startup.ts` 从 `cmdlineArgs` 读取参数。遇到 `--help` 时，命令行解析器输出帮助并请求退出，插件不会注册 `headlessStartup`。此时宿主已经收到了明确的退出码，无需再等应用就绪。
+
+启动器用下面这行代码保留启动期间的退出码。
+
+```ts
+Effect.catchTag("DshStartupExit", ({ code }) => Effect.succeed(code))
+```
+
+只有 `DshStartupExit` 会走这个分支。如果没有退出请求，又缺少必需服务，启动检查仍会报告 `DshStartupError`。测试同时检查帮助文本包含 `Usage: dsh --profile headless`、进程退出码为 0、模型请求数为 0。
+
+## 一组参数如何交给两个插件？
+
+第二次启动时，`headless-startup` 解析任务文本和选项，把结果注册为 `headlessStartup` 服务。下面摘自官方包的 `cordis.patch.yml`。
+
+```yaml
+- id: headless-runner
+  name: '@deepseek-ai/dsh-headless'
+  inject: [headlessStartup]
+  config:
+    task: !!js ctx.headlessStartup.task
+    sessionId: !!js ctx.headlessStartup.sessionId
+    json: !!js ctx.headlessStartup.json
+```
+
+`headless-runner` 从配置中拿到任务、会话 ID 和输出模式。同一份补丁还把 `headlessStartup.additionalWritableRoots` 传给 `sandbox-policy`。所以 `--add-dir` 影响工作区授权，任务文本进入 Agent，两者只需要解析一次。测试传入了额外目录，实际写入权限仍需单独验证。
+
+这里还有一个启动顺序问题。宿主要等插件初始化完成才能通知就绪，runner 却需要等就绪才能提交任务。官方 `src/index.ts` 的 `apply` 用 `void run(...)` 启动异步工作后就返回，等待 `ctx.get('loader')?.await()` 的是 `run`。这样宿主可以继续完成挂载，随后唤醒 runner。
+
+## 为什么 Agent 空闲后还要再检查一次？
+
+这个 Profile 使用官方 DSH 的 Agent 服务。runner 通过 `agent.followup` 送入用户消息，在本次任务开始时记下 `agent.session.seq`，只从本次任务的会话事件提取回答和结束原因。这样即使接续旧会话，之前的回答也不会冒充本次结果。
+
+假设父 Agent 已空闲，子 Agent 随后才提交结果。这个结果可能唤醒父 Agent。如果 runner 在第一次 `whenIdle()` 返回时就打印答案，用户就会收到一份缺少子任务结果的回答。官方 runner 用下面这段循环处理这种情况。
+
+```ts
+while (true) {
+  await agent.whenIdle()
+  const idleSeq = agent.session.seq
+  if (!await subagents?.waitForTreeWork(agent)
+    && agent.status === 'idle' && agent.session.seq === idleSeq) break
+}
+```
+
+等待子任务期间，即使父 Agent 又忙了一轮、重新回到 `idle`，递增的 `seq` 也能暴露这次变化。循环退出后，runner 等待 `sessions.flush(agent.session)`，再写出最终结果并请求退出。宿主通过 `awaitExit` 取回退出码，离开 `Effect.scoped` 时卸载插件。
+
+## 怎样确认模型真的参与了这一轮？
+
+本地服务记录发往 `/v1/messages` 的请求，返回一组模拟的流式事件。测试在请求体中查找原始问题，再逐行解析标准输出，检查 `final` 事件中的这些字段。
+
+```json
+{
+  "type": "final",
+  "text": "The headless startup probe worked.",
+  "reason": { "kind": "completed" }
+}
+```
+
+这次实验覆盖了从命令行到 HTTP 请求、再从流式响应到会话结果的往返过程。要换成真实的 DeepSeek 请求，在当前终端配置好 `DEEPSEEK_API_KEY` 后运行以下命令。它会使用当前目录作为工作区，并产生模型调用费用。
+
+```sh
+bun examples/dsh-headless/Run.ts "$anchor" --json "Reply with hello"
+```
+
+接着看 [DSH SDK](/zh/docs/blog/dsh-sdk) 如何将工具结果交给应用，并在进程重启后恢复会话。

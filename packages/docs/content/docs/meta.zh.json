@@ -1,18 +1,8 @@
 {
-  "title": "文档",
+  "title": "ETSC",
   "pages": [
-    "index",
-    "---动机---",
-    "why",
-    "---运行时---",
-    "registry",
-    "quickstart",
-    "lifecycle",
-    "services-events-config",
-    "---接入---",
-    "cordis-bridge",
-    "profile",
-    "---对照---",
-    "architecture"
+    "(guides)",
+    "api",
+    "blog"
   ]
 }

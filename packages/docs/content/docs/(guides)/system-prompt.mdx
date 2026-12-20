@@ -1,0 +1,123 @@
+---
+title: System prompts
+description: Combine application instructions, plugin sections, and session rules, then preview the system prompt for a model step.
+---
+
+A notes assistant should quote note keys exactly. The save plugin wants the model to ask before overwriting a note. A read-only session needs one more instruction to avoid requesting writes.
+
+`SystemPrompt` lets the application and plugins maintain these instructions separately. At the start of each model step, `AgentLoop` assembles them using the current session and model. When a plugin unloads, its sections disappear from subsequent requests.
+
+## Preview the instructions
+
+Run the example from the repository root. It starts only `systemPromptPlugin` and renders the text locally without an API key.
+
+```sh
+bun examples/quickstart/system-prompt/Run.ts
+```
+
+```text
+You are a notes assistant.
+
+Quote note keys exactly.
+
+Confirm before overwriting a note.
+
+This session is read-only. Do not request writes.
+
+Answer in one sentence. Model: deepseek-flash.
+After scope close: original prompt restored.
+```
+
+The first five paragraphs form the system prompt for a read-only session. The last line reports that the temporary sections were removed. The example also assembles a prompt for an editing session and checks that it omits the read-only instruction.
+
+## Choose where each instruction belongs
+
+| Position | Content in this example | Source |
+| --- | --- | --- |
+| 1 | The assistant's role | `personaPrefix` |
+| 2 | Preserve note keys | `systemPrompt` |
+| 3 | Confirm overwrites and respect read-only sessions | Sections added with `register` |
+| 4 | Response format and model name | `personaSuffix` |
+
+`assemble` trims each part, skips empty parts, and joins the rest with a blank line. `order` only sorts registered sections relative to each other. Even a negative order places a section after the base instructions. The application still needs to resolve conflicting rules.
+
+## Register static and dynamic sections
+
+```ts title="examples/quickstart/system-prompt/Run.ts"
+import { SystemPrompt, systemPromptPlugin } from "@etsc/agent-runtime"
+import { App } from "@etsc/core"
+import { Console, Effect } from "effect"
+import assert from "node:assert/strict"
+
+const config = {
+  personaPrefix: "You are a notes assistant.",
+  systemPrompt: "Quote note keys exactly.",
+  personaSuffix: "Answer in one sentence. Model: {{model}}."
+}
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const app = yield* App.launch(systemPromptPlugin(config))
+  const prompt = yield* app.registry.get(SystemPrompt)
+  const context = { sessionId: "review", provider: "deepseek", model: "deepseek-flash" }
+  const base = yield* prompt.assemble(context)
+  const readOnly = "This session is read-only. Do not request writes."
+  const policy = "Confirm before overwriting a note."
+
+  yield* Effect.scoped(Effect.gen(function*() {
+    yield* prompt.register({
+      name: "notes/session",
+      order: 20,
+      text: ({ sessionId }) => Effect.succeed(sessionId === "review" ? readOnly : "")
+    })
+    yield* prompt.register({ name: "notes/overwrite", order: 10, text: policy })
+
+    const review = yield* prompt.assemble(context)
+    const edit = yield* prompt.assemble({ ...context, sessionId: "edit" })
+    assert.ok(review.includes([policy, readOnly].join("\n\n")))
+    assert.equal(edit, review.replace(readOnly + "\n\n", ""))
+    yield* Console.log(review)
+  }))
+
+  assert.equal(yield* prompt.assemble(context), base)
+  yield* Console.log("After scope close: original prompt restored.")
+}))
+
+await Effect.runPromise(program)
+```
+
+The static `notes/overwrite` section registers second. Its order of 10 places it before `notes/session` at 20. Equal values preserve registration order. Assign distinct values when plugins start concurrently and the order matters.
+
+The `text` function in `notes/session` returns an Effect. Each assembly runs it again. The example uses `review` and `edit` as test IDs. An application could look up a policy by `sessionId` and return an empty string when no extra instructions apply.
+
+Each registration belongs to the current Scope. Closing the inner Scope removes both sections and preserves the base configuration. Register during plugin initialization to tie cleanup to the [plugin lifecycle](/docs/lifecycle). All sessions using the same `SystemPrompt` service share its registrations. Check the context inside a dynamic section to target a specific session.
+
+## Connect an existing agent
+
+The full `plugin()` in the [Quick Start](/docs/quickstart) already supplies the prompt service. Import `SystemPrompt` from `@etsc/agent-runtime` and replace the launch statement with this fragment.
+
+```ts
+const app = yield* App.launch(Plugin.mergeAll(
+  memorySessionPersistencePlugin(),
+  plugin({ config: { systemPrompt: "Keep answers concise." } })
+))
+const prompt = yield* app.registry.get(SystemPrompt)
+yield* prompt.register({
+  name: "uppercase/reply",
+  order: 10,
+  text: "When using uppercase, return only the tool result."
+})
+```
+
+Keep the registration and subsequent `agent.send` in the same outer Scope. `AgentLoop` supplies `sessionId`, `provider`, and `model` and prepends the assembled instructions to the conversation when the result is nonempty. Leave the user message unchanged. A tool request leads to another assembly on the next step of the same turn. Remote lookups in dynamic sections will also run again.
+
+When calling [`llm.generate` or `llm.stream`](/docs/providers) directly, assemble the instructions yourself and include them in the request. To inspect the text after creating the agent, run `yield* prompt.assemble({ sessionId: agent.session.id, provider: "deepseek", model })`. This preview runs dynamic sections separately.
+
+## Troubleshoot missing or duplicate instructions
+
+- **Literal placeholders.** Only `personaPrefix` and `personaSuffix` substitute `{{sessionId}}`, `{{provider}}`, and `{{model}}`. Names must match exactly. Placeholders in `systemPrompt` and static sections stay literal.
+- **Assembly failed.** An unknown variable or a missing value produces `SystemPromptError`. Supply the fields referenced by the template when calling `assemble()` manually. A failed dynamic section also fails assembly.
+- **Registration failed.** Section names must be unique within the service, and `order` must be finite. Names such as `notes/overwrite` help avoid collisions between plugins.
+
+A prompt explains read-only behavior to the model. Enforce write restrictions [before tool execution](/docs/tools) or in the storage layer.
+
+Next, [trace a turn through AgentLoop](/docs/agent-loop) to see when the runtime assembles the prompt again.

@@ -1,0 +1,85 @@
+---
+title: Scope 与资源管理：如何实现 Cordis 的逆操作
+description: 在一次事件订阅前后各登记一个清理动作，观察初始化失败时，谁把监听器移除了。
+---
+
+笔记插件每次启动都会订阅 `note/saved`。第一次保存打印一条日志。热更新三次后，再保存一条笔记，应该打印几条？
+
+如果四次订阅都还在，就会打印四条。要让答案始终是一条，每次激活都得知道自己留下了什么，以及退出时怎样撤销它。
+
+## 谁来写逆操作
+
+在 Cordis 的 `ctx.effect` 里，执行函数可以返回一个清理函数。比如订阅外部消息源时，正向操作是添加监听器，逆操作是移除**这一次**添加的监听器。`ctx.on` 这样的内建操作已经封装了相应的清理逻辑，插件作者只需订阅一次。
+
+ETSC 沿用了这个分工。事件库知道如何移除监听器，工具库知道如何注销工具。**Effect Scope 负责保存并执行这些清理动作，ETSC 负责决定一次插件激活何时结束。** 每个登记在 Scope 上的清理动作称为 finalizer。
+
+这样，ETSC 可以复用 Effect 的清理列表、执行顺序和异步等待机制。插件仍然需要为自己直接创建的外部资源提供释放方法。
+
+## 用两个观察点找到第三个清理动作
+
+在仓库根目录运行两次示例，无需模型密钥。下面是第一次的输出。
+
+```sh
+bun examples/quickstart/scope/Run.ts
+bun examples/quickstart/scope/Run.ts --fail
+```
+
+```text
+Saved: greeting
+Before removal: 1
+After removal: 0
+Exit: Success
+```
+
+加上 `--fail` 后，只有最后一行变成 `Exit: Failure`。两次运行在退出后都会再触发一次事件，都没有打印 `Saved: after-close`。事件中心仍然存在，消失的是这次订阅。
+
+打开 `examples/quickstart/scope/Run.ts`。`report` 在执行时读取监听器数量。注意两个标签在代码里的顺序。
+
+```ts
+const setup = Effect.gen(function*() {
+  yield* Effect.addFinalizer(() => report("After removal:"))
+  yield* events.on("note/saved", (key) => Console.log("Saved:", key))
+  yield* Effect.addFinalizer(() => report("Before removal:"))
+  yield* events.serial("note/saved", "greeting")
+  if (fail) return yield* Effect.fail("setup failed")
+})
+
+const exit = yield* Effect.exit(Effect.scoped(setup))
+```
+
+这里用一个短暂的 Scope 模拟一次激活。默认的顺序 Scope 按登记的逆序执行清理，因而**最早登记的观察点，最后才读数**。
+
+| 登记顺序 | 谁登记了什么 | 关闭时发生什么 |
+| --- | --- | --- |
+| 1 | 示例登记 `After removal` | 最后执行，读到 0 |
+| 2 | `events.on` 登记 `remove` | 移除这一次订阅 |
+| 3 | 示例登记 `Before removal` | 最先执行，读到 1 |
+
+中间那一步藏在 [Events.on 的实现](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Events/internal/core.ts#L150-L181)里。每次注册都会生成一个独立的 `Symbol`。`remove` 按这个标识过滤监听器，通过 `Scope.addFinalizer` 登记的清理动作先停用注册项，再执行 `remove`。即使另一个插件也监听 `note/saved`，它的注册仍会保留。
+
+失败分支还有一个细节。`setup` 在注册成功后提前失败，根本没有机会在末尾返回一份汇总清理函数。已经登记的三个动作依然有效。`Effect.exit` 放在 `Effect.scoped` 外面，因此示例拿到退出结果时，清理已经完成。
+
+## 获取资源时就把释放方法交出去
+
+[Tools.register](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/agent-runtime/src/Tools.ts#L304-L328) 用 `Effect.acquireRelease` 把获取和释放写在一起。`insert` 成功后返回移除函数。`acquireRelease` 把它交给释放逻辑，`Effect.asVoid` 让插件只看到注册完成。即使登记了多个工具，每个注册也都有自己的逆操作。
+
+如果获取过程本身失败，释放函数还没有接管资源。这正是源码里另一个 `try/catch` 的用途。工具已插入但变更通知抛错时，注册代码会立即调用 `remove()`，然后再抛出错误。
+
+| 场景 | 选择 |
+| --- | --- |
+| 调用已管理生命周期的 `events.on` 或 `tools.register` | 直接 `yield*`，沿用激活 Scope |
+| 自己打开连接，成功后需要关闭 | `Effect.acquireRelease` 配对获取和释放 |
+| 已有清理动作，需要读取退出结果 | `Effect.addFinalizer((exit) => ...)` |
+| 库内部已经持有明确的 Scope | `Scope.addFinalizer(scope, cleanup)` |
+
+## 插件初始化返回后，订阅为什么还在
+
+上面的实验故意让 `setup` 结束时关闭 Scope。实际插件如果把 `events.on` 单独包进 `Effect.scoped`，订阅也会在这段代码返回时消失。要让监听器跟随插件，就在初始化函数中直接注册。
+
+[Instance 的监督逻辑](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Instance/internal/supervise.ts#L161-L221)为每次激活创建新的 `activeScope`，交给初始化过程。初始化成功后，该 Scope 在插件活跃期间保持打开。依赖撤销时，监督器等待下游消费者卸载，释放嵌套实例，再关闭包含 `activeScope` 的本轮作用域。依赖恢复后，新一轮激活重新注册监听器。
+
+[兼容层的 ctx.effect](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/bridge/internal/core/effect.ts#L18-L55)也使用 Scope。它把返回的清理函数登记到子作用域，同时保留手动释放的入口。这样，已有 Cordis 插件可以继续返回清理函数，原生插件也可以在获取每项资源时分别登记清理。
+
+回到开头的问题。热更新三次后，前三次订阅都已移除，下一条笔记只会触发当前监听器。已经写入的笔记仍然存在。撤销注册只影响后续调用，无法自动撤销外部写入。
+
+接下来看看[有了 Effect Context，为什么还需要 Registry？](/zh/docs/blog/context-registry) 也可以在[事件指南](/zh/docs/events)中运行完整插件。

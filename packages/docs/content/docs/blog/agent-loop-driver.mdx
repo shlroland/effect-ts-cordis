@@ -1,0 +1,107 @@
+---
+title: How do AgentLoopDriver and Inbox handle queues, steering and cancellation?
+description: Pause a model mid-request to see why a later message runs first, why two submissions share a reply and what happens to queued work after cancellation.
+---
+
+An agent is drafting a post. You ask it to publish when it finishes, then add “make it shorter.” If every message ran strictly in arrival order, the agent would publish the post before shortening it.
+
+The key question is **which turn should handle each message**. Publishing is a new task. Shortening the draft changes the current task. ETSC records that choice when a message enters the Inbox. AgentLoopDriver decides when to hand it to AgentLoop.
+
+## Pause the first request
+
+Run the example from the repository root. A local model echoes the last user input in each request, so you can follow the order without an API key.
+
+```sh
+bun examples/agent-loop-driver/Run.ts
+```
+
+```text
+Model inputs: draft -> shorten -> publish
+Replies: reply to shorten | reply to shorten | reply to publish
+After cancellation: reply to continue
+```
+
+Two Effect `Deferred` values control the first step. When the model receives `draft`, it signals `entered` and waits for `release` before returning text. That lets us make several changes while the same request is in flight.
+
+```ts
+const first = yield* agent.submit("draft")
+yield* Deferred.await(entered)
+const queued = yield* agent.submit("review")
+assert.ok(yield* agent.inbox.update(queued.id, "publish"))
+const steering = yield* agent.steer("shorten")
+const withdrawn = yield* agent.submit("discard")
+yield* agent.inbox.remove(withdrawn.id)
+assert.equal((yield* Effect.flip(withdrawn.await))._tag, "AgentError")
+yield* Deferred.succeed(release, undefined)
+```
+
+The first request still contains `draft`. While it runs, we edit `review` to say `publish` and withdraw `discard`. Two messages remain in the inbox.
+
+| Arrival | Message | Target | When it gets claimed |
+| --- | --- | --- | --- |
+| 1 | `publish` | `next-turn` | The driver starts another turn after the current one finishes. |
+| 2 | `shorten` | `next-step` | The loop finishes the current step and prepares another model request. |
+
+The model receives `shorten` first. The inbox preserves arrival order, but each claim selects a different target.
+
+## Why does the wake-up queue have room for only one item?
+
+[Inbox.ts](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Inbox.ts) contains two declarations that explain how the driver handles bursts of edits.
+
+```ts
+const pending = yield* Ref.make<ReadonlyArray<PendingMessage>>([])
+const wakeup = yield* Queue.dropping<void>(1)
+```
+
+The `pending` array holds the messages. The single slot in `wakeup` carries a notification that the state may have changed. Even if edits, steering and withdrawals happen in rapid succession, the driver only needs to read the latest state when it wakes up. Coalescing notifications leaves the messages intact.
+
+A single `Ref.modify` lets `claim` select matching messages and remove them from the array together. Starting a turn claims one `next-turn` message. Taking steering claims all pending `next-step` messages. Once a message has been claimed, `inbox.update` returns `false`. Changing a target with `move` puts the message at the end of the array and preserves its ID.
+
+## Why add a semaphore?
+
+One `Ref.modify` ensures each message is claimed at most once. The driver also tracks who is waiting for a reply and which turn is running. Suppose the driver claimed a newly added message before the submitter registered a reply handle. Where would the result go?
+
+The [submission code](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoopDriver.ts#L85-L115) coordinates those operations with a single-permit `Semaphore`. Each submission gets a `Deferred` for its result. The driver enqueues the message, stores its reply handle and Effect Context under the message ID, then publishes a snapshot. Claiming a message and updating the active turn require the same permit.
+
+The permit protects scheduling state. The driver releases it before waiting for the turn’s Fiber, so you can still edit messages and steer during a model request. A UI can subscribe to `agent.observeState` to read `inbox` and `activeTurn` from the same snapshot.
+
+## Why do two submissions get the same reply?
+
+The model already returned `reply to draft` at the end of the first step. With another step available, [AgentLoop.runSteps](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts#L254-L272) calls `takeSteering` before returning the final text. It finds `shorten`, appends it as a user message and runs another step. The first request stays unchanged.
+
+The [driver](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoopDriver.ts#L133-L206) adds the claimed steering submission’s reply handle to the current turn’s `replies` map. When that turn ends, all the handles in the map receive the same outcome. Both `first.await` and `steering.await` resolve to `reply to shorten`. The next turn then resolves `queued.await` to `reply to publish`.
+
+Two timing details matter here.
+
+- When a step is ready to finish the turn and there are no steering messages, the driver closes steering while checking the inbox under the same permit. A later `steer` call fails immediately with `AgentError`.
+- During the final allowed step, `steer` may return a handle even though `maxSteps` leaves no room for another request. At the end of the turn, the driver fails unclaimed steering submissions with `AgentError` so they cannot spill into the next turn.
+
+## What happens when a caller stops waiting?
+
+For the final experiment, the model waits indefinitely on the input `wait`. We queue `continue` and cancel the active turn.
+
+```ts
+const waiting = yield* agent.submit("wait")
+yield* Deferred.await(blocked)
+const id = yield* agent.activeTurn
+assert.ok(id)
+const next = yield* agent.submit("continue")
+assert.equal(yield* agent.cancelTurn(id), true)
+assert.ok(Exit.isFailure(yield* Effect.exit(waiting.await)))
+assert.equal(yield* agent.cancelTurn(id), false)
+const reply = yield* next.await
+assert.equal(reply, "reply to continue")
+```
+
+The [cancellation path](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoopDriver.ts#L117-L132) closes steering, interrupts the turn’s Fiber and waits for the driver to settle the turn’s replies. A second cancellation with the old ID returns `false`. Even if the next turn has started, a delayed cancellation cannot stop it.
+
+Choose an [Agent API](/docs/api/agents) based on how much work the caller should control.
+
+| Operation | Effect |
+| --- | --- |
+| Interrupt the Fiber waiting on `submission.await` | That waiter exits. The driver still handles the submission. |
+| Call `agent.inbox.remove(id)` | Withdraw an unclaimed message. Its waiter receives an `AgentError`. |
+| Interrupt the Fiber running `agent.send(text)` | Withdraw the message if queued, or interrupt the active turn that claimed it. |
+| Call `agent.cancelTurn(turnId)` | Interrupt only the matching active turn. Other queued tasks can still run. |
+
+Interrupting a turn can stop further execution, but an external write may already have completed. If the model stream drops just after a tool runs, is it safe to resend the request? Next, follow [AgentLoop’s retry decision](/docs/blog/agent-loop).

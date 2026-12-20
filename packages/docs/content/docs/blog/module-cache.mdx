@@ -1,0 +1,98 @@
+---
+title: How does ModuleCache trace source changes and reload affected plugins?
+description: Edit a shared file outside two plugin packages. Follow the loader as it finds both importers, refreshes the Bun or Node module cache and preserves an unrelated instance.
+---
+
+In the [previous article](/docs/blog/loader-profile), editing the storage configuration changed its fingerprint. Now leave the profile untouched and edit only `shared.mjs`, which two plugins import. Both entry files still have the same contents, paths and configuration. Will another `import()` pick up the change?
+
+## Edit one file and observe three services
+
+Run the experiment from the repository root. It creates three Cordis plugin packages in a temporary directory and cleans them up on exit.
+
+```sh
+bun examples/module-cache.ts
+```
+
+```text
+Dependents: reader, writer
+Reloaded: reader v2, writer v2
+Same timer: true
+```
+
+The reader and writer entries import the same version string and publish `{ version }` through `ctx.provide` when mounted. The timer defines its own constant.
+
+```text
+reader/index.mjs ──┐
+                  ├── ../shared.mjs
+writer/index.mjs ──┘
+
+timer/index.mjs
+```
+
+The example changes the shared version from `v1` to `v2` and passes the file path explicitly to `reloadProfile`. This lets us test dependency tracking and reloading independently of filesystem notification timing.
+
+```ts
+yield* publish("v2")
+const hits = yield* initial.moduleCache.dependents([shared])
+const affected = hits.map((file) => basename(dirname(file))).sort()
+assert.deepEqual(affected, ["reader", "writer"])
+
+const next = yield* reloadProfile(initial, options, [shared])
+assert.equal(next.launched, initial.launched)
+assert.deepEqual(ctx.get("reader"), { version: "v2" })
+assert.deepEqual(ctx.get("writer"), { version: "v2" })
+assert.equal(ctx.get("timer"), timer)
+```
+
+The first two service checks compare versions. The final check compares object identity. Restarting every plugin could still give the timer a value of `fixed`, but it would fail that identity check.
+
+## Why invalidate more than one module?
+
+Suppose the entry evaluates `import { version } from "../shared.mjs"`. The runtime can cache both the entry and the shared module. The [Bun and Node contract tests](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/test/loader/module-cache.test.ts) use independent module pairs to isolate the effects of invalidation.
+
+| Modules invalidated | Value seen through the entry | Explanation |
+| --- | --- | --- |
+| Shared module only | Old | The cached entry still references the original module. |
+| Entry only | Old | Evaluating the entry again can reuse its cached dependency. |
+| Both | New | Both modules load again and the entry receives the new export. |
+
+A reload therefore starts by finding the entries affected by a file change, invalidates the relevant code and remounts the plugins. Calling `invalidate` alone leaves existing service objects untouched.
+
+## How does ModuleCache find the importers?
+
+After a successful [load](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/ModuleCache.ts#L218-L247), ModuleCache saves the module namespace by real path and records the files it can trace from that entry. [closureOf](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/ModuleCache.ts#L125-L196) uses a stack to follow relative imports and a set to avoid revisiting files in cycles.
+
+The reader’s set includes its entry and the shared file. The writer’s set contains its own entry and the same shared file. Calling [dependents](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/ModuleCache.ts#L198-L216) with `[shared]` checks each set and returns the matching entry paths. The `importedFiles` operation instead takes the union of those sets so `watchProfile` can identify files outside plugin packages that also need watching.
+
+The scanner uses regular expressions for `from` clauses, side-effect imports and dynamic imports with string literals. It cannot infer a runtime choice such as `import(chosenPath)`. It records a bare package specifier’s resolved entry without traversing the package and stops scanning inside `node_modules`. The traversal follows up to 256 files per entry, including the entry itself. If an edit goes unnoticed, first check whether the file appears in `importedFiles`.
+
+## From entry paths to running plugins
+
+[reloadProfile](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L458-L505) first queries the existing cache for affected entries. A plugin package counts as changed if its directory contains a changed file or a matching entry. The loader passes the changed files, affected package directories and matching entries to `invalidate` before rebuilding the plan. Affected packages remount even when configuration fingerprints stay identical.
+
+On the first run of this experiment, `dependents` correctly identified reader and writer, but both still returned `v1`. The temporary directory path went through a symlink. ModuleCache returned real paths, while the loader’s `within` function checked membership by string prefix. Two paths pointed to the same directory but had different prefixes.
+
+The example resolves the directory before building `packageDirs`.
+
+```ts
+const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped())
+```
+
+This gives us two separate diagnostic checks. If no entries match, inspect the imports. If entries match but their plugins stay mounted, compare the real entry paths against the package directories.
+
+## How do Bun and Node refresh imports?
+
+Both implementations expose `load` and `invalidate` to the loader. Each runtime uses a different mechanism internally.
+
+- The [Bun implementation](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/ModuleCache.ts#L89-L111) deletes real-path keys from `require.cache`. For a directory target it removes cached entries under that directory.
+- The [Node implementation](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/ModuleCache.ts#L267-L347) also clears CommonJS entries. For ESM it tracks versions for invalidated files and directories. A resolution hook adds an `etsc_v` query parameter to matching file URLs, giving both entries and their imports new module identities. The owning Scope deregisters the hook when it closes.
+
+## Does the old plugin survive an import failure?
+
+The `lastLoaded(path)` operation retains the most recent successfully imported namespace. It tells you what code loaded successfully. To find out whether that plugin is still running, check the mount.
+
+The current [reload procedure](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L465-L530) stops the old mount when an import fails and records `restored: false`. If the import succeeds but activation fails, the loader tries to start the previous mount plan again. Even a successful restart cannot automatically restore the old instance’s memory.
+
+The experiment supplies the changed path explicitly. To trigger this process when an editor saves a file, see the [profile guide](/docs/profile) and [watchProfile implementation](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L645-L793).
+
+Next, follow [AppBoot](/docs/blog/app-boot) through a fresh startup to see when plugins can begin work and who cleans up if startup fails.

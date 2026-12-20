@@ -22,6 +22,9 @@ export default defineConfig({
   server: {
     port: 3000
   },
+  preview: {
+    host: "127.0.0.1"
+  },
   plugins: [
     fumadocsMdx(),
     tailwindcss(),

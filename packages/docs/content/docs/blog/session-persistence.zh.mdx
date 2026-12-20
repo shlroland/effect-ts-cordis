@@ -1,0 +1,98 @@
+---
+title: Session Persistence 如何恢复只差一个字节的日志？
+description: 用两个进程读写同一份会话，比较 JSONL 和 Zstd 遇到残缺尾部、损坏批次时的处理方式。
+---
+
+假设用户发出问题 A，助手给出回答 B。重启后，打开日志文件，最后一行里的 B 清晰可见，连 JSON 都能解析。可调用 `sessions.resume(id)` 后，历史里只有 A。再打开文件，B 那一行也消失了。
+
+缺少的那个字节是换行符。对 ETSC 的明文 JSONL 存储来说，**换行符标记一批条目的结束**。这个约定决定了重启后哪些记录还能进入会话。
+
+[Session 篇](/zh/docs/blog/session)讨论了怎样从已有记录恢复中断的工具调用。这次我们往前追一步，看看存储插件凭什么把一批记录交给 Session。
+
+## 从同一份日志制造两种故障
+
+在仓库根目录运行下面的实验。它在临时目录里写入固定消息，结束后自动清理，无需模型密钥。
+
+```sh
+bun examples/session-persistence/Run.ts
+```
+
+```text
+none corrupt batch: rejected, file unchanged
+none missing last byte: restored A, appended C, reopened A + C
+zstd corrupt batch: rejected, file unchanged
+zstd missing last byte: restored A, appended C, reopened A + C
+```
+
+子进程创建会话，写入 A 后正常退出。父进程从目录中找到会话，先保存一份只有 A 的文件快照，再恢复会话、追加 B、关闭宿主。接下来两次实验都从这份包含 A 和 B 的完整文件出发。
+
+| 改动 | 明文 JSONL | Zstd | 重新打开的结果 |
+| --- | --- | --- | --- |
+| 改动一个字节，长度不变 | 破坏数组末尾的 `]`，保留换行符 | 改动最后一帧的校验和 | 返回 `SessionError`，文件内容保持原样 |
+| 删掉最后一个字节 | 缺少换行符 | 校验和少一个字节，帧尚未结束 | 文件截回 A 的末尾，可以继续追加 C |
+
+实验直接修改已关闭的临时文件来模拟故障。为了单独观察存储行为，只写入用户和助手消息，不制造需要运行时补写结束事件的中断回合。
+
+## 为什么磁盘上有会话，管理器却列不出来？
+
+实验用两个插件启动宿主。一个提供日志存储，另一个管理当前宿主打开的会话。
+
+```ts
+const storage = jsonlSessionPersistencePlugin({ root, compression })
+const host = yield* App.launch(Plugin.mergeAll(storage, sessionManagerPlugin()))
+const sessions = yield* host.registry.get(SessionManager)
+const persistence = yield* host.registry.get(SessionPersistence)
+```
+
+子进程退出后，父进程的 `sessions.list` 为空，而 `persistence.list` 能找到一个 ID。这两个查询各自回答不同的问题。
+
+- [SessionPersistence](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence/src/SessionPersistence.ts) 定义 `create`、`open` 和 `list`。JSONL 插件按当前压缩配置筛选文件名，检查 ID 是否符合 UUID 格式。列出 ID 时还没有读文件内容。
+- [SessionManager](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/agent-runtime/src/Session.ts#L447-L487) 在内存里保存已加载的会话。`resume(id)` 命中缓存时直接返回已有实例。只有缓存未命中，才会打开日志并重建状态。因此实验每次检查重开行为时都会启动新宿主。
+
+如果省略 `compression`，插件默认读写 `<id>.jsonl.zstd`。显式设置 `compression: "none"` 才会读写 `<id>.jsonl`。换配置不会转存旧文件。重启后找不到会话时，先核对 `root` 解析出的目录和文件后缀。
+
+## 一行到底存了什么？
+
+这是子进程写完 A 后的一份明文日志。每次运行的 UUID 和时间戳都会变化。
+
+```text
+{"kind":"session","version":1,"id":"919484cf-c452-4912-ac2c-1848b3017704","initialSegmentId":"b98025e5-78fd-487d-b411-4e58fe90bf1e"}
+[{"kind":"record","record":{"type":"plugin:etsc/session-event","seq":0,"time":1797647597309,"data":{"kind":"user","text":"A"}}}]
+```
+
+首行是日志头。`id` 标识会话，`initialSegmentId` 标识最初的历史段。[创建日志时](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence-jsonl/src/JsonlSessionPersistence.ts#L122-L141)，插件先在同一目录的临时文件中写入并同步日志头，再用硬链接发布正式文件名，最后同步目录。
+
+第二行最外层是一对方括号。每次非空的 `log.append(batch)` 写入一个数组。数组里的 `record` 保存事件，`segment` 则记录新历史段从哪个段、哪个序号之前继承历史。例如，恢复中断的工具调用时，[makeSession](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/agent-runtime/src/Session.ts#L350-L369) 可以把补写的工具结果和回合结束事件一起交给 `append`。它们占用两个记录序号，却只占一行。
+
+Zstd 模式把每行单独压成一个带校验和的帧。日志头占一帧，A 和 B 各自追加一次，因此这个实验中完整的文件共有三帧。
+
+## 为什么有时截断，有时原样保留？
+
+[decodeLog](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence-jsonl/src/JsonlSessionPersistence.ts#L27-L52) 用 `offset` 记录上一批验证通过后的位置。每次循环先找当前批次的结束位置，再解析内容。
+
+```ts
+const end = compressed
+  ? yield* Effect.try({ try: () => frameEnd(bytes, offset), catch: persistenceError })
+  : bytes.indexOf(0x0a, offset) + 1
+if (!end) break
+```
+
+明文模式查找换行符。找不到时，`indexOf` 返回 `-1`，加一恰好为 0。即使 B 的 JSON 已经完整，解析器也会停在 A 后面。压缩模式下，[frameEnd](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence-jsonl/src/SessionZstd.ts#L21-L44) 检查帧头、数据块和校验和所占的字节。最后一个校验字节还没到，函数就无法给出完整帧的结束位置。
+
+只要已有合法且 ID 匹配的日志头，[openLog](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence-jsonl/src/JsonlSessionPersistence.ts#L77-L94) 就能把这种未完成的尾部截掉、同步文件，再将写入位置移到 `offset`。实验在追加 C 之前逐字节比较修复后的文件和最初保存的快照，确认两者完全相同。
+
+另一种情况是边界完整，内容校验却失败了。实验里的坏括号会使 JSON 解码失败，错误的校验和会使 Zstd 解压失败。两种情况都会在执行截断之前返回错误。明文模式没有帧校验和，如果改动后的内容仍然通过 JSON 和 Schema 校验，存储层可能无法发现它。
+
+文件解码通过后，[applyEntries](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/agent-runtime/src/Session.ts#L279-L305) 还会检查记录序号是否连续、历史段引用是否合法。修复后 B 已经丢弃，C 用的是序号 1。最后一次重开读到 A 和 C，序号依次为 0、1。
+
+## 写入过程中出错怎么办？
+
+上面的实验模拟了重新打开文件时能看到的字节。进程还在运行时，如果写入本身报错，插件有机会当场处理。
+
+1. [Session 的 commit](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/agent-runtime/src/Session.ts#L377-L381) 先计算下一份状态，等待 `log.append` 完成后才更新 `SubscriptionRef`。
+2. [共享写入逻辑](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence/src/SessionLogWriter.ts#L29-L59) 用一个许可的信号量串行执行读、追加和同步操作。它先校验整批条目，等后端写入成功后才更新内存中的日志。
+3. [JSONL 后端](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence-jsonl/src/JsonlSessionPersistence.ts#L95-L120) 每批都执行 `writeAll` 和 `file.sync`。任一步报错，后端会尝试截回先前的位置、同步并重新定位。若回滚也失败，当前句柄会拒绝后续非空追加和 `flush`。
+
+还有一条部署时需要留意的限制。[写入者登记表](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/session-persistence/src/SessionLogWriter.ts#L10-L27) 是每个存储实例自己的 `Set`，Scope 关闭时释放占用。它能阻止同一实例重复打开同一个 ID，无法协调两个进程同时写同一个文件。实验先等子进程退出再接手日志，验证的是跨进程接续。
+
+日志可以一直增长。当前实现打开时会读入整个文件，逐批解码。[上下文压缩](/zh/docs/blog/context-compaction)解决的是另一项开销。它缩短发给模型的历史，磁盘上仍保留原始记录。

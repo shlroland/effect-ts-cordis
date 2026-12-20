@@ -1,0 +1,244 @@
+---
+title: 实例生命周期
+description: 依赖缺失时等待，卸载时清理，恢复时重新初始化，以及配置和源码热更新的边界。
+---
+
+[服务与依赖](/zh/docs/services) 用 `Notes` 定义存储能力，由 `NotesTools` 消费。现在考虑运行中的变化：存储插件退出了，工具该怎么办？新的存储实现出现后，谁负责重新注册工具？
+
+ETSC 为插件维护一个 `Instance`，监督声明的依赖，并管理每轮激活的 Scope。同一个 Instance 可以多次加载和卸载。每轮初始化创建的资源属于这一轮 Scope。Effect 的 Fiber 则用于执行并发任务，不代表插件实例。
+
+## 依赖缺失：等待初始化条件
+
+`NotesTools` 声明依赖 `Notes` 和 `Tools`。只要其中一个服务不可用，实例就保持 `Pending`，初始化函数不会执行。`waitReason` 记录缺失的服务，Registry 变化后监督器会重新检查。
+
+运行时按节点的 requirements 列表等待。本例用 `Plugin.requires` 显式声明，配置了 [Bun 插件](/zh/docs/plugin-graphs)的项目也可以在模块加载时从类型推导。
+
+服务齐备后，实例进入 `Loading`，获取依赖快照并执行初始化。成功后进入 `Active`。如果初始化期间依赖已经被撤销或替换，运行时会清理这一轮，不会把过期的初始化结果标记为 Active。
+
+`App.launch` 还提供启动就绪检查：默认等待每个直接子实例进入 Active 的时限为 5 秒，可以通过 `within` 设置。持续缺失依赖会导致 `LaunchTimeout`。引擎允许 Pending，并不意味着启动调用会无限等待。
+
+## 卸载时释放资源
+
+运行时只能执行已经注册的清理操作。插件打开连接后，应使用 `Effect.acquireRelease` 注册关闭操作；其他清理可以用 `Effect.addFinalizer` 注册。普通变量、未托管的定时器和外部写入不会自动恢复。
+
+撤销 Notes 后，检查 NotesTools 是否回到 `Pending`，工具和监听器数量是否归零。提供者会等待消费者完成卸载再释放资源。参阅[为什么先清理消费者](/zh/docs/blog/unload)。
+
+## 恢复：重新执行初始化
+
+新的 Notes 实现可用后，仍然存活的 NotesTools 实例重新进入 Loading。它取得新的服务对象，在新的 Scope 中重新注册工具，然后进入 Active。
+
+```text
+Pending → Loading → Active → Unloading → Pending
+             ↑                              │
+             └──────── 依赖恢复 ─────────────┘
+```
+
+恢复意味着重新初始化。上一轮 Ref、连接和工具对象不会自动迁移。上一章的内存 Notes 重新创建后，数据为空；文件 Notes 可以重新读取已有文件，因为文件位于插件 Scope 之外。
+
+已经缓存旧服务对象的外部代码也不会自动获得新对象。需要跟随服务变化的消费者，应放进具有明确依赖的插件中。
+
+## 永久释放：Disposed 不会恢复
+
+依赖暂时消失结束的是一次激活。`Instance.dispose(instance)` 结束的是整个实例，包括它的子实例和 Scope。后续即使服务重新出现，这个实例也不会加载，需要重新挂载插件。
+
+`App.launch` 把根实例的释放绑定到调用方 Scope。外层 `Effect.scoped` 结束时，会触发整棵插件树的清理。
+
+不要只靠看到 `Disposed` 状态判断清理完成。当前实现会先发布状态，再关闭 Scope。需要等待清理完成时，应等待 dispose 操作本身返回。
+
+## 初始化失败：Failed 不等于 Pending
+
+| 状态 | 含义 |
+| --- | --- |
+| Pending | 等待依赖或下一轮加载。 |
+| Loading | 正在初始化。 |
+| Active | 当前激活已就绪。 |
+| Unloading | 正在结束当前激活。 |
+| Failed | 初始化失败，失败原因保存在实例状态中。 |
+| Disposed | 实例永久释放。 |
+
+初始化抛错会关闭这一轮 Scope，并进入 Failed。默认监督器可以在后续 Registry 变化或显式重载时再次尝试。启用 `holdRetry` 时，只等待显式重载。这里没有自动退避重试策略。
+
+`App.launch` 观察到子实例 Failed 时返回 `ChildFailed`。排查时，应结合实例 `states` 中的 failure 和日志读取原始原因。
+
+## 热更新：区分配置重载与源码替换
+
+### 配置重载
+
+Cordis 兼容层的挂载句柄提供 `update(config)` 和 `restart()`。默认重载会结束旧激活，再使用当前配置初始化。兼容层的更新处理器可以接管配置变更，因此 update 不一定重新启动插件。
+
+转换期间不会并行初始化同一个实例。连续提交的更新可以合并到最新目标，中间配置不保证逐一激活。依赖仍然缺失时，更新可以完成，但实例继续 Pending；更新返回不等于服务一定可用。
+
+这些是兼容层句柄的接口，不应写成 `App.launch` 返回值的方法。
+
+### 源码热更新
+
+`@etsc/loader` 的 `reloadProfile` 处理 Profile 与插件模块变更；`watchProfile` 提供文件监听。Loader 根据变化选择保留或重新挂载插件，底层的卸载与依赖恢复仍由 Instance 和 Registry 负责。单独调用 App.launch 不会启动文件监听。
+
+当前 Loader 测试覆盖了入口源码和导入文件变化后重新加载，以及替换插件激活失败后尝试恢复上一版。模块导入失败的行为不同：旧插件会停止，修复后可在下一次重载恢复。不能把热更新理解成任何失败都能无缝回滚。
+
+热更新也不承诺迁移内存状态、回滚外部副作用或让正在执行的请求无损继续。需要保留的数据应放入持久化服务，资源释放应绑定到激活 Scope。
+
+## 实战：撤销、恢复与永久释放
+
+这个示例复用[服务与依赖](/zh/docs/services)的 Notes 契约。消费者依赖 Notes 和 Tools，每轮激活注册一个 read_note 工具及一个事件监听器。只加载工具注册表，不创建 Agent，也不调用模型接口。
+
+在仓库根目录运行：
+
+```sh
+bun examples/quickstart/lifecycle/Run.ts
+```
+
+预期输出：
+
+```text
+Missing Notes: Pending, activations=0
+Listener generation: 1
+First provider: Active, read_note=first
+Withdrawn: Pending, tools=0, listeners=0, cleanups=1
+Listener generation: 2
+Replacement: Active, read_note=second, activations=2
+After dispose and restore: Disposed, activations=2, cleanups=2
+```
+
+### 1. 缺少依赖时不初始化
+
+入口先挂载 Tools 和消费者，暂不提供 Notes。工具注册表先进入 Active，消费者保持 Pending，激活次数为 0。
+
+这里使用 Instance.use，因为它允许先得到实例句柄，再补齐依赖。App.launch 会等待初始就绪，不适合演示这种分阶段启动。所有实例使用同一个 Registry，根实例通过 acquireRelease 绑定清理。
+
+### 2. 提供服务后建立第一轮资源
+
+入口提供含有 first 笔记的 Notes，等待消费者 Active，再调用 read_note。断言验证返回 first，并触发一次事件，观察 generation 1 的监听器。
+
+消费者从本轮初始化捕获 Notes 对象。工具注册和监听器注册都发生在这轮激活的 Scope 中。
+
+### 3. 撤销后验证资源确实消失
+
+等待 registry.unregister(Notes) 完成，并等消费者回到 Pending。示例同时检查工具列表为空、监听器列表为空、清理次数为 1。这样验证的不只是状态变化，还包括注册资源已经移除。
+
+### 4. 恢复后使用新的服务
+
+提供含有 second 笔记的新 Notes。消费者重新初始化，激活次数变成 2。read_note 返回 second，证明当前工具绑定了新服务。工具和监听器数量都恰好为 1，证明旧注册没有积累。
+
+### 5. dispose 后不会自动复活
+
+等待 Instance.dispose(consumer) 返回，再撤销并重新提供 Notes。消费者仍是 Disposed，激活次数保持 2，清理次数变成 2，工具和监听器均为空。
+
+这里等待的是 dispose 操作本身，而非仅观察 Disposed 状态。需要再次使用这个消费者时，必须重新挂载。
+
+### 完整代码
+
+```ts
+import { ToolError, Tools, toolsPlugin } from "@etsc/agent-runtime"
+import { Events, Instance, Plugin, Registry } from "@etsc/core"
+import { Console, Effect, Ref, Schema, Stream } from "effect"
+import assert from "node:assert/strict"
+import { Notes } from "../services/Notes.ts"
+
+interface NoteEvents {
+  readonly "note/read": { readonly payload: undefined; readonly error: never }
+}
+
+const memoryNotes = () => {
+  const entries = new Map<string, string>()
+  return Notes.of({
+    save: (key, text) =>
+      Effect.sync(() => {
+        entries.set(key, text)
+      }),
+    get: (key) => Effect.sync(() => entries.get(key) ?? null)
+  })
+}
+
+const waitFor = (instance: Instance.Instance, status: Instance.InstanceStatus) =>
+  instance.states.pipe(
+    Stream.filter((state) => state.status === status),
+    Stream.take(1),
+    Stream.runDrain,
+    Effect.timeout("2 seconds")
+  )
+
+const program = Effect.scoped(Effect.gen(function*() {
+  const registry = yield* Registry.Registry
+  const hub = yield* Events.make()
+  const events = Events.typed<NoteEvents>(hub)
+  const activations = yield* Ref.make(0)
+  const cleanups = yield* Ref.make(0)
+  const Consumer = Plugin.service("example/lifecycle-consumer")<{ readonly generation: number }>()
+  const ConsumerLive = Plugin.effect(Consumer, function*() {
+    const notes = yield* Notes
+    const tools = yield* Tools
+    const bus = yield* Events.as<NoteEvents>()
+    const generation = yield* Ref.updateAndGet(activations, (n) => n + 1)
+    yield* Effect.addFinalizer(() => Ref.update(cleanups, (n) => n + 1))
+    yield* tools.register({
+      name: "read_note",
+      description: "Read the greeting note",
+      inputSchema: Schema.toStandardSchemaV1(Schema.Struct({})),
+      run: () => notes.get("greeting").pipe(Effect.mapError(() => new ToolError({ message: "Read failed" })))
+    })
+    yield* bus.on("note/read", () => Console.log(`Listener generation: ${generation}`))
+    return { generation }
+  }).pipe(Plugin.requires([Notes, Tools]))
+
+  const root = yield* Effect.acquireRelease(
+    Instance.use(Plugin.mergeAll(toolsPlugin(), ConsumerLive), { events: hub }),
+    Instance.dispose
+  )
+  const children = yield* root.children
+  const consumer = children.find((child) => child.name === Consumer.pluginKey)
+  const toolInstance = children.find((child) => child.name === Tools.pluginKey)
+  assert.ok(consumer)
+  assert.ok(toolInstance)
+  yield* waitFor(toolInstance, "Active")
+  const tools = yield* registry.get(Tools)
+  assert.equal(yield* consumer.status, "Pending")
+  assert.equal(yield* Ref.get(activations), 0)
+  yield* Console.log("Missing Notes: Pending, activations=0")
+
+  const first = memoryNotes()
+  yield* first.save("greeting", "first")
+  yield* registry.provide(Notes, first)
+  yield* waitFor(consumer, "Active")
+  assert.equal(yield* tools.execute("read_note", {}), "first")
+  yield* events.serial("note/read", undefined)
+  yield* Console.log("First provider: Active, read_note=first")
+
+  yield* registry.unregister(Notes)
+  yield* waitFor(consumer, "Pending")
+  assert.equal((yield* tools.list).length, 0)
+  assert.equal((yield* events.callbacks("note/read", undefined)).length, 0)
+  assert.equal(yield* Ref.get(cleanups), 1)
+  yield* Console.log("Withdrawn: Pending, tools=0, listeners=0, cleanups=1")
+
+  const second = memoryNotes()
+  yield* second.save("greeting", "second")
+  yield* registry.provide(Notes, second)
+  yield* waitFor(consumer, "Active")
+  assert.equal(yield* Ref.get(activations), 2)
+  assert.equal((yield* tools.list).length, 1)
+  assert.equal((yield* events.callbacks("note/read", undefined)).length, 1)
+  assert.equal(yield* tools.execute("read_note", {}), "second")
+  yield* events.serial("note/read", undefined)
+  yield* Console.log("Replacement: Active, read_note=second, activations=2")
+
+  yield* Instance.dispose(consumer)
+  yield* registry.unregister(Notes)
+  yield* registry.provide(Notes, memoryNotes())
+  assert.equal(yield* consumer.status, "Disposed")
+  assert.equal(yield* Ref.get(activations), 2)
+  assert.equal(yield* Ref.get(cleanups), 2)
+  assert.equal((yield* tools.list).length, 0)
+  assert.equal((yield* events.callbacks("note/read", undefined)).length, 0)
+  yield* Console.log("After dispose and restore: Disposed, activations=2, cleanups=2")
+  yield* registry.unregister(Notes)
+})).pipe(Effect.provide(Registry.layer))
+
+await Effect.runPromise(program)
+```
+
+waitFor 使用实例状态流等待目标状态，并设置超时，不通过固定 sleep 猜测初始化何时完成。程序内的断言会在状态或资源数量不符合预期时使运行失败。
+
+为了单独观察消费者，本例由入口直接提供和撤销 Notes 绑定，而不是挂载一个存储提供者插件。因此它验证消费者的清理和恢复，不演示存储插件自己的连接关闭顺序。真实提供者应将连接等资源绑定到其激活 Scope。示例内存 Map 没有需要关闭的外部资源；unregister 撤销的是服务绑定，不会销毁调用方手中保留的 JavaScript 对象。
+
+初始化成功却没有进入 Active 时，参阅 [Instance 生命周期状态机](/zh/docs/blog/instance)。

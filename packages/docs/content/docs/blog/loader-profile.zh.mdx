@@ -1,0 +1,96 @@
+---
+title: Loader 与 Profile 如何组装和重载插件？
+description: 只改一行存储配置，观察哪些实例被替换、哪些服务重新创建，以及恢复旧配置后数据为什么消失了。
+---
+
+[混合运行时](/zh/docs/blog/mixed-runtime)只在补丁里增加了一条 `native-runtime`，原生 AgentLoop 就能调用 DSH 工具。如果运行中再改一条配置，Loader 怎么判断哪些插件需要重启？依赖它们的 Agent 又怎样拿到新服务？
+
+我们把问题缩小到三个插件。`storage` 提供内存存储，`storage-json` 依赖它写入笔记，`timer` 与两者无关。只修改 `storage` 的配置，三者会有三种不同的结果。
+
+## 先做两次重载
+
+在仓库根目录运行示例。它把 Profile 写进临时目录，复用仓库里的 [bundle](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/profile/bundles/profile-base/bundle.toml) 和[插件实现](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/profile-plugins.ts)，不会修改原有配置。
+
+```sh
+bun examples/profile-reload.ts
+```
+
+```text
+Initial: second:json:note
+Reload: third:json:note | same writer entry, new service
+Restored: third | note missing
+```
+
+最后一次重载故意把字符串字段改成数字，所以还会看到 `SchemaError: Expected string` 警告。最后一行尤其值得注意。配置已经恢复成 `third`，刚刚写入的笔记却不见了。
+
+## 从配置文件到挂载计划
+
+应用通常从 [boot](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/index.ts) 启动。默认的 TOML 路径读取 `profile.toml`，解析插件包目录，再调用 `loadProfile`。指定 `format: "dsh"` 时，[DSH 启动入口](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/DshBoot.ts) 读取 YAML 和补丁层，也把结果交给 `loadProfile`。实验直接调用底层 API，以便在两次加载之间检查实例。
+
+```toml
+bundles = ["profile-base"]
+
+[[overrides]]
+id = "storage"
+config = { root = "second" }
+```
+
+[readTomlProfile](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/TomlProfile.ts#L56-L112) 按声明顺序读取 bundle，最后处理 Profile 自己的插件和覆盖项。这里 bundle 已经声明了 `storage`，默认值为 `first`。覆盖项按 `id` 找到它，用整个 `config` 替换原配置。若旧配置还有其他字段，需要在覆盖项里显式保留。
+
+[planSlots](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L261-L377) 合并各层条目，跳过禁用项，沿分组向下传递[挂载设置](/zh/docs/blog/realms)和依赖声明。遇到具体插件时，它需要回答两个问题。
+
+- **加载哪个实现？** 用 `name` 优先查找 `catalog` 里的工厂，否则根据 `packageDirs` 加载模块。实验用 `profileCatalog()` 直接提供工厂，混合运行时则从已安装的包加载。
+- **这次挂载对应哪个条目？** 用 `id` 标识挂载位置。计划还保存一份指纹，包含实现名、配置、注入声明和继承的设置。重载时，同一个 ID 的内容可能已经变化。
+
+找不到实现时，`loadProfile` 会把条目列入 `unknown`。上层 `boot` 会把非空的 `unknown` 转成 `UnknownProfilePlugins`。如果自己使用底层 API，也要决定哪些诊断应当阻止启动。
+
+## 为什么消费者可以写在提供者前面？
+
+bundle 把 `storage-json` 排在 `storage` 前面。写入插件初始化时执行 `yield* Storage`，示例使用的 `@etsc/bun-plugin/auto` 从中推导出依赖。运行时可以先挂载消费者，等 Registry 中出现对应服务再激活它。
+
+[挂载代码](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L887-L944)把原生插件图交给 `Instance.use`。对于 Cordis 组件，它创建以条目 ID 命名的容器，再通过 [Cordis Context](/zh/docs/blog/bridge) 调用 `ctx.plugin`。两条路径共用宿主的根实例、Registry 和事件中心。配置文件决定挂载哪些条目，[Instance](/zh/docs/blog/instance) 根据依赖决定每一轮激活何时开始和结束。
+
+## 改一行配置，为什么出现三种结果？
+
+第一次重载把 `root` 从 `second` 改成 `third`。[reloadProfile](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L465-L530) 先重新生成计划，再按 ID 比较现有条目。已删除、指纹变化或所属包受到源码变更影响的条目会被卸载。仍然匹配的挂载继续保留。
+
+```ts
+const next = yield* reloadProfile(first, yield* read("third"))
+assert.deepEqual(next.rolledBack, [])
+assert.equal(next.launched.registry, registry)
+assert.equal(yield* registry.get(Timer), timer)
+assert.notEqual(yield* activeEntryId(next, "storage"), storageId)
+assert.equal(yield* activeEntryId(next, "storage-json"), writerId)
+const updated = yield* registry.get(StorageJson)
+assert.notEqual(updated, writer)
+```
+
+| 条目 | Loader 做了什么 | 从 Registry 读到了什么 |
+| --- | --- | --- |
+| `timer` | 保留原挂载 | 同一个服务对象 |
+| `storage` | 配置指纹变化，重新挂载 | 新存储，根目录标识变为 `third` |
+| `storage-json` | 保留原挂载容器 | 新写入服务，使用新存储 |
+
+第三行最容易误判。旧 Storage 被撤销时，依赖它的写入插件退出本轮激活。新 Storage 就绪后，同一个挂载容器里的插件再次初始化，新的 `write` 闭包才会捕获新存储。**挂载容器的 ID 可以保持不变，服务对象仍然会换。**
+
+这也是 `activeEntryId` 要等待子实例进入 `Active` 的原因。重载返回时，保留下来的消费者可能还在恢复。此时直接执行 `registry.get(StorageJson)` 可能得到 `ServiceNotFound`。示例等待状态流，再重新取服务，最后用 `third:json:note` 验证实际写入路径。
+
+## 恢复旧版本能找回笔记吗？
+
+第二次重载把 `root` 设为 `42`。这是合法的 TOML 数值，但存储插件要求字符串。新实例激活失败后，Loader 移除失败的挂载，再尝试用上一版计划启动存储。
+
+```ts
+const failed = yield* reloadProfile(next, yield* read(42))
+assert.deepEqual(failed.rolledBack.map(({ id, restored }) => [id, restored]), [["storage", true]])
+const restored = yield* registry.get(Storage)
+assert.equal(restored.root, "third")
+assert.ok(Option.isNone(yield* restored.get("note")))
+```
+
+`restored: true` 说明上一版重新启动成功。旧存储在 Scope 关闭时已经清空 Map，重新启动会分配另一张空表。需要跨重载保留的数据，应交给生命周期更长的存储服务或持久化后端。
+
+还要区分模块导入失败。重载时如果包本身无法导入，Loader 会停止对应的旧挂载并记录 `restored: false`。排查时先看失败条目的 `id`、`message` 和 `restored`，再确认依赖方是否恢复。
+
+示例显式调用 `reloadProfile`，所以每一步都可以重复验证。需要持续监听文件时，[watchProfile](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L615-L793) 会收集变化、更新监听范围并调用同一个重载流程。两种配置格式和监听选项见 [Profile 加载与热更新](/zh/docs/profile)。
+
+如果配置保持不变，只修改两个插件共同导入的文件呢？下一篇跟踪 [ModuleCache 如何传播源码变化](/zh/docs/blog/module-cache)。

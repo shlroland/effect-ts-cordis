@@ -1,0 +1,150 @@
+---
+title: Agent Headless：如何观察一个运行中的 Agent？
+description: 在工具等待审批时关闭窗口，重新接入同一个 Agent。通过三个窗口的本地实验，理解订阅的生命周期、快照与实时事件的衔接，以及重连能恢复哪些信息。
+---
+
+你让 Agent 跑一组测试。审批请求刚出现，窗口就关了。重新打开时，如果再发一次“运行测试”，Agent 就会收到两份任务。怎样找到还在等你批准的那一次调用？
+
+在 ETSC 里，应用持有 Agent，窗口只持有自己的订阅。只要原 Agent 还在运行，窗口就可以用 `agents.get(sessionId)` 找回它，再调用 `attach(agent)` 读取当前状态，随后接收实时事件。
+
+这里的 `@etsc/agent-headless` 供同一进程内的受信任宿主使用。要了解 DSH 官方命令如何启动并跑完一次任务，可以读 [DSH Headless](/zh/docs/blog/dsh-headless)。
+
+## 关掉第一个窗口，看看工具执行了几次
+
+在装好依赖的仓库根目录运行两次[长驻应用示例](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/examples/agent-headless/LongLived.ts)。每次运行都在一个进程里模拟三个窗口。模型和 [`sample_tests` 工具](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/examples/agent-headless/Task.ts)都使用本地数据，无需 API 密钥。
+
+```sh
+bun examples/agent-headless/LongLived.ts
+bun examples/agent-headless/LongLived.ts --reject
+```
+
+第一次运行时，第一个窗口提交任务，在收到审批通知后关闭。第二个窗口重新接入，允许这次调用。第三个窗口只问了一句“上次的结果是什么？”
+
+```text
+tool-queued sample_tests
+Refresh approvals
+Reconnected sample_tests allow-once
+tool-started sample_tests
+Refresh approvals
+tool-result success
+Sample suite — 2 passed, 1 failed.
+Turn completed
+Previous run — 2 passed, 1 failed.
+Turn completed
+```
+
+输出里有两次 `Turn completed`，却只有一次 `tool-started`。第三个窗口里的回答来自同一会话的工具记录。`tool-result success` 表示工具成功返回了结果，其中的 `1 failed` 是示例预设的一项测试失败。
+
+加上 `--reject` 再跑，工具从 `tool-queued` 直接走到 `tool-result failure`，中间没有 `tool-started`。审批被拒绝，运行时把失败原因交给模型，模型仍能回答 `Approval rejected for sample_tests`。**工具有没有执行、这一轮有没有完成，是两个独立的问题。** [示例测试](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/test/agent/headless-examples.test.ts)分别检查了工具启动次数、轮次 ID 和两次回答。
+
+## 接入一个已经在运行的 Agent
+
+如果你只想看当前进度，可以把已有的 [Agent](/zh/docs/api/agents) 传给下面的函数。它先打印当前轮次和排队输入，之后每收到一个事件就打印它的类型。
+
+```ts
+import { attach } from "@etsc/agent-headless"
+import type { Agent } from "@etsc/agent-runtime"
+import { Console, Effect, Stream } from "effect"
+
+export const observe = (agent: Agent) =>
+  Effect.scoped(Effect.gen(function*() {
+    const { initial, events } = yield* attach(agent)
+    yield* Console.log(initial.activeTurn, initial.inbox)
+    yield* Stream.runForEach(events, (event) => Console.log(event.kind))
+  }))
+```
+
+`turn-ended` 只表示一轮结束，连接还能收到下一轮的事件。如果要同时打开两个窗口，让它们各自调用一次 `attach`。每条事件流只供一个读者消费。
+
+## 第一个窗口关闭时，谁还持有任务？
+
+[示例的外层 Scope](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/examples/agent-headless/LongLived.ts#L12-L34) 创建应用和 Agent。下面这段代码给第一个窗口单独开了一个 [Scope](/zh/docs/blog/scope)。应用启用 `permissionsPlugin({ interactive: true })`，等 `Permission` 就绪，再把 `Approval` 服务传给有权审批的窗口。
+
+```ts
+const agent = yield* agents.create({ model })
+
+const submission = yield* Effect.scoped(Effect.gen(function*() {
+  const connection = yield* attach(agent, { approval })
+  const submitted = yield* agent.submit(task)
+  yield* connection.events.pipe(
+    Stream.takeUntil((event) => event.kind === "approvals-changed" || terminal(event)),
+    Stream.runForEach(render)
+  )
+  return submitted
+}))
+```
+
+先 `attach` 再 `submit`，即使 Agent 立刻开始工作，订阅也已经就绪。`terminal` 匹配 `turn-ended` 和 `turn-error`。本次先收到 `approvals-changed`，窗口退出内层 Scope，释放自己的订阅。外层还保留着 Agent 和返回的 `submission`。
+
+为什么这里用 `submit`？[AgentLoopDriver](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/AgentLoopDriver.ts#L109-L127) 把输入排进收件箱，为结果创建一个 `Deferred`，再把提交 ID 和等待结果的 `await` 交给调用方。第二个窗口可以继续等待原来的 `submission.await`。
+
+如果第一个窗口改用 [`agent.send`](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/AgentLoopDriver.ts#L263-L269)，它会一直等待回复。此时若关闭窗口并中断等待，驱动器也会中断这次提交。
+
+## 第二个窗口从哪里找到待审批的调用？
+
+第一个窗口已经收过 `approvals-changed`。第二个窗口如果只等下一条通知，就可能一直看不到眼前这条请求。[重连代码](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/examples/agent-headless/LongLived.ts#L36-L58)先查找原 Agent，再读取新连接的待审批列表。
+
+```ts
+const live = yield* agents.get(agent.id)
+if (!live) return yield* new AgentError({ message: "Agent closed during reconnect" })
+
+const connection = yield* attach(live, { approval })
+const approvals = connection.approvals
+const request = approvals?.initial.find((item) =>
+  item.turnId === connection.initial.activeTurn && item.tool === "sample_tests" && item.callId === "suite"
+)
+```
+
+这里有两份信息。原生会话的 `connection.initial.pendingTools` 显示调用 `suite` 还在排队。`approvals.initial` 则告诉窗口，当前会话里哪些请求正在等人决定。排队可能有多种原因，只有后者提供了可以答复的审批 ID。
+
+用户做出选择后，窗口调用 `yield* approvals.respond(request.id, decision)`。这里用的是审批请求的 `id`。工具的 `callId` 用来匹配调用。若两个窗口同时答复，[只有一个答复会生效](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/test/agent/headless-approvals.test.ts#L134-L160)。另一个收到 `false`，应重新读取 `yield* approvals.pending`。
+
+[审批订阅](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-headless/src/Approvals.ts#L27-L50)只发出刷新信号，多次变化可能合并成一次通知。收到 `approvals-changed` 就重新读取列表。审批通知和工具事件来自两条独立的流，因此 `Refresh approvals` 的出现顺序可能与上面的输出略有不同。
+
+示例同时读取事件、等待用户决定和执行 `submission.await`，用户考虑时窗口仍能更新。第三个窗口只调用 `attach(live)`，不传 `approval`，也就没有审批入口。
+
+## 读快照时，Agent 已经答完了怎么办？
+
+假设先读历史，再订阅事件。两步之间，Agent 刚好把回复写进了会话。旧历史没有这条回复，后开的订阅也错过了提交事件。窗口会一直显示“正在回答”。
+
+[`attach` 的实现](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-headless/src/Headless.ts#L103-L124)把顺序反过来。`open` 先注册订阅，读取快照期间产生的事件会进入这个连接的缓冲区。
+
+```ts
+const subscription = yield* agent.events.open
+const watcher = approval ? yield* watchApprovals(agent, approval) : undefined
+const initial = yield* snapshot(agent)
+yield* subscription.check
+const events = subscription.events.pipe(follow(agent, initial, includeReasoning))
+```
+
+这样又出现了重叠。假如快照已经有了回复，再把缓冲区里的回复追加一遍，界面就会显示两条。更麻烦的是，[`snapshot`](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-headless/src/Snapshot.ts#L16-L26) 先读调度状态，再读会话历史，两份数据可能处在不同的时刻。
+
+仓库里有个[专门安排在两次读取之间完成一轮的测试](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/test/agent/headless.test.ts#L525-L550)。按执行顺序看，就能知道哪些事件应该保留。
+
+| 时刻 | 发生了什么 | 新窗口读到了什么 |
+| --- | --- | --- |
+| 1 | 注册订阅，读取驱动器状态 | `version = 0`，还没有任务 |
+| 2 | 输入入队，Agent 领取输入并完成回答 | 调度变化和回复事件都进了缓冲区 |
+| 3 | 读取原生会话历史 | 历史里已有 `already committed` |
+| 4 | 开始消费事件 | 收到三条 `state-changed` 和一条 `input-claimed`，回复只显示一次 |
+
+如果因为历史已有答案就丢弃整批事件，窗口会错过输入被哪一轮领取的信息。[`follow`](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-headless/src/Headless.ts#L44-L101) 分别判断两类进度。
+
+- **调度状态**用 `version`。只保留比初始状态更新的 `state-changed` 和 `input-claimed`。后者把 `submissionId` 与实际接收输入的 `turnId` 对应起来。
+- **原生会话**用 `segmentId` 和 `nextSeq`。同一段历史中，已被快照覆盖的提交直接跳过。若历史回退，窗口收到 `history-changed` 后要清掉临时文本，用 `event.snapshot` 替换旧历史和在途工具列表。
+
+先检查 `initial.recovery`。上面的会话去重依赖 `"versioned"`。DSH 会话适配器返回 `"unversioned"`，提供初始历史和实时事件，接入时两者可能重叠。
+
+## 重连能补回半句回答吗？
+
+假设模型分两次输出 `Sample suite —` 和 `2 passed, 1 failed.`。窗口在两次输出之间接入，只会收到后半句的 `text-delta`。订阅前的片段没有逐条存档。等 `assistant-committed` 到来，窗口就能用这一步提交的内容替换临时文本。若把它追加到末尾，后半句就会出现两次。
+
+窗口处理增量时，按 `turnId`、`step` 和 `blockId` 区分文本块。原生会话还会用 `activeStep` 过滤已结束步骤的旧片段。`attach` 默认隐藏推理内容。单独调用 `snapshot(agent)` 会保留历史中已记录的推理内容，也不会建立订阅。
+
+## 一个窗口读得太慢，会拖住其他窗口吗？
+
+每次 `attach` 都在同一个 [EventFeed](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/event/src/EventFeed.ts#L30-L82) 上开一条独立队列。创建 Agent 时的 [`eventCapacity`](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/Agents.ts#L55-L66) 决定每条队列的容量，默认是 256 条事件。队列满后再写入，只有落后的订阅会因 `EventFeed.OverflowError` 失败，Agent 和其他窗口可以继续运行。
+
+读取初始历史时就可能溢出，这正是 `subscription.check` 要检查的情况。遇到溢出时，关闭旧连接的 Scope，在新 Scope 里重新 `attach`，用新的 `initial` 重建界面。
+
+如果连应用进程也退出了，`agents.get` 就找不到原来的 Agent。使用[持久化会话](/zh/docs/blog/session-persistence)的应用可以用原来的 `sessionId` 创建新 Agent，恢复已经写入的记录。尚未领取的输入和待审批请求只留在内存里。所以第二个窗口要接手那次审批，应用就必须让原 Agent 继续运行。

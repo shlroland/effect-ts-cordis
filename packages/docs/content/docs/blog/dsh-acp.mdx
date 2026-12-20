@@ -1,0 +1,112 @@
+---
+title: How does DSH ACP connect an Agent to an editor?
+description: Trace tool status, replies, and cancellation from an editor through ACP to a DSH Session.
+---
+
+A user submits a task in an editor. The sidebar shows a running shell command, then its result and the answer. If the user clicks Stop halfway through, when should the editor bring back the Send button?
+
+In the [DSH SDK example](/docs/blog/dsh-sdk), `session/prompt` returns a message ID and the client calls `session/wait`. With the Agent Client Protocol (ACP), the method with the same name stays pending until the turn ends and returns a `stopReason`. Meanwhile, the editor receives `session/update` notifications and can send `session/cancel`.
+
+The editor has two jobs. Use notifications to keep the sidebar current and the original request's stop reason to finish the turn.
+
+## Let a test client play the editor
+
+After installing the repository dependencies, run these commands from its root. The [compatibility test](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/compat/dsh/acp.ts) uses `@agentclientprotocol/sdk` to connect to a real DSH ACP subprocess. A local HTTP server simulates the model. The shell tool runs in a temporary workspace and prints a marker. No model credentials are needed.
+
+```sh
+acp_dir="$(mktemp -d)"
+(cd "$acp_dir" && bun add --linker hoisted --exact @deepseek-ai/dsh-base@0.2.3-alpha.4 @deepseek-ai/dsh-acp-app@0.2.3-alpha.4)
+bun test/compat/dsh/acp.ts "$acp_dir/package.json"
+```
+
+```text
+ACP initialized, streamed a tool turn, resumed its saved session, and cancelled an active prompt
+```
+
+## What runs inside the editor's subprocess?
+
+The [launcher](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-acp/Run.ts) asks [AppBoot](/docs/blog/app-boot) to load Base and ACP App and requires the `acpAppStartup` service. The official ACP App patch mounts `acp-app-startup` and injects that service into `@deepseek-ai/dsh-acp`, which handles protocol messages. The [local patch](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-acp/profile/cordis.patch.yml) disables an optional tool runtime that depends on a Node-specific API.
+
+The editor writes requests to stdin and reads one JSON-RPC message per line from stdout. The [shared launcher](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/DshProfile.ts) sends Effect logs to stderr. The test splits the output with `child.stdout.tee()`. One stream feeds the protocol client. The test checks the other line by line after exit, so even a single stray debug line would fail the check.
+
+The client registers notification and permission handlers before connecting the streams. Here are the main calls for a fresh connection. The connection supplies `agent`, and `session` refers to `methods.agent.session`.
+
+```ts
+const initialized = await agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION })
+assert.equal(initialized.protocolVersion, PROTOCOL_VERSION)
+assert(initialized.agentCapabilities?.sessionCapabilities?.resume)
+
+const workspaceParams = { cwd: workspace, mcpServers: [] }
+const { sessionId } = await agent.request<NewSessionResponse, NewSessionRequest>(session.new, workspaceParams)
+```
+
+The test requires resume support because a second process will use it. An editor can use the negotiated capability to decide whether to offer recovery. Keep the returned `sessionId` and workspace path for listing and resuming conversations.
+
+## Where do tool cards and answers come from?
+
+Follow an update through three files under `node_modules/@deepseek-ai/dsh-acp/src` in the installation directory.
+
+1. In `index.ts`, a Cordis `session/event` listener looks up the record by ID and calls `ownsSession` to verify the exact Session instance.
+2. In `session.ts`, `onSessionEvent` schedules output in order. For example, assistant message delivery waits for previous output so asynchronous content conversion preserves display order.
+3. In `updates.ts`, the bridge converts committed Session events to ACP updates. The client routes each notification to the conversation identified by `sessionId`.
+
+| DSH event | ACP update | Editor action |
+| --- | --- | --- |
+| `tool/call` | `tool_call` | Create a card keyed by `toolCallId` with status `in_progress`. |
+| `tool/result` | `tool_call_update` | Update the same card with its content and status of `completed` or `failed`. |
+| Text block in `assistant/message` | `agent_message_chunk` | Append the text to the corresponding answer in order. |
+
+Each chunk here comes from a committed message block. A streaming delta from the model need not correspond to one editor update. The test joins only text from assistant message chunks to keep tool output out of the answer.
+
+```ts
+const text = updates.flatMap(({ update }) =>
+  update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" ? [update.content.text] : []
+).join("")
+```
+
+Permission requests travel over the same connection. If the test receives `session/request_permission`, it selects an offered `allow_once` option only for the expected shell tool. Otherwise it replies with `cancelled`. This policy belongs to the fixed test scenario. An editor should show the operation and available choices to the user and return the selected `optionId`. The test does not require a permission request to occur.
+
+## Can a closed Session be resumed?
+
+The first prompt returns `end_turn`. The client calls `session/close`, closes stdin, and waits for the process to exit. A second process starts with the same workspace and `DSH_HOME`, initializes, and takes two steps.
+
+```ts
+const { sessions } = await agent.request(session.list, { cwd: workspace })
+assert(sessions.some((entry) => entry.sessionId === id && entry.cwd === workspace))
+await agent.request(session.resume, { ...workspaceParams, sessionId: id })
+```
+
+A listing proves that the Session is discoverable. To verify that the resumed Agent received its history, the test also checks the requests sent to the local `/v1/messages` endpoint.
+
+| Request | Evidence |
+| --- | --- |
+| First | Contains the initial prompt. The simulated model requests a shell tool call. |
+| Second | Contains a `tool_result` and the printed marker `etsc-acp-tool-probe`. |
+| Third | Comes from the new process and contains the first prompt, the first reply, and the follow-up. |
+| Fourth | Contains the cancellation prompt. The server keeps the response stream open. |
+
+## When can the editor bring back Send?
+
+Cancelling immediately after submission could stop a request before it reaches the model. The local server resolves `cancellationRequest.promise` when the fourth request arrives. Only then does the test send the cancellation notification. This excerpt omits the early disconnect guard.
+
+```ts
+const pending = prompt(cancelPrompt)
+await cancellationRequest.promise
+await agent.notify(session.cancel, { sessionId: id })
+const result = await pending
+assert.equal(result.stopReason, "cancelled")
+```
+
+`session/cancel` is a notification. The editor can show “Stopping” once it sends the notification. When the original `session/prompt` returns `cancelled`, mark the turn as cancelled and restore Send. If the task finishes first, use the actual `stopReason`. The test then closes stdin and verifies exit code 0.
+
+## Connect your editor
+
+Add a stdio Agent in an ACP-capable editor. Set the command to `bun` and supply the two absolute paths printed below as separate arguments. For continued use, install the bundles in a persistent directory so the launcher can still find them after temporary files are cleared.
+
+```sh
+printf '%s\n' "$PWD/examples/dsh-acp/Run.ts" "$acp_dir/package.json"
+```
+
+Set `DEEPSEEK_API_KEY` in the environment of the child process launched by the editor. This version of the official patch selects `deepseek-official` and `deepseek-v4-flash` by default. Sending tasks to a live model can incur charges. To change models, follow the [launcher example](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-acp/README.md) and append `--patch` and the patch path after the installation manifest.
+
+How can [DSH Web](/docs/blog/dsh-web) use the same interface with DSH and ETSC Agents?

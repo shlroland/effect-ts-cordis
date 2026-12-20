@@ -1,5 +1,17 @@
 # DSH 插件与原生 Chatbot 混跑
 
+## 离线验证同一轮中的两种工具
+
+在仓库根目录安装依赖后运行，无需 API Key。
+
+```sh
+bun examples/mixed-runtime/SharedTurn.ts
+```
+
+本地模拟模型在第一步请求 DSH 的 `load_workspace_dependencies` 和原生的 `uppercase`。第二步检查两项结果是否都进入模型请求。示例还会比对原生 Session 和 DSH Session 的日志。
+
+## 使用 DeepSeek 运行混合 Chatbot
+
 在仓库根目录安装依赖，设置 `DEEPSEEK_API_KEY`，然后启动 Chatbot。
 
 ```sh
