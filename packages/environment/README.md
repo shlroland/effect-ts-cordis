@@ -50,6 +50,7 @@ export const project = (provider: Provider) =>
 - Set `Driver.sharesHostPaths` only if the target can access host temporary logs at their original absolute paths and those paths may be disclosed to the model. Local enables this. Omit the flag for remote or isolated filesystems.
 - Report a lost acknowledgement with an EnvironmentError carrying reason UnknownOutcome and the supplied operationId. The binding never retries a command. Remote recovery, protocol design and isolation enforcement remain provider responsibilities.
 - Reacquiring the same id creates a fresh bindingId. Never transfer pending approvals or cached grants across bindings. The Environment service alone does not install a permission policy.
+- `awaitClosed` completes as binding teardown starts. Workspace tool registrations use it to interrupt approval waits and in-flight calls. Providers still own the cleanup of every acquired resource.
 
 ## File mutations
 

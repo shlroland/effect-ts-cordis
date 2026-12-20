@@ -1,5 +1,16 @@
 import { Plugin } from "@etsc/core"
-import { Effect, Exit, Fiber, type FileSystem, type Path, type PlatformError, Schema, Scope, type Stream } from "effect"
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  type FileSystem,
+  type Path,
+  type PlatformError,
+  Schema,
+  Scope,
+  type Stream
+} from "effect"
 
 export class EnvironmentError extends Schema.TaggedError<EnvironmentError>()("EnvironmentError", {
   reason: Schema.Literals(["Unavailable", "Unsupported", "UnknownOutcome", "Conflict", "InvalidTarget"]),
@@ -8,6 +19,11 @@ export class EnvironmentError extends Schema.TaggedError<EnvironmentError>()("En
 }) {}
 
 export type OperationError = EnvironmentError | PlatformError.PlatformError
+export const operationErrorMessage = (error: OperationError) =>
+  error._tag === "EnvironmentError" && error.reason === "UnknownOutcome"
+    ? `Operation outcome is unknown. ${error.message}`
+    : error.message
+
 export type Metadata = Pick<FileSystem.File.Info, "type" | "size" | "mode">
 
 export interface Reader {
@@ -81,6 +97,8 @@ export interface Binding {
   readonly path: Path.Path
   readonly files: Files
   readonly modes: ReadonlyArray<OutputMode>
+  /** Completes when the owner begins closing the binding. */
+  readonly awaitClosed: Effect.Effect<void>
   readonly spawn: (
     command: Command
   ) => Effect.Effect<Process & { readonly operationId: string }, OperationError, Scope.Scope>
@@ -106,16 +124,14 @@ export const bind = Effect.fn("Environment.bind")(function*(
     }
 
     const operations = yield* Scope.fork(lifetime)
-    let active = true
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        active = false
-      })
-    )
-    const check = Effect.suspend(() =>
-      active
-        ? Effect.void
-        : Effect.fail(new EnvironmentError({ reason: "Unavailable", message: "Environment binding closed" }))
+    const closed = yield* Deferred.make<void>()
+    yield* Effect.addFinalizer(() => Deferred.succeed(closed, undefined))
+    const check = Deferred.isDone(closed).pipe(
+      Effect.flatMap((done) =>
+        done
+          ? Effect.fail(new EnvironmentError({ reason: "Unavailable", message: "Environment binding closed" }))
+          : Effect.void
+      )
     )
 
     const run = <A>(task: () => Effect.Effect<A, OperationError>) =>
@@ -169,6 +185,7 @@ export const bind = Effect.fn("Environment.bind")(function*(
       path: driver.path,
       files,
       modes,
+      awaitClosed: Deferred.await(closed),
       spawn
     }
   })

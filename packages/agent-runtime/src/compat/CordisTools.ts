@@ -1,7 +1,15 @@
 import { Cordis } from "@etsc/core"
 import * as Uuid from "@etsc/shared/Uuid"
 import { Cause, Effect, Exit, Schema } from "effect"
-import { makeTools, type PreparedTool, startTool, type ToolDefinition, ToolError, Tools } from "../Tools.ts"
+import {
+  makeTools,
+  type PreparedTool,
+  startTool,
+  type ToolDefinition,
+  ToolError,
+  Tools,
+  whileAvailable
+} from "../Tools.ts"
 
 interface ToolContext {
   readonly signal: AbortSignal
@@ -129,7 +137,9 @@ export function cordisTools(options: DshToolsOptions) {
             execute: (input, { signal }) =>
               Effect.runPromise(
                 prepare(input).pipe(
-                  Effect.flatMap(({ run, targets }) => registry.authorizeTool(name, targets).pipe(Effect.andThen(run)))
+                  Effect.flatMap(({ run, targets, unavailable }) =>
+                    whileAvailable(registry.authorizeTool(name, targets), unavailable).pipe(Effect.andThen(run))
+                  )
                 ),
                 { signal }
               )
@@ -145,7 +155,9 @@ export function cordisTools(options: DshToolsOptions) {
             const prepareCall = (args: unknown, context: ToolContext, signal: AbortSignal) => {
               return runExit(
                 tool.prepare(args, context).pipe(
-                  Effect.flatMap(({ input, run, targets }) => startTool(execution, input, targets).pipe(Effect.as(run)))
+                  Effect.flatMap(({ input, run, targets, unavailable }) =>
+                    whileAvailable(startTool(execution, input, targets), unavailable).pipe(Effect.as(run))
+                  )
                 ),
                 { signal }
               )

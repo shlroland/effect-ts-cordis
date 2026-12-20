@@ -25,7 +25,7 @@
 | 1    | 上下文管理验证                  | 复用已有压缩，补工具输出预算，验证真实长任务。参考[请求用量与长回合压缩调研](CONTEXT-MANAGEMENT-RESEARCH.md)                                                                                              |
 | 2    | 模型接入                        | 可复用 provider 配置、凭据入口、模型能力与用量记录                                                                                                                                                        |
 | 后续 | 统一上下文预算与动态 Token 配额 | 根据模型窗口和输出预留统一分配输入预算，先接入 [Skill 目录](SKILL-LOADING-PLAN.md#动态-token-配额)，与[上下文压缩](CONTEXT-COMPACTION-PLAN.md#6-自动触发与预算)共用计量规则                               |
-| 2    | Environment 执行环境            | [设计与实施计划](ENVIRONMENT-PLAN.md) E0–E5，统一工作区文件与进程访问，先提供无隔离的 Local 实现                                                                                                          |
+| 2    | Environment 执行环境            | [E0–E5 已实施](ENVIRONMENT-PLAN.md#e5-综合验收结果)，统一文件、进程、项目指令和 Skill 的访问，已验证插件图绑定与生命周期                                                                                  |
 | 2    | 沙箱后端                        | 基于 Environment 接入容器或操作系统隔离；文件系统与网络限制覆盖工具及子进程                                                                                                                               |
 | 2    | MCP 与网页工具                  | [MCP](MCP-TOOLS-PLAN.md) 和[网页工具](WEB-TOOLS-PLAN.md) 已独立接入，按需启用                                                                                                                             |
 | 3    | 模式实验                        | ReAct、串行与有限并行、Plan → Execute、Reviewer、多 agent、PTC、长任务自主运行                                                                                                                            |

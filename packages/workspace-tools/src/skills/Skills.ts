@@ -2,6 +2,7 @@ import { ContextMessages, makeTool, SessionError, ToolError, Tools } from "@etsc
 import { Plugin } from "@etsc/core"
 import { Effect, Schema } from "effect"
 import { Buffer } from "node:buffer"
+import { environmentUnavailable } from "../workspace/Permission.ts"
 import { Workspace } from "../workspace/Workspace.ts"
 import { makeSkillCatalog, type SkillMetadata, SkillsOptions } from "./SkillCatalog.ts"
 
@@ -38,7 +39,9 @@ export const plugin = (entry: { readonly config?: unknown }) =>
     const options = yield* Schema.decodeUnknownEffect(SkillsOptions)(entry.config === undefined ? {} : entry.config)
     const tools = yield* Tools
     const contexts = yield* ContextMessages
-    const { catalog, diagnostics, permitted, load, bindingId } = yield* makeSkillCatalog(options)
+    const { catalog, diagnostics, permitted, load, binding } = yield* makeSkillCatalog(options)
+    const { bindingId } = binding
+    const unavailable = environmentUnavailable(binding)
     for (const diagnostic of diagnostics) yield* Effect.logWarning(diagnostic)
     // Policy plugins can be mounted or replaced after discovery. Budget only visible entries.
     let previous: ReadonlyArray<SkillMetadata> = []
@@ -71,7 +74,11 @@ export const plugin = (entry: { readonly config?: unknown }) =>
     if (permitted.length > 0) {
       yield* tools.register(makeTool({
         name: "skill",
-        permission: { action: "skill", resolve: ({ name }) => Effect.succeed({ resource: name, bindingId }) },
+        permission: {
+          action: "skill",
+          unavailable,
+          resolve: ({ name }) => Effect.succeed({ resource: name, bindingId })
+        },
         description: [
           "Load SKILL.md instructions by exact name when a skill matches the task.",
           "Use a listed skill or one explicitly named by the user. Already expanded skills need no second call.",
@@ -93,11 +100,13 @@ export const plugin = (entry: { readonly config?: unknown }) =>
         const command = /^\/skill(?:[: \t])\s*(\S+)(?:\s|$)/u.exec(text)
         if (!command) return
         const name = command[1]!
-        yield* tools.authorize({ tool: "skill", sessionId, targets: [{ action: "skill", resource: name, bindingId }] })
-          .pipe(
-            Effect.mapError((e) => new SessionError({ message: e.message }))
-          )
-        const skill = yield* load(name, "user").pipe(
+        const invoke = tools.authorize({
+          tool: "skill",
+          sessionId,
+          targets: [{ action: "skill", resource: name, bindingId }]
+        })
+          .pipe(Effect.andThen(() => load(name, "user")))
+        const skill = yield* Effect.raceFirst(unavailable, invoke).pipe(
           Effect.mapError((e) => new SessionError({ message: e.message }))
         )
         return [

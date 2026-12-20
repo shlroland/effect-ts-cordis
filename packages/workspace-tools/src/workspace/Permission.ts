@@ -3,6 +3,9 @@ import { type Binding, Environment } from "@etsc/environment"
 import { Effect } from "effect"
 import { accessFor, isWithinWorkspace, localBinding, Workspace, WorkspaceError } from "./Workspace.ts"
 
+export const environmentUnavailable = (binding: Binding) =>
+  binding.awaitClosed.pipe(Effect.andThen(Effect.fail(new ToolError({ message: "Environment binding closed" }))))
+
 export const makeWorkspacePermission = Effect.fnUntraced(
   function*(options: { readonly cwd?: string | undefined; readonly environment?: "bound" | undefined }) {
     const workspace = options.cwd === undefined ? yield* Workspace : undefined
@@ -20,6 +23,7 @@ const permissions = Effect.fnUntraced(
     const fs = yield* accessFor(binding)
     const paths = binding.path
     const identity = { bindingId: binding.bindingId }
+    const unavailable = environmentUnavailable(binding)
     const root = workspaceRoot ?? (yield* fs.realPath(cwd).pipe(
       Effect.catchIf(
         (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
@@ -62,10 +66,12 @@ const permissions = Effect.fnUntraced(
       cwd,
       file: (action: "read" | "edit" | "search") => ({
         action,
+        unavailable,
         resolve: ({ path }: { readonly path?: string | undefined }) => resolve(path ?? ".")
       }),
       shell: {
         action: "shell",
+        unavailable,
         resolve: ({ command }: { readonly command: string }) =>
           resolve(".").pipe(
             Effect.map(({ resource, additional }) => ({ ...identity, resource: command, cwd: resource, additional }))

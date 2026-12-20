@@ -36,6 +36,8 @@ name = "@etsc/workspace-tools"
 
 File, shell and search plugins inherit the Workspace binding and root when they omit cwd. Setting a tool cwd selects the standalone entry. **Include `environment = "bound"` on that entry whenever you supply a cwd for a bound environment.** For example, use `workspaceToolsPlugin({ environment: "bound", cwd: "/project/subdir" })`. Installing an Environment alone does not redirect legacy local entries. An explicit binding requires Environment and its workspace file capability. Missing services never trigger a Local retry.
 
+Use separate plugin graphs to use different environments concurrently. Session grants include the binding identity. Closing a binding cancels its pending approvals and in-flight calls. Session history can be reopened through the host persistence service independently of the Environment.
+
 Read, write, edit, shell and search share the binding used for permission checks. Grants include the binding identity. Edit supplies the original bytes as a commit condition. Local checks those bytes before rename and reports a conflict if the content changed. An independent writer can still race the final check. Direct writes replace content unconditionally.
 
 Add `@etsc/workspace-tools/shell` and `@etsc/workspace-tools/search` as separate profile entries to enable processes. Shell requires merged output. Search requires split output. Each checks the selected provider at registration. The target environment resolves `shellPath`, `rgPath` and the working directory.

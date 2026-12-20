@@ -121,6 +121,8 @@ For an individual notification, call `yield* session.enqueueContext({ source: "b
 
 Declare resources with `ToolPermission`. The runtime exposes `PermissionTarget`, `PermissionRequest` and `PermissionPolicy` for custom policies installed via `tools.registerPolicy()`. It rechecks the policy and targets before execution. A registry that previously had a policy blocks access during replacement.
 
+A tool that depends on a scoped resource can set `ToolPermission.unavailable` to an effect that waits for withdrawal and fails with a `ToolError`. The runtime interrupts the pending approval or running handler when that effect fails.
+
 For rules and interactive approval, install [@etsc/agent-permissions](../agent-permissions/README.md). The former `@etsc/agent-runtime/permissions` plugin and its implementation exports moved to that package. Update both the host dependencies and the plugin name in your profile.
 
 ## Provider usage

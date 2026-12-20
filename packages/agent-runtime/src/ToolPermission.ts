@@ -3,6 +3,8 @@ import type { ToolError } from "./Tools.ts"
 
 export interface ToolPermission<A> {
   readonly action: string
+  /** Fails when the resource backing the call is withdrawn. */
+  readonly unavailable?: Effect.Effect<never, ToolError>
   readonly resolve: (input: A) => Effect.Effect<{
     readonly resource: string
     readonly cwd?: string

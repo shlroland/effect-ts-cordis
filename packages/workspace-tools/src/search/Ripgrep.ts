@@ -1,4 +1,4 @@
-import type { Binding } from "@etsc/environment"
+import { type Binding, operationErrorMessage } from "@etsc/environment"
 import { Effect, Fiber, Schema, Stream } from "effect"
 import { Buffer } from "node:buffer"
 import { makeStrictUtf8Decoder } from "../text/Utf8.ts"
@@ -106,7 +106,7 @@ export const makeRipgrepWith = Effect.fnUntraced(function*(
           failure(
             error._tag === "PlatformError" && error.reason._tag === "NotFound"
               ? `Cannot find ripgrep (${command}). Install ripgrep on PATH or configure an absolute rgPath.`
-              : `Cannot start ripgrep (${command}): ${error.message}`
+              : `Cannot start ripgrep (${command}): ${operationErrorMessage(error)}`
           )
         )
       )
@@ -178,7 +178,7 @@ export const makeRipgrepWith = Effect.fnUntraced(function*(
       orElse: () =>
         Effect.fail(failure(`Search timed out after ${timeoutMs} ms. Narrow path or pattern and try again.`))
     }),
-    Effect.mapError((error) => error instanceof RipgrepError ? error : failure(error.message))
+    Effect.mapError((error) => error instanceof RipgrepError ? error : failure(operationErrorMessage(error)))
   )
 
   return { search }

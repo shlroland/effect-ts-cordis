@@ -125,5 +125,5 @@ export const makeSkillCatalog = Effect.fnUntraced(function*(options: SkillsOptio
     }
     return { name, path: skill.path, baseDir: skill.baseDir, content, ...yield* resources(skill.baseDir) }
   })
-  return { catalog, diagnostics, permitted, load, bindingId: binding.bindingId }
+  return { catalog, diagnostics, permitted, load, binding }
 })

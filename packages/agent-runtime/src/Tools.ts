@@ -85,8 +85,16 @@ export function startTool<E>({ check, approve, started }: ToolExecution<E>, inpu
 
 export interface PreparedTool<A = Schema.Json> {
   readonly targets?: ResolveTargets | undefined
+  readonly unavailable?: Effect.Effect<never, ToolError> | undefined
   readonly input: unknown
   readonly run: Effect.Effect<A, ToolError>
+}
+
+export function whileAvailable<A, E, R>(
+  call: Effect.Effect<A, E, R>,
+  unavailable?: Effect.Effect<never, ToolError>
+) {
+  return unavailable === undefined ? call : Effect.raceFirst(unavailable, call)
 }
 
 // Effect's Standard Schema validator retains the original schema, but does not install the JSON adapter.
@@ -121,7 +129,13 @@ function prepareTool<A>(tool: Tool<A>) {
           )
         )
       )
-    return { input: result.value, targets, run: Effect.suspend(() => tool.run(result.value)) }
+    const unavailable = permission?.unavailable
+    return {
+      input: result.value,
+      targets,
+      unavailable,
+      run: whileAvailable(Effect.suspend(() => tool.run(result.value)), unavailable)
+    }
   })
   return {
     name,
@@ -462,7 +476,9 @@ const nativeTools = Plugin.effect(Tools, function*() {
     adapt: (tool) => tool,
     execute: (tool, input, execution) =>
       tool.prepare(input).pipe(
-        Effect.flatMap(({ input, run, targets }) => startTool(execution, input, targets).pipe(Effect.andThen(run)))
+        Effect.flatMap(({ input, run, targets, unavailable }) =>
+          whileAvailable(startTool(execution, input, targets), unavailable).pipe(Effect.andThen(run))
+        )
       )
   }).service
 })

@@ -1,4 +1,4 @@
-import type { Binding } from "@etsc/environment"
+import { type Binding, operationErrorMessage } from "@etsc/environment"
 import { Context, Effect, FileSystem, Layer, Option, Schema, Stream } from "effect"
 import { localBinding } from "../workspace/Workspace.ts"
 import { captureShellOutput } from "./ShellOutput.ts"
@@ -70,7 +70,13 @@ export const makeShellRunner = Effect.fnUntraced(function*(options: ShellOptions
       )
       if (Option.isNone(exitCode)) return { status: "timed-out" as const, ...output.result(false) }
       return { status: "exited" as const, exitCode: exitCode.value, ...output.result(true) }
-    }).pipe(Effect.mapError((error) => new ShellRunError({ message: `Cannot run shell in ${cwd}: ${error.message}` })))
+    }).pipe(Effect.mapError((error) =>
+      new ShellRunError({
+        message: `Cannot run shell in ${cwd}: ${
+          error instanceof ShellRunError ? error.message : operationErrorMessage(error)
+        }`
+      })
+    ))
 
   return ShellRunner.of({ sharesHostPaths, cwd, shellPath, timeoutMs: defaultTimeout, run })
 })

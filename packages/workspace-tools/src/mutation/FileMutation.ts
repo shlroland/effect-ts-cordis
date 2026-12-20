@@ -1,5 +1,5 @@
 import { ToolError } from "@etsc/agent-runtime"
-import type { WorkspaceAccess } from "@etsc/environment"
+import { operationErrorMessage, type WorkspaceAccess } from "@etsc/environment"
 import { Effect, type Path, Semaphore } from "effect"
 import { makeStrictUtf8Decoder } from "../text/Utf8.ts"
 
@@ -39,7 +39,7 @@ export const makeFileMutation = Effect.fnUntraced(function*(cwd: string, paths: 
         yield* fs.commit({ path, bytes, ...(expected ? { expected } : {}) })
         return { path, bytesWritten: bytes.byteLength }
       }).pipe(
-        Effect.mapError((error) => error instanceof ToolError ? error : fail(error.message))
+        Effect.mapError((error) => error instanceof ToolError ? error : fail(operationErrorMessage(error)))
       )
     )
   }
