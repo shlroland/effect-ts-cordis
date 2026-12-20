@@ -170,7 +170,7 @@
 
 ### E2 实施结果与 E3 入口
 
-- [文件工具配置](../packages/workspace-tools/README.md#binding-file-tools-to-an-environment)沿用独立 cwd 的本地入口。共享 Workspace 设置 `environment = "bound"` 后，不带 cwd 的文件插件继承绑定。独立文件插件指定 cwd 时须在同一配置中声明 `environment = "bound"` 才会依赖 Environment。缺失依赖时不注册工具。
+- [文件工具配置](../packages/workspace-tools/README.md#binding-file-and-process-tools-to-an-environment)沿用独立 cwd 的本地入口。共享 Workspace 设置 `environment = "bound"` 后，不带 cwd 的文件插件继承绑定。独立文件插件指定 cwd 时须在同一配置中声明 `environment = "bound"` 才会依赖 Environment。缺失依赖时不注册工具。
 - [权限目标](../packages/agent-runtime/src/ToolPermission.ts)包含可选 bindingId。文件操作和外部目录目标携带同一个标识，授权缓存与审批后复查都使用它。规则仍匹配原有动作和路径。[授权测试](../test/agent/permissions.test.ts)覆盖同会话同路径换绑。
 - [文件能力](../packages/environment/src/Environment.ts)新增可选 files.workspace。目标端负责规范路径、检查文件类型、读出编辑快照及提交。Local 比较编辑前的字节、保留权限位并在同目录暂存后重命名。最后检查与重命名之间仍有竞态，不能保证跨进程条件写入。
 - [绑定测试](../test/workspace-tools/bound-files.test.ts)覆盖同名文件、目标 Git 根发现、审批身份、缺少服务及冲突清理。测试使用临时目录模拟两个文件系统。
@@ -218,4 +218,4 @@ bun --no-env-file test test/workspace-tools
 bun --no-env-file run check
 ```
 
-E5 证明工具可以替换执行环境。首个真实后端的接入方式、工作副本、生命周期和隔离验收见 [Docker 实施计划](DOCKER-ENVIRONMENT-PLAN.md)。
+E5 证明工具可以替换执行环境。后续的本地隔离验证见[原生沙箱复用调研](SANDBOX-REUSE-RESEARCH.md)，独立工作副本和容器资源管理见 [Docker 实施计划](DOCKER-ENVIRONMENT-PLAN.md)。
