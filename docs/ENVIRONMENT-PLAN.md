@@ -218,4 +218,4 @@ bun --no-env-file test test/workspace-tools
 bun --no-env-file run check
 ```
 
-E5 证明工具可以替换执行环境。后续沙箱须另用真实后端验证进程及子进程、文件越界、网络、环境变量与取消清理，详见[隔离验收场景](SANDBOX-RESEARCH.md#原型验收)。
+E5 证明工具可以替换执行环境。首个真实后端的接入方式、工作副本、生命周期和隔离验收见 [Docker 实施计划](DOCKER-ENVIRONMENT-PLAN.md)。
