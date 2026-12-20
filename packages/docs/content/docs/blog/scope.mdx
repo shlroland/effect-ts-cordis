@@ -1,0 +1,85 @@
+---
+title: How Effect Scope handles Cordis cleanup
+description: Register two finalizers around one subscription and see who removes the listener when setup fails.
+---
+
+A notes plugin subscribes to `note/saved` every time it starts. The first save prints one line. After three hot reloads, how many lines should the next save print?
+
+If all four subscriptions survive, you get four lines. To keep it at one, each activation must release exactly what it registered.
+
+## Who writes the inverse operation?
+
+In Cordis, the callback passed to `ctx.effect` can return a cleanup function. Adding a listener has a precise inverse, removing **that particular registration**. Built-ins such as `ctx.on` already encapsulate the cleanup, so plugin authors only subscribe once.
+
+ETSC keeps that division of work. The event library knows how to remove a listener. The tools library knows how to unregister a tool. **Effect Scope stores and runs cleanup actions. ETSC decides when an activation ends.** Each cleanup action registered with a Scope is called a finalizer.
+
+Effect maintains the list, orders cleanup, and waits for asynchronous releases. A plugin that acquires its own external resource still has to supply the release operation.
+
+## Two probes reveal a third finalizer
+
+Run both commands from the repository root. No model credentials are required. The first run prints the following lines.
+
+```sh
+bun examples/quickstart/scope/Run.ts
+bun examples/quickstart/scope/Run.ts --fail
+```
+
+```text
+Saved: greeting
+Before removal: 1
+After removal: 0
+Exit: Success
+```
+
+With `--fail`, only the last line changes to `Exit: Failure`. Both runs send another event after the Scope closes. Neither prints `Saved: after-close`. The event hub survives, but the subscription is gone.
+
+In `examples/quickstart/scope/Run.ts`, `report` counts listeners when it runs. Notice the order of its labels.
+
+```ts
+const setup = Effect.gen(function*() {
+  yield* Effect.addFinalizer(() => report("After removal:"))
+  yield* events.on("note/saved", (key) => Console.log("Saved:", key))
+  yield* Effect.addFinalizer(() => report("Before removal:"))
+  yield* events.serial("note/saved", "greeting")
+  if (fail) return yield* Effect.fail("setup failed")
+})
+
+const exit = yield* Effect.exit(Effect.scoped(setup))
+```
+
+This short-lived Scope models one activation. The default sequential Scope runs finalizers in reverse registration order. **The first probe registered reads the count last.**
+
+| Order | Registration | At close |
+| --- | --- | --- |
+| 1 | The example registers `After removal` | Runs last and counts 0 |
+| 2 | `events.on` registers `remove` | Removes this subscription |
+| 3 | The example registers `Before removal` | Runs first and counts 1 |
+
+The middle action lives inside [Events.on](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Events/internal/core.ts#L150-L181). Each registration gets a unique `Symbol`. The `remove` effect filters entries by that ID, and the finalizer registered through `Scope.addFinalizer` deactivates the entry before running `remove`. Other plugins listening for `note/saved` keep their own registrations.
+
+With `--fail`, setup stops before it could return a combined cleanup function. All three finalizers are already in place. Because `Effect.exit` wraps `Effect.scoped`, cleanup has finished by the time the example inspects the outcome.
+
+## Pair acquisition with release
+
+[Tools.register](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/agent-runtime/src/Tools.ts#L304-L328) uses `Effect.acquireRelease`. A successful insertion returns a removal function that the release step can call. `Effect.asVoid` hides that handle from the plugin. Each tool gets its own cleanup action.
+
+If acquisition itself fails, the release step has no handle yet. This explains the inner `try/catch` in the source. If the change notification throws after insertion, the registration code calls `remove()` immediately and rethrows.
+
+| Situation | Choice |
+| --- | --- |
+| Calling `events.on` or `tools.register` | Use `yield*` in the activation Scope |
+| Opening a connection that needs closing | Pair both operations with `Effect.acquireRelease` |
+| Cleanup needs the exit outcome | Use `Effect.addFinalizer((exit) => ...)` |
+| Library code holds a specific Scope | Use `Scope.addFinalizer(scope, cleanup)` |
+
+## Why subscriptions survive initialization
+
+The example deliberately closes the Scope when setup ends. Wrapping just `events.on` in `Effect.scoped` would remove the listener as soon as that block returned. Register directly in the plugin initializer to keep it active for the plugin's lifetime.
+
+The [Instance supervisor](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Instance/internal/supervise.ts#L161-L221) creates a fresh `activeScope` for each activation and passes it to initialization. It stays open after successful setup. When a dependency disappears, the supervisor waits for downstream consumers, disposes nested instances, then closes the lifetime containing `activeScope`. Recovery registers a new listener in a fresh activation.
+
+The [Cordis bridge implementation of ctx.effect](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/bridge/internal/core/effect.ts#L18-L55) also uses Scope. It registers returned cleanup functions in a child Scope and exposes a manual disposer. Existing Cordis plugins can return cleanup functions while native plugins can register separate finalizers as they acquire resources.
+
+After three reloads, the three previous subscriptions are gone. The next save reaches one listener. Previously saved notes remain because removing a subscription only affects future calls.
+
+Continue with [Effect Context and Registry](/docs/blog/context-registry) or run a complete plugin in the [events guide](/docs/events).

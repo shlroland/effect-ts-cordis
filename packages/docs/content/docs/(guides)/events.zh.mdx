@@ -30,16 +30,16 @@ interface NoteEvents {
   }
 }
 
-const Audit = Plugin.service<{ readonly ready: true }>("example/note-audit")
+const Audit = Plugin.service("example/note-audit")<{ readonly ready: true }>()
 const AuditLive = Plugin.effect(Audit, function*() {
   const events = yield* Events.as<NoteEvents>()
   yield* events.on("note/saved", ({ key }) => Console.log(`Saved: ${key}`))
   return Audit.of({ ready: true })
 })
 
-const Notebook = Plugin.service<{
+const Notebook = Plugin.service("example/notebook")<{
   readonly save: (key: string, text: string) => Effect.Effect<void, NotesError>
-}>("example/notebook")
+}>()
 
 const NotebookLive = Plugin.effect(Notebook, function*() {
   const notes = yield* Notes
@@ -168,3 +168,5 @@ waterfall 的结果类型不与监听器的返回类型绑定。若监听器提�
 尤其注意：原生 `events.serial` 顺序执行全部监听器，忽略成功值；兼容层 `ctx.serial` 使用 bail 语义，遇到有效返回值就短路。`ctx.bail` 是同步入口，不适合需要异步等待的监听器。不要仅凭方法同名判断行为一致。
 
 实现依据见 [原生 Events](https://github.com/shlroland/effect-ts-cordis/blob/main/packages/core/src/engine/Events/internal/core.ts) 与 [事件测试](https://github.com/shlroland/effect-ts-cordis/blob/main/test/engine/events.test.ts)。
+
+如果监听器移除后仍出现日志，参阅[事件分发与订阅的生命周期](/zh/docs/blog/events)。

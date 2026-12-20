@@ -9,7 +9,7 @@ Call the tool registry directly to verify storage behavior without model credent
 
 ## 1. Define the service
 
-Keep the Quick Start dependencies. Create `Notes.ts`, `MemoryNotes.ts`, `FileNotes.ts`, `NotesTools.ts`, and `Run.ts` in your project directory.
+This guide uses the workspace version of `@etsc/core` 2.x. The directory `examples/quickstart/services` contains `Notes.ts`, `MemoryNotes.ts`, `FileNotes.ts`, `NotesTools.ts`, and `Run.ts`.
 
 
 ```ts title="Notes.ts"
@@ -21,10 +21,10 @@ export class NotesError extends Schema.TaggedError<NotesError>()("NotesError", {
   cause: Schema.Defect()
 }) {}
 
-export const Notes = Plugin.service<{
+export const Notes = Plugin.service("example/notes")<{
   readonly save: (key: string, text: string) => Effect.Effect<void, NotesError>
   readonly get: (key: string) => Effect.Effect<string | null, NotesError>
-}>("example/notes")
+}>()
 ```
 
 `save` stores a note, overwriting the previous value for the same key. `get` returns the note or `null` when absent. An empty string is a valid note. Storage failures use the `NotesError` channel.
@@ -61,7 +61,7 @@ import { Plugin } from "@etsc/core"
 import { Effect, Schema } from "effect"
 import { Notes } from "./Notes.ts"
 
-export const NotesTools = Plugin.service<{ readonly save: string; readonly get: string }>("example/notes-tools")
+export const NotesTools = Plugin.service("example/notes-tools")<{ readonly save: string; readonly get: string }>()
 const Key = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))
 
 export const NotesToolsLive = Plugin.effect(NotesTools, function*() {

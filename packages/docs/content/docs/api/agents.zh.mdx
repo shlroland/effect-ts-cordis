@@ -4,10 +4,11 @@ description: 来自 @etsc/agent-runtime 提供的 Agent 管理服务与实例方
 ---
 
 ```ts
-import { Agents } from "@etsc/agent-runtime"
+import { Agents, Model } from "@etsc/agent-runtime"
 
 const agents = yield* registry.get(Agents)
-const agent = yield* agents.create({ provider: "deepseek", model: "deepseek-flash" })
+const model = Model.make({ providerId: "deepseek", id: "deepseek-flash" })
+const agent = yield* agents.create({ model })
 const reply = yield* agent.send("Hello")
 ```
 
@@ -15,7 +16,7 @@ const reply = yield* agent.send("Hello")
 
 [注册模型提供方](/zh/docs/providers)后，在带 Scope 的 Effect 中调用。
 
-- `create(options)` 返回产生 Agent 的 Effect。必填 `provider`、`model`，可选 `reasoningEffort`、`maxSteps`、`sessionId`。省略 ID 创建会话，传入 ID 则恢复会话。作用域已关闭或同一会话已有活跃 Agent 时返回 `AgentError`。会话创建与恢复错误会向上传递。
+- `create(options)` 创建 Agent。必填的 `model` 是一个 `Model.Ref`，可在其中设置 `reasoningEffort`。其他可选参数有 `maxSteps`、`maxOutputTokens`、`sessionId` 和 `eventCapacity`（每个订阅者默认缓冲 256 条事件）。省略 `sessionId` 创建会话，传入则恢复会话。作用域已关闭、事件缓冲容量无效或同一会话已有活跃 Agent 时返回 `AgentError`。会话创建与恢复错误会向上传递。
 - `get(id)` 返回活跃 Agent 或 `undefined`。Agent ID 与会话 ID 相同。
 - `list` 返回活跃 Agent 的只读数组。
 

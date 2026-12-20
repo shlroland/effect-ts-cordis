@@ -23,7 +23,7 @@ const program = Effect.scoped(Effect.gen(function*() {
 
   const events = Events.typed<AgentLoopEvents & ToolEvents>(app.events)
   let step = 0
-  yield* events.on("etsc/agent/pre-step", ({ request }) => Console.log("Step", ++step, request.model))
+  yield* events.on("etsc/agent/pre-step", ({ request }) => Console.log("Step", ++step, request.model.id))
   yield* events.on("etsc/tools/pre-execute", ({ name, turn }) => Console.log("Before tool:", name, turn?.callId))
 
   const exit = yield* Effect.exit(agent.send(

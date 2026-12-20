@@ -5,15 +5,15 @@ import { awaitStatus } from "../../AwaitStatus.ts"
 import { MemoryNotesLive } from "../services/MemoryNotes.ts"
 import { Notes } from "../services/Notes.ts"
 
-const LegacyReader = Plugin.service<{
+const LegacyReader = Plugin.service("example/legacy-reader")<{
   readonly read: (key: string) => Promise<string | null>
-}>("example/legacy-reader")
+}>()
 
 class ReadError extends Schema.TaggedError<ReadError>()("ReadError", { cause: Schema.Defect() }) {}
 
-const Report = Plugin.service<{
+const Report = Plugin.service("example/note-report")<{
   readonly read: Effect.Effect<string | null, ReadError>
-}>("example/note-report")
+}>()
 
 const ReportLive = Plugin.effect(Report, function*() {
   const reader = yield* LegacyReader
@@ -52,7 +52,7 @@ const program = Effect.scoped(Effect.gen(function*() {
   yield* awaitStatus(reader, "Active")
   const native = yield* Instance.use(ReportLive, {
     parent: host.root,
-    context: host.engineContext,
+    settings: host.mountSettings,
     events: host.events
   }).pipe(Effect.provideService(Registry.Registry, host.registry))
   const reportInstance = (yield* native.children)[0]

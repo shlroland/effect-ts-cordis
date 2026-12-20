@@ -6,7 +6,7 @@ import { profileCatalog, Storage } from "./profile-plugins.ts"
 import { MemoryNotesLive } from "./quickstart/services/MemoryNotes.ts"
 import { Notes } from "./quickstart/services/Notes.ts"
 
-const Reader = Plugin.service<{ readonly label: string }>("example/reader")
+const Reader = Plugin.service("example/reader")<{ readonly label: string }>()
 const ReaderLive = Plugin.effect(Reader, [Notes], function*() {
   yield* Notes
   return { label: "ready" }

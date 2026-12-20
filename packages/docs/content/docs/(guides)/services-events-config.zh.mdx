@@ -11,7 +11,7 @@ description: 区分环境配置、插件参数和服务配置，在同一个 Reg
 
 **插件参数配置具体实现。** 例如 `fileNotesPlugin(directory)` 接收目录。Profile 的 `entry.config` 也是配置输入，工厂可以将它传给插件。插件应在边界使用 Schema 校验这些数据。
 
-**ServiceConfig 读取挂载上下文中的服务配置片段。** `EngineContext.intercept` 按服务名添加片段，插件通过 `ServiceConfig.ServiceConfig` 读取合并结果。这些片段不会自动写入环境变量，也不会自动成为插件工厂参数。
+**ServiceConfig 读取挂载设置中的服务配置片段。** `MountSettings.intercept` 按服务名添加片段，插件通过 `ServiceConfig.ServiceConfig` 读取合并结果。这些片段不会自动写入环境变量，也不会自动成为插件工厂参数。
 
 应用需要显式决定配置从哪里读取、如何传递。三种入口之间没有隐式的统一覆盖顺序。
 
@@ -33,7 +33,7 @@ B:world!
 两份服务都使用 `greeting` 作为键。结果不同，是因为它们分别持有自己的 Map，并绑定到不同 realm。
 
 ```ts
-import { App, EngineContext, Instance, Plugin, Registry, ServiceConfig } from "@etsc/core"
+import { App, Instance, MountSettings, Plugin, Registry, ServiceConfig } from "@etsc/core"
 import { Console, Effect, Ref, Schema, Stream } from "effect"
 import { Notes } from "../services/Notes.ts"
 
@@ -50,9 +50,9 @@ const ConfiguredNotesLive = Plugin.effect(Notes, function*() {
   })
 })
 
-const mount = Effect.fn("mountNotes")(function*(name: string, context: EngineContext.EngineContext) {
+const mount = Effect.fn("mountNotes")(function*(name: string, settings: MountSettings.MountSettings) {
   const root = yield* Effect.acquireRelease(
-    Instance.use(ConfiguredNotesLive, { name, context }),
+    Instance.use(ConfiguredNotesLive, { name, settings }),
     Instance.dispose
   )
   for (const child of yield* root.children) {
@@ -69,21 +69,21 @@ const mount = Effect.fn("mountNotes")(function*(name: string, context: EngineCon
 
 const program = Effect.scoped(Effect.gen(function*() {
   const registry = yield* Registry.Registry
-  const defaults = EngineContext.intercept(EngineContext.make(), Notes.pluginKey, { prefix: "Default:", suffix: "!" })
-  const contextA = EngineContext.intercept(
-    EngineContext.isolate(defaults, Notes.pluginKey),
+  const defaults = MountSettings.intercept(MountSettings.make(), Notes.pluginKey, { prefix: "Default:", suffix: "!" })
+  const settingsA = MountSettings.intercept(
+    MountSettings.isolate(defaults, Notes.pluginKey),
     Notes.pluginKey,
     { prefix: "A:" }
   )
-  const contextB = EngineContext.intercept(
-    EngineContext.isolate(defaults, Notes.pluginKey),
+  const settingsB = MountSettings.intercept(
+    MountSettings.isolate(defaults, Notes.pluginKey),
     Notes.pluginKey,
     { prefix: "B:" }
   )
-  yield* mount("notes-a", contextA)
-  yield* mount("notes-b", contextB)
-  const notesA = yield* registry.get(Notes, EngineContext.realmFor(contextA, Notes.pluginKey))
-  const notesB = yield* registry.get(Notes, EngineContext.realmFor(contextB, Notes.pluginKey))
+  yield* mount("notes-a", settingsA)
+  yield* mount("notes-b", settingsB)
+  const notesA = yield* registry.get(Notes, MountSettings.realmFor(settingsA, Notes.pluginKey))
+  const notesB = yield* registry.get(Notes, MountSettings.realmFor(settingsB, Notes.pluginKey))
   yield* notesA.save("greeting", "hello")
   yield* notesB.save("greeting", "world")
   yield* Console.log(yield* notesA.get("greeting"))
@@ -97,7 +97,7 @@ await Effect.runPromise(program)
 
 示例首先添加 `{ prefix: "Default:", suffix: "!" }`。A 的后续片段只指定 `{ prefix: "A:" }`，合并结果就是 `{ prefix: "A:", suffix: "!" }`。B 同理。
 
-`intercept` 返回新的 EngineContext，不修改传入的上下文。派生 A 不会改变 defaults，也不会影响 B。
+`intercept` 返回新的 MountSettings，不修改传入的设置。派生 A 不会改变 defaults，也不会影响 B。
 
 合并是浅合并。如果前一个片段是 `{ storage: { root: "notes", flush: true } }`，后一个是 `{ storage: { root: "other" } }`，最终 storage 只有 root，flush 不会保留。
 
@@ -107,22 +107,22 @@ await Effect.runPromise(program)
 
 ## 隔离决定使用哪一份服务
 
-Registry 通过 realm 和服务键共同定位绑定。`EngineContext.isolate(defaults, Notes.pluginKey)` 为 Notes 选择新的 realm。省略 label 时，每次调用都会生成独立 Symbol，因此 A 与 B 不会共享绑定。
+Registry 通过 realm 和服务键共同定位绑定。`MountSettings.isolate(defaults, Notes.pluginKey)` 为 Notes 选择新的 realm。省略 label 时，每次调用都会生成独立 Symbol，因此 A 与 B 不会共享绑定。
 
 使用同一个显式 label 可以让不同上下文访问同一个服务空间。它不允许多个提供者在同一绑定中并存：同 realm、同服务键仍受重复提供检查约束。共享时通常挂载一个提供者，再让多个消费者选择它的 realm。
 
 隔离按服务名生效。只隔离 Notes 不会隔离其他服务，也不会隔离事件中心、文件系统或整个进程。若两份图还提供相同名称的其他服务，也需要决定这些服务应当共享还是隔离。
 
-提供者和消费者必须选择同一个 Notes realm。消费者挂载到 A 的上下文时，声明的 Notes 依赖指向 A；B 的 Notes 无法补齐它。默认 realm 也不会自动回退到 A 或 B。
+提供者和消费者必须选择同一个 Notes realm。消费者使用 A 的挂载设置时，声明的 Notes 依赖指向 A；B 的 Notes 无法补齐它。默认 realm 也不会自动回退到 A 或 B。
 
 ## 读取指定 realm 中的服务
 
-直接从 Registry 读取时，传入 `EngineContext.realmFor(context, Notes.pluginKey)`。Registry.get 本身不会从某个挂载上下文推断 realm；省略 realm 就是默认 realm。
+直接从 Registry 读取时，传入 `MountSettings.realmFor(settings, Notes.pluginKey)`。Registry.get 本身不会从挂载设置推断 realm；省略 realm 就是默认 realm。
 
-使用 `Instance.use` 挂载时，等子实例进入 Active 再读取，并在退出时调用 `Instance.dispose`。参阅[两份 Notes 为什么要共用一个 Registry](/zh/docs/blog/realms)。
+使用 `Instance.use` 挂载时，等子实例进入 Active 再读取，并在退出时调用 `Instance.dispose`。参阅[MountSettings 如何实现配置继承与服务隔离？](/zh/docs/blog/realms)。
 
 ## 修改配置不会自动重载
 
-intercept 和 isolate 创建挂载上下文快照。创建新的上下文不会改变已经运行的实例。需要让新配置生效，应通过重新挂载或上层 Loader 的重载机制完成；重新初始化也会重建示例中的内存数据。
+intercept 和 isolate 创建挂载设置快照。创建新的设置不会改变已经运行的实例。需要让新配置生效，应通过重新挂载或上层 Loader 的重载机制完成；重新初始化也会重建示例中的内存数据。
 
 接下来阅读 [Profile 加载与热更新](/zh/docs/profile)，把配置从入口代码移到文件，并观察配置变化如何触发插件替换。

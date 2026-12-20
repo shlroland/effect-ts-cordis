@@ -1,0 +1,100 @@
+---
+title: How do you integrate a DSH Agent into an application?
+description: Follow a queued message through JSON-RPC responses, Session events, tool execution, and recovery in a new process.
+---
+
+[Headless](/docs/blog/dsh-headless) exits after a task. Imagine building a chat window that shows tool results as they arrive, displays the answer, and lets the user continue tomorrow after closing the window. The application needs to track three things.
+
+- When did the message enter the queue?
+- When did the turn end, and with what outcome?
+- After the SDK process exits, what history reaches the next model request?
+
+The repository's [SDK client](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/compat/dsh/sdk-minimal.ts) checks all three with two processes and three model requests. Run it first, then follow the code to see when to update the window.
+
+## Run the official SDK
+
+Run these commands from the repository root. The test uses a temporary workspace and `DSH_HOME`. A local server simulates the model, and the shell tool executes a real command that prints a marker.
+
+```sh
+sdk_dir="$(mktemp -d)"
+(cd "$sdk_dir" && bun add --linker hoisted --exact @deepseek-ai/dsh-base@0.2.3-alpha.4 @deepseek-ai/dsh-sdk-app@0.2.3-alpha.4)
+bun test/compat/dsh/sdk-minimal.ts "$sdk_dir/package.json" sdk
+```
+
+```text
+sdk initialized, ran its shell tool, and resumed the saved Session
+```
+
+The script name includes `minimal`, but the last argument `sdk` selects the [full launcher](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-sdk/Run.ts), which loads Base and SDK App. The hoisted installation lets the SDK configuration resolve `@deepseek-ai/dsh-agent-preset` from the installation directory.
+
+## Who starts the runtime and who drives the conversation?
+
+The application starts a child process, writes one JSON-RPC request per line to stdin, and reads responses and notifications from stdout. The [shared launcher](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/DshProfile.ts) directs Effect logs to stderr to keep the protocol stream clean. Running the launcher on its own leaves it waiting for client input.
+
+ETSC mounts plugins through [AppBoot](/docs/blog/app-boot). The official `dsh-sdk-app/cordis.patch.yml` adds `sdk-app-startup` to parse arguments and gives `sdk-jsonrpc-server` dependencies on `sdkAppStartup` and `loader`. The host and client each have a readiness check.
+
+1. The host checks for `sdkSessionActivation`. The official server provides this marker after installing its Session activation handler.
+2. The client sends `initialize`. The server waits for Loader readiness during initialization. The client waits for a successful response before submitting a message.
+
+You can trace both steps in the installation's `node_modules/@deepseek-ai/dsh-sdk-jsonrpc-server/src/index.ts`. Here is the test client's call sequence with assertions omitted. The client generates the first `sessionId` with `crypto.randomUUID()`.
+
+```ts
+await request("initialize", { cwd: workspace, provider: "deepseek-official", model })
+if (resume) await request("session/resume", { sessionId })
+await request("session/prompt", { sessionId, contentBlocks: [{ type: "text", text }] })
+await request("session/wait", { sessionId })
+```
+
+## Why is the answer missing after a successful response?
+
+The `messageId` returned by `session/prompt` identifies the queued user message. The UI can mark it as submitted. Tool results and answers arrive in `session.event` notifications. In `src/server.ts`, the official server listens to Cordis `session/event` and sends each event with its Session ID.
+
+Suppose the client sends `session/wait` and treats the next line as its response. That line might contain a tool result. The test keeps reading while it waits, saving notifications before matching request IDs.
+
+```ts
+if (frame.method === "session.event") events.push(decodeEvent(frame.params).event)
+if (frame.id !== id) continue
+assert.equal(frame.error, undefined, `${method}: ${JSON.stringify(frame.error)}`)
+return frame.result
+```
+
+The test sends one request at a time and uses one Session per process. With concurrent windows, copying the `continue` above could discard another request's response. Give one reader ownership of stdout. Route responses by JSON-RPC `id` and notifications by `params.sessionId`. Keep the partial line after the last newline until the next chunk arrives.
+
+| Event | What the window can do |
+| --- | --- |
+| `tool/result` | Inspect `data.message.isError` and the content blocks to show the tool result. |
+| `assistant/message` | Extract text blocks from `data.message.content` to update the answer. |
+| `turn/end` | Check the stop reason. After `session/wait` returns, the test verifies that the last turn ended with `completed`. |
+
+## How do we know the tool result survived a restart?
+
+The local endpoint returns fixed responses in order. It could reply “Session resumed.” even if the client lost all history. The test therefore also inspects three request bodies sent to `/v1/messages`.
+
+| Request | Evidence in the request body |
+| --- | --- |
+| Process A, first request | The tool list includes `bash`, or `pwsh` on Windows. The simulated model asks to call it. |
+| Process A, after execution | The request contains the printed marker `sdk-tool-probe`. The client also checks for a successful `tool/result` event. |
+| Process B, after recovery | The first prompt, tool marker, and new question all appear together. |
+
+Process A exits after `shutdown`. Process B starts with the same workspace and `DSH_HOME`, initializes again, and calls `session/resume` with the saved `sessionId`. Recovery loads the existing Session. The next `session/prompt` submits the follow-up. The third request shows that the new process included the old tool result in the model context.
+
+Finally, the client closes process B's stdin to test exit on end of input. The official server shares one cleanup task across competing exit requests. It flushes the transport before awaiting root disposal. The test awaits `child.exited` for both processes and checks for exit code 0.
+
+## Test SDK Minimal with the same client
+
+The [Minimal example](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-sdk-minimal/README.md) loads `dsh-sdk-minimal` on its own. Copy the patches along with the installation manifest. On macOS the patch selects Bun's native PTY for the persistent shell. The same client checks tool execution and recovery with this plugin set.
+
+```sh
+minimal_dir="$(mktemp -d)"
+cp -R examples/dsh-sdk-minimal/install/. "$minimal_dir/"
+bun install --cwd "$minimal_dir"
+bun test/compat/dsh/sdk-minimal.ts "$minimal_dir/package.json"
+```
+
+To check the full SDK with a live model, set `DEEPSEEK_API_KEY` and run the command below. Model charges may apply. The test asks the model to print a random marker through the shell and recall it in a new process.
+
+```sh
+bun test/compat/dsh/sdk-minimal.ts "$sdk_dir/package.json" sdk --live
+```
+
+How does an editor use [DSH ACP](/docs/blog/dsh-acp) to show tool progress, resume a Session, and cancel a task?

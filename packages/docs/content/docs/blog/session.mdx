@@ -1,0 +1,86 @@
+---
+title: How does a session recover an interrupted tool call?
+description: Open one JSONL log across four processes to see why recovery adds two records and why a revert leaves them intact.
+---
+
+A user asks to save a note. The tool starts, but the process exits before recording the result. The note might already exist. Retrying could create a duplicate, and telling the user the save failed could be misleading.
+
+In the [previous experiment](/docs/blog/agent-runtime), disposing of an agent left its session open in the host. This time, each phase runs in a separate Bun process. Only the log directory and identifiers pass between processes.
+
+Run the example from the repository root. It needs no API key and cleans up its temporary directory on exit.
+
+```sh
+bun examples/session/Run.ts
+```
+
+```text
+Recovered history: user, assistant, tool-result, turn-failed
+Tool outcome unknown after interruption. Verify any external changes before retrying.
+Reopened: 6 records
+After revert: 6 stored records, 0 current records
+```
+
+The first process writes **4** records. Reopening brings the total to **6**. After the revert, the current branch has **0**. The log explains each change.
+
+## What did the first process leave behind?
+
+Replace in-memory storage with the [JSONL plugin](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/session-persistence-jsonl/src/JsonlSessionPersistence.ts) and disable compression for readability. The first line is a header containing the session ID and initial history segment ID. Each subsequent line holds a batch of entries from one append operation. Counting lines therefore gives a different measure from counting events.
+
+```ts
+const storage = jsonlSessionPersistencePlugin({ root, compression: "none" })
+const host = yield* App.launch(Plugin.mergeAll(storage, plugin()))
+const sessions = yield* host.registry.get(SessionManager)
+```
+
+To control the interruption point, the example appends four events directly and exits normally. It reproduces the log a tool would leave after starting. No real save operation runs.
+
+```ts
+const session = yield* sessions.create
+yield* session.append({ kind: "turn-started", turnId })
+yield* session.append({ kind: "user", text: "Save the note" })
+yield* session.append({ kind: "tool-queued", id: "call-1", name: "save", input: { text: "Hello" } })
+yield* session.append({ kind: "tool-started", id: "call-1" })
+```
+
+The `turnId` links the start and end of a turn. The ID `call-1` identifies a single tool call within it. One turn can issue several calls, so recovery needs to check each for a matching result.
+
+The [session commit path](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Session.ts#L350-L390) computes the next state, waits for `log.append` to succeed and then updates the in-memory `SubscriptionRef`. If the append fails, readers do not see the proposed change.
+
+## Why does the second process add two records?
+
+The new process calls `yield* sessions.resume(id)`. Its session map is empty, so `SessionManager` opens the log through the persistence plugin. The `makeSession` function initializes the first segment from the header and rebuilds state with `applyEntries`. Then [interruptedTurnEvents](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Session.ts#L307-L348) checks the current branch for an unfinished turn.
+
+Our `turn-started` has no matching `turn-ended`. Recovery pairs the events by call ID.
+
+| Evidence in the unfinished turn | Recovery action |
+| --- | --- |
+| Only `tool-queued` | Append a failure result saying the tool did not start. |
+| A `tool-started` without a result | Append a failure result saying the outcome is unknown and external changes need verification before retrying. |
+| A matching `tool-result` | Keep the existing result without adding another one for this call. |
+
+In this example, records 0 through 3 are followed by a `tool-result` at sequence 4 and a `turn-ended` with status `interrupted` at sequence 5. **The failure result means the runtime cannot report a verified success.** To find out whether the note exists, check the underlying store.
+
+When the third process opens the log, the turn already has an end event. The count stays at six. Recovery never invokes the tool again.
+
+## Why do six records produce four history items?
+
+The first output line even contains an `assistant` message that no process wrote directly. [projectSessionHistory](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Session.ts#L140-L181) collects queued calls and their results, places the calls in an assistant message and follows it with the results. That preserves the association even when the process exited before recording a complete assistant message.
+
+The projection omits `tool-started` and `turn-started`. An interrupted `turn-ended` appears as `turn-failed`. This gives the four items in the output.
+
+| Read operation | Question it answers |
+| --- | --- |
+| `session.records` | Which records remain across all history segments? |
+| `session.currentRecords` | Which raw records are reachable from the current branch? |
+| `session.history` | What did the user, assistant and tools do in that branch? |
+| `session.contextHistory` | If a summary has been committed, which earlier messages does it replace and which messages remain? |
+
+## Where did the records go after the revert?
+
+After checking the count, the third process calls `yield* session.revertBefore(turnId)`. Recovery has already closed the interrupted turn, making it eligible for revert. The current implementation only accepts the latest settled turn and rejects a revert while a turn is running.
+
+[revertBefore](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Session.ts#L252-L276) appends a segment entry referencing the previous segment. The new segment inherits only records before the target turn. Our turn started at sequence 0, so the cutoff `seq < 0` leaves the new branch empty. The segment entry itself does not count toward `session.records`.
+
+The fourth process opens the log and checks that `records.length` is still 6 while `currentRecords.length` and `history.length` are both 0. Reverting changes what future turns can see. If the tool saved a note in an external store, that write survives the revert.
+
+Recovery here depended on four complete records. How many would survive if the last write fell one byte short? The [Session Persistence experiment](/docs/blog/session-persistence) tests that boundary on disk.

@@ -1,0 +1,96 @@
+---
+title: How do Loader and Profile assemble and reload plugins?
+description: Change one storage setting and trace which instances survive, which services restart and why restoring a configuration leaves an empty store.
+---
+
+In the [mixed runtime](/docs/blog/mixed-runtime), adding a single `native-runtime` entry through a patch let a native AgentLoop use DSH tools. If a setting changes while the application runs, how does the loader decide what to restart? How do consumers receive the replacement?
+
+Consider three plugins. The `storage` plugin provides an in-memory store, `storage-json` depends on it to write notes, and `timer` is independent. Change only the storage configuration and each plugin behaves differently.
+
+## Run two reloads
+
+Run the example from the repository root. It writes a temporary profile and reuses the repository’s [bundle](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/profile/bundles/profile-base/bundle.toml) and [plugin implementations](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/examples/profile-plugins.ts). Your original configuration stays intact.
+
+```sh
+bun examples/profile-reload.ts
+```
+
+```text
+Initial: second:json:note
+Reload: third:json:note | same writer entry, new service
+Restored: third | note missing
+```
+
+The second reload deliberately passes a number where the plugin expects a string, so you will also see a `SchemaError: Expected string` warning. Look at the last line. The setting is back to `third`, yet the note we just wrote is gone.
+
+## From a file to a mount plan
+
+Applications typically start with [boot](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/index.ts). The default TOML path reads `profile.toml`, resolves plugin package directories and calls `loadProfile`. With `format: "dsh"`, the [DSH startup path](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/DshBoot.ts) reads YAML and patch layers before passing them to `loadProfile`. Our experiment calls the lower-level functions directly to inspect instances between reloads.
+
+```toml
+bundles = ["profile-base"]
+
+[[overrides]]
+id = "storage"
+config = { root = "second" }
+```
+
+[readTomlProfile](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/TomlProfile.ts#L56-L112) reads bundles in declaration order, then processes the profile’s own plugins and overrides. The bundle already declares `storage` with a root of `first`. The override finds it by `id` and replaces the entire `config` value. Include any other fields you need to retain.
+
+[planSlots](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L261-L377) combines the layers, skips disabled entries and passes [mount settings](/docs/blog/realms) and dependency declarations down through groups. For each plugin it answers two questions.
+
+- **Which implementation should run?** Look up `name` in the factory `catalog` first, then try loading a module through `packageDirs`. The experiment supplies factories via `profileCatalog()`. The mixed runtime loads installed packages.
+- **Which mount does this entry describe?** The `id` identifies the mount. The plan also records a fingerprint covering the implementation name, configuration, injection declarations and inherited settings. An entry can keep its ID while its contents change.
+
+If no implementation is found, `loadProfile` reports the entry in `unknown`. The higher-level `boot` turns a nonempty list into `UnknownProfilePlugins`. Applications using the lower-level API decide which diagnostics should block startup.
+
+## Why can the consumer come first?
+
+The bundle lists `storage-json` before `storage`. The writer runs `yield* Storage` during initialization, and the example uses `@etsc/bun-plugin/auto` to infer that dependency. The runtime can mount the consumer first and activate it once the service appears in the Registry.
+
+The [mounting code](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L887-L944) passes a native graph to `Instance.use`. For a Cordis component it creates a container named after the entry ID and calls `ctx.plugin` through the [Cordis Context](/docs/blog/bridge). Both paths share the host root, Registry and events. The profile selects the entries to mount. [Instance](/docs/blog/instance) tracks dependencies to determine when each activation starts and ends.
+
+## One edit, three outcomes
+
+The first reload changes `root` from `second` to `third`. [reloadProfile](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L465-L530) rebuilds the plan and compares entries by ID. It disposes of removed entries, entries whose fingerprints changed and entries whose packages are affected by source changes. Matching mounts stay in place.
+
+```ts
+const next = yield* reloadProfile(first, yield* read("third"))
+assert.deepEqual(next.rolledBack, [])
+assert.equal(next.launched.registry, registry)
+assert.equal(yield* registry.get(Timer), timer)
+assert.notEqual(yield* activeEntryId(next, "storage"), storageId)
+assert.equal(yield* activeEntryId(next, "storage-json"), writerId)
+const updated = yield* registry.get(StorageJson)
+assert.notEqual(updated, writer)
+```
+
+| Entry | Loader action | What the Registry returns |
+| --- | --- | --- |
+| `timer` | Keep the mount | The same service object |
+| `storage` | Remount after the configuration fingerprint changes | A fresh store with root `third` |
+| `storage-json` | Keep the mount container | A fresh writer using the new store |
+
+The third row is the interesting one. Withdrawing the old Storage ends the writer’s activation. Once the replacement is ready, the plugin initializes again inside the same mount container. Its new `write` closure captures the new store. **The container can keep its ID while the service object changes.**
+
+This is why `activeEntryId` waits for the child instances to reach `Active`. A retained consumer may still be recovering when the reload returns. An immediate `registry.get(StorageJson)` can fail with `ServiceNotFound`. The example waits on the state stream, retrieves the service again and checks the actual write result, `third:json:note`.
+
+## Does restoring the previous version bring the note back?
+
+The second reload sets `root` to `42`. TOML accepts the number, but the storage plugin requires a string. When the replacement fails to activate, the loader removes the failed mount and tries to start storage from the previous plan.
+
+```ts
+const failed = yield* reloadProfile(next, yield* read(42))
+assert.deepEqual(failed.rolledBack.map(({ id, restored }) => [id, restored]), [["storage", true]])
+const restored = yield* registry.get(Storage)
+assert.equal(restored.root, "third")
+assert.ok(Option.isNone(yield* restored.get("note")))
+```
+
+The flag `restored: true` means the previous implementation started successfully. Its original Scope already cleared the old Map, and initialization allocates a fresh one. Data that must survive reloads needs a longer-lived storage service or a persistent backend.
+
+Module import failures take a different path. If the package cannot be imported during reload, the loader stops the old mount and records `restored: false`. Check the entry’s `id`, `message` and `restored` fields, then verify that its consumers recovered.
+
+The experiment calls `reloadProfile` explicitly to make each transition reproducible. For continuous file monitoring, [watchProfile](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L615-L793) collects changes, adjusts the watched paths and invokes the same reload process. See the [profile guide](/docs/profile) for both configuration formats and watch options.
+
+What if only a shared dependency changes? Next, follow [ModuleCache as it traces source changes](/docs/blog/module-cache).

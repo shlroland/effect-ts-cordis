@@ -66,4 +66,4 @@ Unregister marks the slot as withdrawing, emits the revision, and waits for regi
 
 An ordinary `get` can read a value while it remains in the slot. With `strict: true`, an owner in Loading, Pending, or Failed causes the lookup to fail. Reads remain available during Unloading so consumers can finish using the dependency.
 
-Continue with [plugin graphs](/docs/plugin-graphs) to see how plugin startup provides services and declares the keys it waits for.
+See [declaring plugin dependencies](/docs/plugin-graphs) and [why ETSC needs a Registry alongside Context](/docs/blog/context-registry).

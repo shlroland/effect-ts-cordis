@@ -1,0 +1,96 @@
+---
+title: How Events connects plugins
+description: Follow a subscription through dispatch and run two experiments that explain why a callback can still execute after removal.
+---
+
+A notes plugin publishes `note/saved` after a successful write. An audit plugin listens and logs the note key. You unload the audit plugin and verify that the listener count is zero. Another log entry appears.
+
+Did cleanup fail? It depends on how far the notification had progressed. **A selected callback checks its registration again before starting. A detached task already running can continue.**
+
+## How do the plugins find each other?
+
+If saving a note requires a working audit service, [declare a service dependency](/docs/services). If saving can work independently, optional plugins for indexing, auditing, and UI updates can subscribe to a shared event.
+
+When [mounting a graph](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Instance/internal/use.ts#L44-L65), `Instance.use` reuses the supplied hub or creates one. The runtime provides that hub to each node. When two plugins call `yield* Events.as<NoteEvents>()`, they obtain typed views of the same hub. Calling `Events.make()` separately would give them isolated tables, even with identical event names.
+
+The event map specifies `payload` and `error` types. `Events.as` changes the TypeScript view without validating incoming data at runtime.
+
+## One table, two stages
+
+The [event hub](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Events/internal/core.ts#L125-L181) stores a `HashMap` in a `Ref`. Each event name maps to an ordered list of entries.
+
+```ts
+interface Entry {
+  readonly id: symbol
+  readonly run: Handler
+  readonly accepts: (payload: unknown) => boolean
+}
+```
+
+`on` gives each registration its own `id`, stores the handler in `run`, and checks filters through `accepts`. Entries go at the end by default, or at the front with `prepend`. When the registration [Scope](/docs/blog/scope) closes, cleanup removes the entry by ID. Even two registrations of the same function can be removed independently.
+
+At dispatch time, `matching` reads the current table and filters entries by event name and payload. The dispatch method then processes that array. We can remove an entry while the dispatcher is walking the array, or after the handler has started.
+
+## Experiment one: removal before a callback's turn
+
+Run the example from the repository root. It uses the ETSC event hub and needs no model credentials.
+
+```sh
+bun examples/quickstart/event-dispatch/Run.ts
+```
+
+```text
+Serial: close:first
+After close: 0 listeners
+Detached handler completed: third
+```
+
+The first line shows only `close:first`. There is no `audit:first`. The first listener runs once and closes the child Scope that owns the second listener.
+
+```ts
+const audit = yield* Scope.fork(yield* Effect.scope)
+yield* events.on("note/saved", (key) =>
+  Effect.gen(function*() {
+    trace.push("close:" + key)
+    yield* Scope.close(audit, Exit.void)
+  }), { once: true })
+yield* events.on("note/saved", (key) =>
+  Effect.sync(() => {
+    trace.push("audit:" + key)
+  })).pipe(Effect.provideService(Scope.Scope, audit))
+
+yield* events.serial("note/saved", "first")
+yield* events.serial("note/saved", "second")
+```
+
+Both listeners match the first event. The first listener removes itself through `once`, then closes `audit`. Cleanup sets the second registration’s `active` flag to `false` before removing it from the table.
+
+The dispatch array still holds the second entry, but `run` checks `active` and `called` again at execution time. It skips the inactive handler. On the next dispatch both entries are gone.
+
+## Experiment two: zero listeners, one running task
+
+The second experiment registers one listener. On receiving `third`, it signals `started`, waits for `resume`, and passes the note key to `finished`. All three signals use Effect's `Deferred`.
+
+1. The publisher calls `emit` and waits for `started` to confirm that the listener has begun.
+2. The registration Scope closes. The example checks that zero listeners match and `finished` is still pending.
+3. The caller signals `resume`, waits for `finished`, and receives `third`.
+
+[The emit implementation](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Events/internal/core.ts#L174-L183) starts a detached Fiber with `Effect.forkDetach`. Removing the subscription does not interrupt that Fiber. If background work must stop on unload, capture the activation Scope and start the managed work in it with `Effect.forkIn`. If the publisher needs confirmation, choose a dispatch method that waits.
+
+## Why five dispatch methods?
+
+The method determines how long the caller waits and what a handler's return value can change. The [native methods](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Events/internal/core.ts#L174-L258) share `matching` and then take different paths.
+
+| Method | Control flow |
+| --- | --- |
+| `emit` | Starts detached tasks without waiting. Typed handler failures do not reach the publisher. |
+| `parallel` | Uses `Effect.forEach` with unbounded concurrency. Success waits for all handlers. Failure interrupts unfinished siblings. |
+| `serial` | Uses concurrency 1. Waits in order, ignores success values, and stops on failure. |
+| `bail` | Skips `undefined`, `null`, and `false`. Returns the first other success as `Option.some`, including `0` and the empty string. |
+| `waterfall` | Passes the remaining chain as `next`. A handler can skip downstream work or transform its result. Calling `next` twice causes a defect. |
+
+ETSC runs [pre-execution tool checks](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/agent-runtime/src/Tools.ts#L328-L336) with `serial`. A read-only plugin must fail its check to prevent a write. Returning `false` successfully lets execution continue. With `emit`, the tool could write before the check finished.
+
+When [a model request fails](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/agent-runtime/src/AgentLoop.ts#L185-L196), AgentLoop uses `bail` to ask plugins how to proceed. The first qualifying answer ends the search. The loop then checks whether that answer is `"retry"`. Here one explicit decision is enough.
+
+See the [events guide](/docs/events) for a complete plugin and differences from Cordis methods with matching names. Continue with [unload order](/docs/blog/unload) for coordination between providers and consumers.

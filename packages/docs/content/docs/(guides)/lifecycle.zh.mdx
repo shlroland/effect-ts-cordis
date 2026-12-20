@@ -11,7 +11,7 @@ ETSC 为插件维护一个 `Instance`，监督声明的依赖，并管理每轮�
 
 `NotesTools` 声明依赖 `Notes` 和 `Tools`。只要其中一个服务不可用，实例就保持 `Pending`，初始化函数不会执行。`waitReason` 记录缺失的服务，Registry 变化后监督器会重新检查。
 
-这依赖于插件明确声明 requirements。初始化过程中任意读取一个服务，不会自动建立动态依赖关系。
+运行时按节点的 requirements 列表等待。本例用 `Plugin.requires` 显式声明，配置了 [Bun 插件](/zh/docs/plugin-graphs)的项目也可以在模块加载时从类型推导。
 
 服务齐备后，实例进入 `Loading`，获取依赖快照并执行初始化。成功后进入 `Active`。如果初始化期间依赖已经被撤销或替换，运行时会清理这一轮，不会把过期的初始化结果标记为 Active。
 
@@ -164,7 +164,7 @@ const program = Effect.scoped(Effect.gen(function*() {
   const events = Events.typed<NoteEvents>(hub)
   const activations = yield* Ref.make(0)
   const cleanups = yield* Ref.make(0)
-  const Consumer = Plugin.service<{ readonly generation: number }>("example/lifecycle-consumer")
+  const Consumer = Plugin.service("example/lifecycle-consumer")<{ readonly generation: number }>()
   const ConsumerLive = Plugin.effect(Consumer, function*() {
     const notes = yield* Notes
     const tools = yield* Tools
@@ -240,3 +240,5 @@ await Effect.runPromise(program)
 waitFor 使用实例状态流等待目标状态，并设置超时，不通过固定 sleep 猜测初始化何时完成。程序内的断言会在状态或资源数量不符合预期时使运行失败。
 
 为了单独观察消费者，本例由入口直接提供和撤销 Notes 绑定，而不是挂载一个存储提供者插件。因此它验证消费者的清理和恢复，不演示存储插件自己的连接关闭顺序。真实提供者应将连接等资源绑定到其激活 Scope。示例内存 Map 没有需要关闭的外部资源；unregister 撤销的是服务绑定，不会销毁调用方手中保留的 JavaScript 对象。
+
+初始化成功却没有进入 Active 时，参阅 [Instance 生命周期状态机](/zh/docs/blog/instance)。

@@ -36,7 +36,7 @@ Reply: HELLO ETSC
 
 ## 为什么最后一步不能再调用工具
 
-`maxSteps` 默认是 16，取值必须是正的安全整数。示例平时允许 4 步。加上 `--one-step`，让模型只剩一次生成最终回复的机会。
+省略 `maxSteps` 时，运行时不限制步数。设置时必须传入正的安全整数。示例平时允许 4 步。加上 `--one-step`，让模型只剩一次生成最终回复的机会。
 
 ```sh
 bun examples/quickstart/agent-loop/Run.ts --one-step
@@ -80,7 +80,7 @@ const program = Effect.scoped(Effect.gen(function*() {
 
   const events = Events.typed<AgentLoopEvents & ToolEvents>(app.events)
   let step = 0
-  yield* events.on("etsc/agent/pre-step", ({ request }) => Console.log("Step", ++step, request.model))
+  yield* events.on("etsc/agent/pre-step", ({ request }) => Console.log("Step", ++step, request.model.id))
   yield* events.on("etsc/tools/pre-execute", ({ name, turn }) => Console.log("Before tool:", name, turn?.callId))
 
   const exit = yield* Effect.exit(agent.send(

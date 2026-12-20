@@ -1,0 +1,96 @@
+---
+title: How does one plugin graph run multiple agents?
+description: Share a model between two agents, then close one and resume its session. Trace Agents.create and agent.send to see which state survives.
+---
+
+Two agents share a model. Send two messages to A and one to B. Does the model see A’s messages when it handles B’s request? If you close A and create another agent with the original session ID, does it remember those first two messages?
+
+To make the answers observable, the example uses a local model that counts messages with the `user` role in each request. It returns that number without keeping a counter between calls. Run it from the repository root without an API key.
+
+```sh
+bun examples/quickstart/agent-runtime/Run.ts
+```
+
+```text
+Active agents: 2
+User messages in A, A, B: 1, 2, 1
+Active agents after closing A: 1
+User messages after resuming A: 3
+```
+
+B starts at 1, yet A resumes at 3. To explain both results, look at what `App.launch` and `agents.create` each allocate.
+
+## Launch one application and create two agents
+
+```ts
+const graph = Plugin.mergeAll(memorySessionPersistencePlugin(), plugin())
+const host = yield* App.launch(graph)
+const agents = yield* host.registry.get(Agents)
+const llm = yield* host.registry.get(Llm)
+const selection = { model: Model.make({ providerId: "local", id: "counter" }) }
+const first = yield* agents.create(selection)
+const second = yield* agents.create(selection)
+```
+
+[plugin()](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/index.ts) combines six plugins with `Plugin.mergeAll`. Follow their `Plugin.requires` declarations from top to bottom. Each service depends on the entries immediately beneath it.
+
+```text
+Agents
+├── SessionManager
+│   └── SessionPersistence
+└── AgentLoop
+    ├── Llm
+    ├── SystemPrompt
+    └── Tools
+```
+
+The diagram contains seven services. The application supplies the seventh, `SessionPersistence`. Here, `SessionManager` uses an in-memory implementation to create and open session logs. To store logs on disk, you can replace the persistence implementation without changing the code that calls `agent.send()`.
+
+The other branch handles execution. `Llm` manages model providers, `SystemPrompt` assembles instructions and `Tools` manages tools. Both agents share the same `AgentLoop` implementation and pass their respective sessions into each turn.
+
+The example deliberately calls `llm.registerProvider(selection.model.providerId, ...)` **after** creating both agents. How can that work? The graph requires the `Llm` service to be ready. [Llm](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/Llm.ts) looks up the named provider when a request arrives. If you leave out the registration, creation still succeeds and sending a message surfaces `Unknown provider: local`.
+
+## What does create allocate?
+
+The [Agents plugin](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/Agents.ts) creates a map of active agents when it activates. Each call to `agents.create(selection)` obtains a session from `SessionManager`, creates a dedicated Scope and message driver, and registers the agent under its session ID.
+
+Within one `Agents` service, a session ID can have only one active agent. A `Semaphore` serializes creation so concurrent calls cannot both pass the duplicate check. That constraint applies to creation. B can process messages while A waits for a model response.
+
+A single callback connects the driver to the loop. Here is the function that `Agents.ts` passes to `makeAgentLoopDriver`.
+
+```ts
+(turn) => loop.runTurn({ ...limits, model, session, publisher, ...turn })
+```
+
+The `model` holds the provider and model IDs. The `limits` object carries optional step and output limits. The `publisher` sends runtime events to this agent’s subscribers. The `session` determines which history to read and append to. The driver supplies the text, turn ID and a way to collect steering instructions in `turn`. The shared loop gets a session on every call, which explains why B starts at 1.
+
+## How does a message reach the model?
+
+Follow A’s second call, `send("two")`.
+
+1. [AgentLoopDriver](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoopDriver.ts) submits the input to A’s inbox with the target `next-turn`. The caller waits for that submission’s reply. If another turn is running, the new message waits in the queue.
+2. When the message reaches the front, the driver starts an Effect Fiber in A’s Scope and calls the callback above. B has its own inbox and driver.
+3. [AgentLoop.runTurn](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts) records the input in A’s session and builds a request from its context. The model now sees two user messages and the previous assistant reply. It counts only user messages and returns `2`.
+4. The driver delivers the outcome to the matching submission, completing the waiting `send` call.
+
+This division of work also explains the difference between `send` and `steer`. The former schedules another turn. The latter targets the next step of the current turn and fails if no turn is accepting instructions.
+
+For the timing of queued inputs, withdrawals and interruptions, see [AgentLoopDriver and Inbox](/docs/blog/agent-loop-driver).
+
+## Why does history survive disposal?
+
+Calling `yield* first.dispose` closes A’s Scope. Its driver stops, outstanding submissions fail and a finalizer removes A from the active map. B remains in the map. The caller’s Scope and the Agents plugin can also trigger cleanup when either closes.
+
+[SessionManager](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Session.ts) owns a separate map of sessions. When you call `resume` with the original ID, it checks for an open session before asking the persistence service to open a log.
+
+```ts
+const resumed = yield* agents.create({ ...selection, sessionId: first.id })
+assert.notEqual(resumed, first)
+assert.equal(resumed.id, first.id)
+const reply = yield* resumed.send("four")
+assert.equal(reply, "3")
+```
+
+The three assertions check different facts. The agent object changed, the session ID stayed the same and the model received a third user message. This experiment runs within one host and reuses an open session. In-memory persistence cannot restore the history after a process restart.
+
+The [runtime guide](/docs/agent-runtime) shows the events a real model records when it calls a tool. Next, let the host process exit and [recover an interrupted tool call from the session log](/docs/blog/session).

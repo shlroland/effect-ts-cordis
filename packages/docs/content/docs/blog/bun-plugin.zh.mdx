@@ -1,0 +1,147 @@
+---
+title: Bun Plugin 如何从 yield* 推导插件依赖？
+description: 同样选择本地存储，为什么一个预览插件能启动，另一个却一直在等远端服务？从 TypeScript 类型追踪到 Registry 的等待列表。
+---
+
+[笔记预览插件](/zh/docs/blog/plugin)现在可以选择本地草稿或远端版本。你把 `useRemote` 设成 `false`，本地服务也已经就绪，预览却停在 `Pending`。它在等一个根本不会读取的远端服务。
+
+要解释这个现象，先看两个时间点。Bun 加载模块时，`@etsc/bun-plugin` 从 TypeScript 类型中提取每个插件节点需要等待的服务。等这些服务就绪后，ETSC 才运行初始化函数。**写在初始化函数里的条件判断，发生在等待之后。**
+
+## 把条件写在初始化函数里
+
+下面用两个字符串代替两种存储。为了看清推导能否跨过函数调用，我们把本地读取放进 `readLocal`。
+
+```ts
+import { Plugin } from "@etsc/bun-plugin/auto"
+import { Effect } from "effect"
+
+const Local = Plugin.service("notes/local")<string>()
+const Remote = Plugin.service("notes/remote")<string>()
+const Preview = Plugin.service("notes/preview")<string>()
+const readLocal = Effect.fnUntraced(function*() {
+  return yield* Local
+})
+
+let starts = 0
+const chooseInSetup = (useRemote: boolean) =>
+  Plugin.effect(Preview, function*() {
+    starts++
+    return useRemote ? yield* Remote : yield* readLocal()
+  })
+```
+
+在仓库根目录运行实验。它会先打印两个版本的 `node.requirements`，再依次挂载两个版本。两个版本都选择本地草稿。
+
+```sh
+bun examples/bun-plugin/Branches.ts
+```
+
+```text
+Inside setup: notes/local, notes/remote
+Outside setup: notes/local
+Pending: waiting for service notes/remote | starts: 0
+Both available: draft | starts: 1
+Remote removed: Pending
+Outside setup with Local alone: draft
+```
+
+注意第三行。即使 `starts++` 写在第一个 `yield*` 之前，计数仍然是 0。等到两个服务都可用，初始化才运行一次，读出的确实是本地的 `draft`。随后撤销远端服务，预览也跟着退出，重新等待。
+
+## Bun 究竟改了哪一行？
+
+在[仓库的预加载入口](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/Preload.ts)里，`makeRequirements(import.meta.dir)` 将转换范围限制在 `examples/`。Bun 的 [onLoad 回调](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/bun-plugin/src/Plugin.ts) 读取匹配的本地 `.ts`、`.mts` 和 `.tsx` 文件，跳过 `node_modules`。遇到可能调用插件构造函数的源码时，才加载 TypeScript。
+
+这是转换器处理 `chooseInSetup` 后的实际输出。
+
+```ts
+const chooseInSetup = (useRemote: boolean) =>
+  Plugin.effect(Preview, [Plugin.service("notes/local")(), Plugin.service("notes/remote")()], function*() {
+    starts++
+    return useRemote ? yield* Remote : yield* readLocal()
+  })
+```
+
+新增的数组插在初始化函数前面。里面只有服务标识，具体的草稿和远端版本由运行时提供。上面展示的是 Bun 收到的中间代码。使用 `/auto` 写源码时仍然传两个参数。
+
+这里有个线索。生成器里只出现了 `readLocal()`，数组却包含 `notes/local`。如果只搜索 `yield*` 后面的变量名，就找不到这个键。
+
+## 从 Effect 的 R 找到服务键
+
+[转换器](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/bun-plugin/src/Transform.ts#L76-L103) 遍历 TypeScript 抽象语法树，找到直接调用的 `Plugin.effect(tag, setup)` 和 `Plugin.gen(setup)`。它检查标识符指向的导入声明，因此 `import { Plugin as P }` 可以识别，同名的局部对象则会被跳过。
+
+接下来，[inferredKeys](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/bun-plugin/src/Transform.ts#L36-L74) 用类型检查器读取**这一次构造调用返回的 PluginGraph**。以第一种写法为例。
+
+1. `Local` 的服务值是 `string`，服务身份是 [`PluginId<"notes/local">`](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/core/src/engine/Plugin/internal/service.ts#L7-L16)。`readLocal()` 的 Effect 类型把这个身份保留在环境参数 `R` 中。
+2. 生成器的两个分支都可能执行。TypeScript 在这个调用点看到的 `useRemote` 是 `boolean`，所以图的 `_R` 包含两个分支的需求。外层传入的 `false` 不会为这个调用点生成一份新的函数体。
+3. 转换器按 `PluginId` 的唯一符号标记提取字符串字面量键，去重后与 `_Provides` 对照。节点如果等待自己提供的服务，转换器会报错。检查通过后，转换器才把键排序并写进数组。
+
+```ts
+type Needs = Plugin.PluginId<"notes/local"> | Plugin.PluginId<"notes/remote">
+```
+
+这里的 `Needs` 是推导结果的简写。若用类型断言抹掉辅助函数的环境需求，推导也会失去依据。如果服务键被扩大成 `string`，转换器无法确定要写进数组的键，会在构造调用的位置报错。
+
+## 等待列表怎样影响生命周期？
+
+[Instance](/zh/docs/blog/instance) 激活前，监督器按节点的 `requirements` 在当前 realm 中[检查服务并取得快照](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/core/src/engine/Instance/internal/committed.ts#L20-L57)。[加载逻辑](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/core/src/engine/Instance/internal/load.ts#L21-L44) 把快照中的服务值提供给 Effect，再执行初始化函数。生成器里的 `yield* Local` 到这时才读取值。
+
+因此，`Remote` 即使没有被这次执行读取，依然是这个节点的激活条件。实验撤销它之后，除了检查实例回到 `Pending`，还确认了 Registry 已经无法取得 `Preview`。
+
+## 两种存储只选一种，条件应该放在哪？
+
+把选择提前到构图时。下面有两处独立的 `Plugin.effect` 调用，各自的返回类型只包含一种存储需求。
+
+```ts
+const chooseInGraph = (useRemote: boolean) =>
+  useRemote
+    ? Plugin.effect(Preview, function*() {
+      return yield* Remote
+    })
+    : Plugin.effect(Preview, function*() {
+      return yield* readLocal()
+    })
+
+const inside = chooseInSetup(false)
+const outside: typeof inside = chooseInGraph(false)
+```
+
+`chooseInGraph(false)` 只构造本地节点。这里给 `outside` 标注 `typeof inside`，是为了让 `Instance.use` 能用同一种图类型接收两个分支的结果。转换器查看的是每处 `Plugin.effect` 调用本身，因此外层变量的类型标注不会把远端依赖加回本地节点。
+
+实验释放第一个实例后，在同一个 Registry 中挂载第二个版本。此时远端服务仍然缺失，预览已经能返回 `draft`。
+
+同样的判断方式也适用于其他常见写法。看一项需求是否仍留在 `R` 中，以及它是不是插件服务。
+
+| 初始化代码 | 节点等待什么 |
+| --- | --- |
+| `yield* readLocal()` | 等待 `notes/local`，前提是辅助函数保留了需求类型。 |
+| `yield* Effect.serviceOption(Local)` | 不增加等待条件。可选读取本身也不会订阅 Registry 的变化。 |
+| `yield* Local.pipe(Effect.provideService(Local, "draft"))` | 已在局部提供值，不再要求宿主提供 Local。 |
+| `yield* Host`，其中 Host 是普通的 `Context.Service` | 保留 Effect 的宿主需求，由调用方提供。 |
+| `.pipe(Plugin.requires(Gate))` | 显式增加等待条件，适合只关心就绪状态、从不读取值的服务。 |
+
+## 如何确认转换确实生效？
+
+`@etsc/bun-plugin/auto` 的[构造函数](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/bun-plugin/src/Constructors.ts#L25-L47) 在类型上把未列出的插件依赖标成 `never`，保留普通宿主服务需求。运行时它会检查转换器插入的参数。即使没有依赖，转换器也要传入空数组。漏掉预加载时，构图就会抛出 `InvalidRequirement`。
+
+直接从 `@etsc/core` 导入的简写也能被转换，但独立运行的 `tsc` 仍会检查未显式列出的插件依赖。需要手写等待列表时，可以使用 core 的显式重载。独立项目的预加载配置见[组合插件](/zh/docs/plugin-graphs)。
+
+如果你要发布 JavaScript 包，在 `Bun.build` 中显式传入转换插件。这样消费者加载到的代码已经带有等待列表。
+
+```ts
+import { requirements } from "@etsc/bun-plugin/build"
+
+await Bun.build({
+  entrypoints: ["./src/Plugin.ts"],
+  target: "bun",
+  outdir: "./dist",
+  external: ["@etsc/core", "effect"],
+  plugins: [requirements]
+})
+```
+
+运行下面的命令可以分别检查[推导边界](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/bun-plugin/fixtures/Check.ts)、[构建产物能否脱离预加载运行](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/bun-plugin/build.test.ts)和项目类型。Bun 在转换时使用 TypeScript 查询类型，完整的类型检查仍交给 `tsc`。
+
+```sh
+bun test test/bun-plugin
+bun run check-types
+```

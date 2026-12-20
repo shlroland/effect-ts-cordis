@@ -11,7 +11,7 @@ ETSC maintains an Instance for each plugin. It supervises declared dependencies 
 
 NotesTools requires Notes and Tools. If either service is unavailable, the instance stays Pending without running its initializer. Its `waitReason` identifies missing services. The supervisor checks again when Registry changes.
 
-Plugins must declare their requirements. Reading an arbitrary service during initialization does not automatically establish a dynamic dependency.
+The runtime watches the requirements recorded on each node. This example uses explicit `Plugin.requires`. The [Bun plugin](/docs/plugin-graphs) can also infer requirements from types at module load time.
 
 Once requirements are available, the instance enters Loading, captures a dependency snapshot, and runs initialization. Success leads to Active. If a dependency disappeared or changed during initialization, the runtime cleans up that activation without marking its stale result Active.
 
@@ -164,7 +164,7 @@ const program = Effect.scoped(Effect.gen(function*() {
   const events = Events.typed<NoteEvents>(hub)
   const activations = yield* Ref.make(0)
   const cleanups = yield* Ref.make(0)
-  const Consumer = Plugin.service<{ readonly generation: number }>("example/lifecycle-consumer")
+  const Consumer = Plugin.service("example/lifecycle-consumer")<{ readonly generation: number }>()
   const ConsumerLive = Plugin.effect(Consumer, function*() {
     const notes = yield* Notes
     const tools = yield* Tools
@@ -240,3 +240,5 @@ await Effect.runPromise(program)
 WaitFor observes the instance state stream with a timeout rather than guessing readiness through a fixed sleep. Assertions fail the program if states or resource counts differ from the expected behavior.
 
 To isolate consumer behavior, the entry point provides and withdraws Notes directly instead of mounting a storage provider plugin. This verifies consumer cleanup and recovery, not the closing order of a provider's connections. Real providers should bind those resources to their activation Scope. The example's Map owns no external resources. Unregister removes a binding; it does not destroy JavaScript objects still held by the caller.
+
+If initialization succeeds but skips Active, see [the Instance lifecycle](/docs/blog/instance).

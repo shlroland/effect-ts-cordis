@@ -1,29 +1,105 @@
 ---
-title: 同名工具换了实现，旧请求该交给谁？
-description: 模型看到的是工具定义。调用到达时，运行时还需要核对注册项。
+title: Tools 如何用快照处理同名工具替换与并发调用？
+description: 在审批期间替换同名工具，沿着注册、快照、执行检查和批次调度，验证旧请求为什么不能写进新工作区。
 ---
 
-模型看到的 `save_note` 属于工作区 A。模型生成参数期间，插件重载，工作区 B 注册了同名工具。如果执行时只按名字查找，给 A 的笔记就可能写进 B。
+模型看到的 `save_note` 属于工作区 A。它提交了一条保存请求，正在等待审批。这时用户切换到工作区 B，旧插件卸载，新插件也注册了 `save_note`。两边连参数格式都一样。现在点击同意，笔记应该写到哪里？
 
-## 模型看到了什么
+按名字查当前工具会写进 B。直接保留旧处理函数，又可能访问 A 已经关闭的连接。ETSC 需要同时回答两个问题。**这一步向模型提供了哪个工具？执行时，这次注册还有效吗？**
 
-每一步发给模型的是工具名、描述和参数结构。处理函数留在应用进程中。假设工具接受一个键和正文，成功时返回 `saved`，只读监听器可以拒绝写入。
+## 把替换安排在审批期间
 
-在[模型与 Provider](/zh/docs/providers)中，直接调用 `llm.generate` 会把工具请求交还给调用方。使用 `agent.send` 时，AgentLoop 接管后续步骤。
+在仓库根目录运行实验。示例使用本地模拟模型和内存数组，无需 API Key。它通过关闭旧注册的 Scope、注册同名新工具来模拟插件替换。
 
-1. 每个模型步骤开始时，AgentLoop 读取 `tools.snapshot`，把这份快照的工具定义发给模型。
-2. 模型返回工具名、调用 ID 和参数。运行时根据这一步的快照查找工具，再执行输入校验和执行前检查。
-3. 成功时，会话记录 `{ kind: "success", value: "saved" }`。若监听器拒绝写入，记录的是 `{ kind: "failure", message: "Read-only mode" }`。结果通过调用 ID 与请求对应。
-4. 下一步模型可以根据结果回答或调整请求。直接执行 `tools.execute` 时，调用方会直接收到 `ToolError`，也不会自动生成会话记录。
+```sh
+bun examples/tool-snapshots/Run.ts
+```
 
-## 快照保留定义，注销收回调用权限
+```text
+old failure
+new success
+Writes: B/new
+```
 
-工具注册随注册时的 Scope 关闭而移除。此后，`tools.execute` 查找当前注册表会得到 `Unknown tool`。先前的快照还记得工具定义，但运行时会检查注册项是否仍然有效。即使同名工具已重新注册，旧快照也不能调用新实现。下一步会重新取得快照。
+`old` 和 `new` 是模型发出的两次调用 ID。下面这段代码把替换精确地安排在第一次调用等待审批的时刻。
 
-在[本地工具示例](/zh/docs/tools)中，最后两行分别是 `Unknown tool: save_note` 和 `Old snapshot rejected`。第一次通过当前注册表查找，第二次拿着旧快照尝试写入。示例还检查了原笔记没有被改写。这里验证了注销路径，重新注册同名工具的行为可对照 [Tools 的实现](https://github.com/shlroland/effect-ts-cordis/blob/710c468f71f2344134b0ebde03c725188513e9c9/packages/agent-runtime/src/Tools.ts)。
+```ts
+const task = yield* Effect.forkChild(agent.send("Save a note"))
+yield* Deferred.await(checking)
+yield* Scope.close(owner, Exit.void)
+yield* register("B")
+yield* Deferred.succeed(resume, undefined)
+assert.equal(yield* Fiber.join(task), "done")
+assert.deepEqual(writes, ["B/new"])
+```
 
-## 同一批调用如何排序
+`etsc/tools/pre-execute` 监听器只暂停 ID 为 `old` 的调用。它先完成 `checking`，再等待 `resume`。因此关闭 A 时，旧调用已经通过输入校验，但还没进入写入函数。
 
-快照解决调用哪个实现的问题。即使注册项没有变化，读写顺序也会影响结果。
+| 模型步骤 | 模型看到的定义 | 运行时观察到的结果 |
+| --- | --- | --- |
+| 1 | `Save in A` | 审批返回后，旧调用失败。A 和 B 都没有写入。 |
+| 2 | `Save in B` | 模型收到旧调用的失败信息，主动发出 `new`，B 写入一次。 |
+| 3 | `Save in B` | 模型收到 `saved`，返回最终文本 `done`。 |
 
-假设模型依次请求两次可并行读取、一次独占写入、再一次读取。前两次读取可以重叠，写入等待它们都结束，最后一次读取等待写入结束。这个调度范围只覆盖当前步骤。其他会话或直接调用 `tools.execute` 的代码仍可能同时访问存储。
+第二步是模拟模型根据新定义发出的独立请求。真实应用如果要求切换工作区后重新确认，审批逻辑也应对新调用重新做决定。
+
+## 快照保存了什么？
+
+[注册工具](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L302-L328)时，`tools.register` 通过 `Effect.acquireRelease` 把注册项放进工具表，并把移除操作绑定到当前 Scope。旧注册还在时直接注册同名工具，会得到 `Tool already registered`。这解释了为什么实验先关闭 A，再注册 B。
+
+每一步开始时，AgentLoop 读取 [tools.snapshot](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L338-L361)。其中一行决定了旧调用的去向。
+
+```ts
+const offered = new Map(global)
+```
+
+新的 Map 保留了当时的名字与注册项引用。发送给模型的 `definitions` 只包含名字、描述和输入结构。处理函数与并发策略留在本地。模型返回 `save_note` 时，运行时先从 `offered` 找到 A，再用 [checkCurrent](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L218-L223) 检查 `global.get(name) === entry`。即使 B 完全复制了 A 的描述和参数结构，两次注册仍是不同的对象。
+
+排查时可以从错误信息反推是哪一步失败了。
+
+| 错误 | 含义 |
+| --- | --- |
+| `Unknown tool` | 直接调用 `tools.execute` 时，当前工具表没有这个名字。 |
+| `Tool was not offered to the model` | 这一步的快照里没有这个名字，即使后来注册了也不能使用。 |
+| `Tool is no longer available for this step` | 快照中有这项工具，但当前注册已经移除或替换。 |
+
+## 为什么审批后还要再检查？
+
+[原生工具准备阶段](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L70-L89)使用 Standard Schema 校验输入。校验成功后，`beforeRun` 可以检查解析后的值。运行时用 `Effect.suspend` 延迟调用 `tool.run`，等下面的 [startTool](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L56-L63) 成功后才执行处理函数。
+
+```ts
+return check.pipe(
+  Effect.andThen(() => approve(input)),
+  Effect.andThen(check),
+  Effect.andThen(started),
+  Effect.andThen(check)
+)
+```
+
+前面从快照取出工具时已经检查过一次。这里仍要重复检查，因为每次等待期间，其他任务都可能卸载插件。
+
+1. **审批前**，确认输入校验和 `beforeRun` 期间没有发生替换。
+2. **审批后**，确认刚才批准的仍是当前注册项。实验中的 `old` 在这里失败，所以不会写入 `tool-started`。
+3. **记录启动后**，再次确认写入会话日志期间工具仍然有效，然后才进入处理函数。
+
+把检查放在同一个 Effect 里反复执行之所以有效，是因为 `checkCurrent` 用 `Effect.suspend` 在每次运行时重新查表。若在构造 Effect 时就保存了比较结果，三次检查只会读到同一个旧答案。
+
+这也解释了一个容易忽略的细节。日志里有 `tool-started`，只能说明运行时走到了启动记录这一步。要确认外部写入是否完成，仍需核对工具结果和实际存储。工具真正进入 `run` 之后，注销注册项也无法撤回已经发生的写入。
+
+## 同一个步骤里的读写怎样排序？
+
+快照还记录了每项工具的 `parallelSafe` 声明。[makeToolBatch](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L112-L153) 通过快照选择调度方式。假设模型依次请求读取 A、读取 B、保存 C、读取 D。读取声明了 `parallelSafe: true`，保存采用默认的独占执行。
+
+- A 和 B 可以同时执行。批次内的 `Semaphore` 提供四份许可，第五个可并行任务要等许可释放。
+- C 通过 `Fiber.joinAll` 等前面这一组读取全部结束。
+- D 等 C 的 Fiber 完成。即使并发许可还有空位，也不能提前读取。
+
+这个顺序只约束当前步骤的批次。其他会话或直接调用 `tools.execute` 的代码仍可能同时访问同一份存储。如果跨会话写入也需要互斥，应在共享服务或存储层协调。
+
+## 旧调用失败后，为什么整轮还能成功？
+
+[AgentLoop](/zh/docs/blog/agent-loop) 把 `ToolError` 写成带调用 ID 的失败结果。模型因此能在下一步看到旧调用失败的原因和新快照中的可用工具。实验里的 `B/new` 来自新调用，旧参数没有被转交给 B。
+
+直接调用 `tools.execute` 时，调用方会收到 `ToolError`，需要自己决定如何处理，也不会自动生成会话记录。可以运行[本地工具示例](/zh/docs/tools)对照这两条路径。
+
+如果等待审批时关掉的是窗口，工具插件还在，新窗口如何找到那次调用？下一篇看 [Agent Headless 如何接入运行中的 Agent](/zh/docs/blog/agent-headless)。

@@ -2,7 +2,7 @@ import { Tools } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Console, Effect, Schema } from "effect"
 
-export const Uppercase = Plugin.service<{ readonly name: string }>("example/uppercase")
+export const Uppercase = Plugin.service("example/uppercase")<{ readonly name: string }>()
 
 export const UppercaseLive = Plugin.effect(Uppercase, function*() {
   const tools = yield* Tools

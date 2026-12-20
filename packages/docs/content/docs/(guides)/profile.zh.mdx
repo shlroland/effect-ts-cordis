@@ -7,6 +7,8 @@ description: 使用 @etsc/loader 读取 TOML 或 DSH 配置，装载插件，并
 
 ## 运行已有 Profile
 
+示例从 `@etsc/bun-plugin/auto` 导入 `Plugin`。Bun 从 `yield* Storage` 推导依赖，因此即使 `storage-json` 在配置中排在前面，也会等待 `storage` 激活。
+
 在仓库根目录分别运行两种格式：
 
 ```sh

@@ -3,7 +3,7 @@ import { Plugin } from "@etsc/core"
 import { Effect, Schema } from "effect"
 import { Notes } from "./Notes.ts"
 
-export const NotesTools = Plugin.service<{ readonly save: string; readonly get: string }>("example/notes-tools")
+export const NotesTools = Plugin.service("example/notes-tools")<{ readonly save: string; readonly get: string }>()
 const Key = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))
 
 export const NotesToolsLive = Plugin.effect(NotesTools, function*() {

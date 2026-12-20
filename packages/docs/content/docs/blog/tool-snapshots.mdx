@@ -1,29 +1,105 @@
 ---
-title: Can a new tool handle an old request?
-description: A model sees a tool definition. The runtime also needs to verify the registration behind it.
+title: How do tool snapshots handle replacement and concurrent calls?
+description: Replace a tool during approval and trace registration, execution checks and batch scheduling to see why an old request cannot write to a new workspace.
 ---
 
-The model sees a `save_note` tool for workspace A. While it generates arguments, a reload replaces the tool with one for workspace B. A lookup by name alone could write A's note into B.
+The model sees a `save_note` tool for workspace A and submits a request that waits for approval. The user switches to workspace B. The old plugin unloads and its replacement registers another `save_note` with the same input shape. Where should the note go when the user clicks approve?
 
-## What did the model see?
+Looking up the current tool by name would write to B. Holding on to the old handler could access a connection that A has already closed. ETSC needs to answer two questions. **Which tool did this step offer the model? Is that registration still valid when execution starts?**
 
-The model receives a name, description, and input schema. The handler stays in the application. Consider a tool that takes a key and text, returns `saved` on success, and allows a read-only listener to block writes.
+## Replace the tool during approval
 
-In [Models and providers](/docs/providers), `llm.generate` returns tool requests to the caller. With `agent.send`, AgentLoop handles the following steps.
+Run the experiment from the repository root. It uses a local model and an in-memory array, so it needs no API key. Closing the old registration’s Scope and registering another tool under the same name simulates plugin replacement.
 
-1. At the start of each model step, AgentLoop reads `tools.snapshot` and sends its definitions to the model.
-2. The model supplies a tool name, call ID, and arguments. The runtime resolves the tool against that step's snapshot and runs input validation and pre-execution checks.
-3. On success, the session records `{ kind: "success", value: "saved" }`. If the listener blocks the write, it records `{ kind: "failure", message: "Read-only mode" }`. The call ID links the result to its request.
-4. The next model step can answer or adjust the request. Direct `tools.execute` calls surface `ToolError` to the caller and create no automatic session records.
+```sh
+bun examples/tool-snapshots/Run.ts
+```
 
-## A snapshot preserves definitions across removal
+```text
+old failure
+new success
+Writes: B/new
+```
 
-Closing the registration Scope removes the tool. Direct `tools.execute` calls now fail with `Unknown tool`. An earlier snapshot still contains the definition, but the runtime checks that the original registration remains valid. Registering a replacement under the same name cannot redirect an old call to the new handler. The next step takes a fresh snapshot.
+The model issues two calls with IDs `old` and `new`. The following code places the replacement precisely inside the approval wait for the first call.
 
-The [local tool example](/docs/tools) ends with `Unknown tool: save_note` and `Old snapshot rejected`. The first lookup uses the live registry. The second write uses an old snapshot. The example also checks that the note remains unchanged. It exercises removal. For replacement under the same name, see the [Tools implementation](https://github.com/shlroland/effect-ts-cordis/blob/710c468f71f2344134b0ebde03c725188513e9c9/packages/agent-runtime/src/Tools.ts).
+```ts
+const task = yield* Effect.forkChild(agent.send("Save a note"))
+yield* Deferred.await(checking)
+yield* Scope.close(owner, Exit.void)
+yield* register("B")
+yield* Deferred.succeed(resume, undefined)
+assert.equal(yield* Fiber.join(task), "done")
+assert.deepEqual(writes, ["B/new"])
+```
 
-## What orders calls in one batch?
+The `etsc/tools/pre-execute` listener pauses only the call with ID `old`. It signals `checking` and then waits for `resume`. By the time we close A, the original call has passed input validation but has yet to enter its write handler.
 
-A snapshot identifies the handler. Even with a stable registration, read and write order still matters.
+| Model step | Definition offered | What happens |
+| --- | --- | --- |
+| 1 | `Save in A` | The old call fails after approval. Neither workspace receives a write. |
+| 2 | `Save in B` | The model sees the failure and issues a new call with ID `new`. B receives one write. |
+| 3 | `Save in B` | The model sees `saved` and returns the final text `done`. |
 
-Suppose the model requests two parallel-safe reads, an exclusive write, and another read. The first two reads can overlap. The write waits for both, and the final read waits for the write. Scheduling applies within that step. Other sessions and direct `tools.execute` calls can still access storage concurrently.
+The second step contains a separate request issued by the simulated model using the new definition. If switching workspaces requires fresh confirmation in your application, apply that policy to the new call as well.
+
+## What does a snapshot capture?
+
+During [registration](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L302-L328), `tools.register` uses `Effect.acquireRelease` to insert an entry into the tool table and bind removal to the current Scope. Registering the same name while A is still present fails with `Tool already registered`. That is why the example closes A before registering B.
+
+At the start of each step, AgentLoop reads [tools.snapshot](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L338-L361). One line explains how the runtime identifies the original tool.
+
+```ts
+const offered = new Map(global)
+```
+
+The new Map preserves the names and entry references from that moment. The model receives only the name, description and input schema in `definitions`. The handler and concurrency policy stay local. When the model requests `save_note`, the runtime retrieves A from `offered`. Then [checkCurrent](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L218-L223) evaluates `global.get(name) === entry`. Even if B copies A’s description and schema exactly, the two registrations have distinct identities.
+
+These errors identify different lookup failures.
+
+| Error | Meaning |
+| --- | --- |
+| `Unknown tool` | A direct call to `tools.execute` found no current entry with that name. |
+| `Tool was not offered to the model` | The step’s snapshot never contained that name. Registering it later cannot make it available to this step. |
+| `Tool is no longer available for this step` | The snapshot contains the tool, but its registration has been removed or replaced. |
+
+## Why check again after approval?
+
+[Native tool preparation](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L70-L89) validates the input with Standard Schema. The optional `beforeRun` hook can inspect the decoded value. The runtime uses `Effect.suspend` to defer calling `tool.run` until [startTool](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L56-L63) succeeds.
+
+```ts
+return check.pipe(
+  Effect.andThen(() => approve(input)),
+  Effect.andThen(check),
+  Effect.andThen(started),
+  Effect.andThen(check)
+)
+```
+
+The snapshot lookup already checked the registration once. Every subsequent wait gives another task an opportunity to unload the plugin.
+
+1. **Before approval**, check for replacement during validation or `beforeRun`.
+2. **After approval**, confirm that the approved entry is still current. The example’s `old` call fails here, before recording `tool-started`.
+3. **After recording the start**, check for replacement during the session log write before entering the handler.
+
+Reusing the same Effect works because `checkCurrent` wraps the lookup in `Effect.suspend`. Each execution reads the table again. Capturing the comparison result when constructing the Effect would repeat the same stale answer three times.
+
+This explains a subtle point about recovery. A `tool-started` record establishes that the runtime reached the logging step. Confirming an external write still requires checking the result and the underlying store. Once execution has entered `run`, removing the registration cannot undo a completed write.
+
+## How does a step order reads and writes?
+
+The snapshot also captures each tool’s `parallelSafe` declaration. [makeToolBatch](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Tools.ts#L112-L153) uses that snapshot to schedule work. Suppose the model asks to read A, read B, save C and read D, in that order. The reads declare `parallelSafe: true` and the save uses the default exclusive mode.
+
+- A and B can run together. A batch has four semaphore permits, so a fifth parallel-safe task waits for a permit.
+- C uses `Fiber.joinAll` to wait for the preceding group of reads to finish.
+- D waits for C’s Fiber to complete, even if a semaphore permit is free.
+
+This ordering applies within the current step’s batch. Other sessions and direct calls to `tools.execute` may still access the same store concurrently. Coordinate writes in a shared service or the storage layer if they must also be exclusive across sessions.
+
+## Why can the turn succeed after the old call fails?
+
+[AgentLoop](/docs/blog/agent-loop) records a `ToolError` as a failed result with the call ID. In the next step, the model sees both the failure and the tools in a fresh snapshot. The example’s `B/new` write comes from the new call. The runtime never forwards the old arguments to B.
+
+Direct callers of `tools.execute` receive the `ToolError` themselves and decide how to handle it. Direct execution does not create session records automatically. Run the [local tool example](/docs/tools) to compare the two paths.
+
+What if the tool stays registered but the approval window closes? See how [Agent Headless reconnects to a running agent](/docs/blog/agent-headless) to find the pending call.

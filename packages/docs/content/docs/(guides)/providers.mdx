@@ -3,7 +3,7 @@ title: Models and providers
 description: Register a DeepSeek provider, call a model directly, and compare complete responses, streaming, and agent turns.
 ---
 
-In the [Quick Start](/docs/quickstart), `agents.create({ provider: "deepseek", model })` takes two names. The `provider` selects a model factory. The `model` selects the model for this request. To switch models on the same endpoint, you can usually change just `model`.
+The repository example selects a model with a `Model.Ref`. Its `providerId` selects a registered factory and its `id` names the model to request. The example imports the runtime’s `Model` as `RuntimeModel` to distinguish it from the application’s `Model` service.
 
 If an agent gives no reply, try sending a short prompt directly to the model. This example reuses the DeepSeek setup from the Quick Start and reads both complete and streaming responses.
 
@@ -26,12 +26,12 @@ Both requests ask the model to reply with just `hello`. The first command prints
 
 ```ts title="examples/quickstart/plugins/Model.ts"
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
-import { Llm } from "@etsc/agent-runtime"
+import { Llm, Model as RuntimeModel } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Config, Effect } from "effect"
 import { FetchHttpClient } from "effect/http"
 
-export const Model = Plugin.service<{ readonly provider: string; readonly model: string }>("example/model")
+export const Model = Plugin.service("example/model")<{ readonly model: RuntimeModel.Ref }>()
 
 export const ModelLive = Plugin.effect(Model, function*() {
   const llm = yield* Llm
@@ -39,12 +39,13 @@ export const ModelLive = Plugin.effect(Model, function*() {
   const apiUrl = yield* Config.String("DEEPSEEK_BASE_URL").pipe(Config.withDefault("https://api.deepseek.com"))
   const model = yield* Config.String("DEEPSEEK_MODEL").pipe(Config.withDefault("deepseek-flash"))
   const client = yield* OpenAiClient.make({ apiKey, apiUrl }).pipe(Effect.provide(FetchHttpClient.layer))
-  yield* llm.registerProvider("deepseek", (model) =>
+  const ref = RuntimeModel.make({ providerId: "deepseek", id: model })
+  yield* llm.registerProvider(ref.providerId, (model) =>
     OpenAiLanguageModel.make({
       model,
       config: { store: false, reasoningModel: false, reasoning: { effort: "none" } }
     }).pipe(Effect.provideService(OpenAiClient.OpenAiClient, client)))
-  return { provider: "deepseek", model }
+  return { model: ref }
 }).pipe(Plugin.requires([Llm]))
 ```
 
@@ -54,7 +55,7 @@ Each name has a different role.
 | --- | --- | --- |
 | `example/model` | Application service key | `app.registry.get(Model)` reads the default selection after registration. |
 | `deepseek` | Provider name chosen by the application | `Llm` looks up the factory by this string in its own registry. |
-| `deepseek-flash` | Default remote model ID in the example | The factory passes the requested `model` to `OpenAiLanguageModel.make`. |
+| `deepseek-flash` | Default remote model ID in the example | The factory passes the requested `model.id` to `OpenAiLanguageModel.make`. |
 
 `OpenAiClient.make` creates the HTTP client during plugin initialization. `registerProvider` stores a function. When you run `llm.generate` or consume `llm.stream`, `Llm` calls that function to construct an Effect `LanguageModel` for the request. Registration confirms the local factory is ready. A model request verifies the credentials and model selection.
 
@@ -101,10 +102,13 @@ Both methods accept an `LlmRequest`. Its `prompt` can contain plain text or a st
 Change `DEEPSEEK_MODEL` and restart the example to select a different default. To override the model for one request, supply another ID supported by the same endpoint as `otherModelId`.
 
 ```ts
-const response = yield* llm.generate({ ...request, model: otherModelId })
+import { Model as RuntimeModel } from "@etsc/agent-runtime"
+
+const model = RuntimeModel.make({ providerId: request.model.providerId, id: otherModelId })
+const response = yield* llm.generate({ ...request, model })
 ```
 
-When a request includes `reasoningEffort`, `Llm` forwards it in the factory's second argument, `options`. This example accepts only `model` and fixes `reasoning.effort` at `"none"`. Setting `reasoningEffort` on the request alone has no effect here. For per-request control, read `options?.reasoningEffort` in the factory, validate the value, and map it to the client's configuration.
+When a request includes `model.reasoningEffort`, `Llm` forwards it in the factory's second argument, `options`. This example accepts only `model` and fixes `reasoning.effort` at `"none"`. Setting `model.reasoningEffort` on the request alone has no effect here. For per-request control, read `options?.reasoningEffort` in the factory, validate the value, and map it to the client's configuration.
 
 ## Diagnose failures by stage
 

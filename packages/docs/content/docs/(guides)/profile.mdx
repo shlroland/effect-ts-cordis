@@ -7,6 +7,8 @@ A handwritten Plugin graph fixes application composition in code. Profiles move 
 
 ## Run the existing Profile
 
+The example imports `Plugin` from `@etsc/bun-plugin/auto`. Bun infers the dependency from `yield* Storage`, so `storage-json` waits for `storage` even when it appears first in the profile.
+
 From the repository root, run both formats:
 
 ```sh

@@ -1,0 +1,112 @@
+---
+title: DSH ACP 如何把 Agent 接入编辑器？
+description: 跟踪一次编辑器请求，看看工具状态、回答和取消信号如何穿过 ACP 与 DSH 会话。
+---
+
+用户在编辑器里提交任务。几秒后，侧栏显示 Shell 正在运行，随后出现工具结果和回答。假如用户中途点了停止，编辑器该在什么时候把按钮换回发送？
+
+在[上一篇的 DSH SDK](/zh/docs/blog/dsh-sdk) 里，`session/prompt` 返回消息 ID，客户端再调用 `session/wait`。换成 Agent Client Protocol（ACP），同名的 `session/prompt` 会一直等到本轮结束，返回 `stopReason`。等待期间，编辑器通过 `session/update` 接收进度，还能主动发出 `session/cancel`。
+
+这意味着编辑器要同时处理两件事。用通知更新侧栏，用原请求的结束原因决定这一轮如何收尾。
+
+## 让测试客户端扮演编辑器
+
+在仓库根目录安装好项目依赖后，执行下面的命令。[兼容性测试](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/compat/dsh/acp.ts) 用 `@agentclientprotocol/sdk` 连接一个真实的 DSH ACP 子进程。模型端由本地 HTTP 服务模拟，Shell 工具会在临时工作区实际打印一段标记文本。测试无需模型密钥。
+
+```sh
+acp_dir="$(mktemp -d)"
+(cd "$acp_dir" && bun add --linker hoisted --exact @deepseek-ai/dsh-base@0.2.3-alpha.4 @deepseek-ai/dsh-acp-app@0.2.3-alpha.4)
+bun test/compat/dsh/acp.ts "$acp_dir/package.json"
+```
+
+```text
+ACP initialized, streamed a tool turn, resumed its saved session, and cancelled an active prompt
+```
+
+## 编辑器启动的进程里有什么？
+
+[启动器](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-acp/Run.ts) 让 [AppBoot](/zh/docs/blog/app-boot) 装载 Base 和 ACP App，要求 `acpAppStartup` 服务就绪。官方 ACP App 的补丁先挂载 `acp-app-startup`，再把这个服务注入 `@deepseek-ai/dsh-acp`。后者负责处理协议消息。[本地补丁](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-acp/profile/cordis.patch.yml) 禁用了依赖 Node 专有接口的可选工具运行时。
+
+编辑器通过 stdin 写入请求，从 stdout 逐行读取 JSON-RPC。[共享启动器](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/DshProfile.ts) 把 Effect 日志送往 stderr。测试用 `child.stdout.tee()` 把输出分成两路，一路交给协议客户端，一路留到进程退出后逐行检查。即使只有一行调试日志混入 stdout，这项检查也会失败。
+
+客户端先注册通知和权限处理器，再连接输入输出流。下面摘取首次连接的关键调用，`agent` 来自客户端连接，`session` 是 `methods.agent.session`。
+
+```ts
+const initialized = await agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION })
+assert.equal(initialized.protocolVersion, PROTOCOL_VERSION)
+assert(initialized.agentCapabilities?.sessionCapabilities?.resume)
+
+const workspaceParams = { cwd: workspace, mcpServers: [] }
+const { sessionId } = await agent.request<NewSessionResponse, NewSessionRequest>(session.new, workspaceParams)
+```
+
+测试要求服务端支持恢复，因为第二个进程会用到它。编辑器可以根据协商结果决定是否显示恢复入口。保留服务端返回的 `sessionId` 和工作区路径，后面列出会话和恢复对话时都会用到。
+
+## 工具卡片和回答从哪里来？
+
+在安装目录的 `node_modules/@deepseek-ai/dsh-acp/src` 下，可以沿三个文件追踪一条更新。
+
+1. `index.ts` 监听 Cordis 的 `session/event`，按 ID 找到会话记录，再通过 `ownsSession` 核对事件所属的 Session 实例。
+2. `session.ts` 的 `onSessionEvent` 按顺序安排发送工作。例如，处理助手消息时会先等待上一项输出，避免异步内容转换改变显示顺序。
+3. `updates.ts` 把已经写入会话的事件转换成 ACP 更新，客户端按 `sessionId` 把它们送到对应的对话窗口。
+
+| DSH 事件 | ACP 更新 | 编辑器操作 |
+| --- | --- | --- |
+| `tool/call` | `tool_call` | 用 `toolCallId` 创建工具卡片，标记为 `in_progress`。 |
+| `tool/result` | `tool_call_update` | 用同一个 ID 更新卡片，显示内容和 `completed` 或 `failed`。 |
+| `assistant/message` 中的文本块 | `agent_message_chunk` | 按顺序追加到对应回答。 |
+
+这里的 `chunk` 来自已提交的消息内容块。模型端的一次流式增量和编辑器收到的一次更新之间没有一一对应的保证。测试只拼接文本块，避免把工具输出也放进最终回答。
+
+```ts
+const text = updates.flatMap(({ update }) =>
+  update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" ? [update.content.text] : []
+).join("")
+```
+
+权限请求也走这条双向连接。若收到 `session/request_permission`，测试客户端只为预期的 Shell 工具选择服务端给出的 `allow_once`，其他情况返回 `cancelled`。这是固定测试场景的处理方式。编辑器应把具体操作和可用选项展示给用户，再回传所选的 `optionId`。这次测试没有断言权限请求一定发生。
+
+## 关闭会话后，还能继续上次的任务吗？
+
+首轮结束时，客户端收到 `end_turn`，调用 `session/close`，随后关闭 stdin 并等待进程退出。第二个进程使用相同的工作区和 `DSH_HOME`，重新初始化后执行下面两步。
+
+```ts
+const { sessions } = await agent.request(session.list, { cwd: workspace })
+assert(sessions.some((entry) => entry.sessionId === id && entry.cwd === workspace))
+await agent.request(session.resume, { ...workspaceParams, sessionId: id })
+```
+
+列表里有记录只能证明会话可被发现。为了确认恢复后的 Agent 拿到了历史，测试还检查了本地 `/v1/messages` 收到的请求。
+
+| 请求 | 检查内容 |
+| --- | --- |
+| 第一次 | 包含首轮问题。模拟模型要求执行 Shell 工具。 |
+| 第二次 | 包含 `tool_result` 和工具打印的 `etsc-acp-tool-probe`。 |
+| 第三次 | 来自新进程，同时包含首轮问题、首轮回答和新的追问。 |
+| 第四次 | 包含专门用来验证取消的提示，服务端保持响应流打开。 |
+
+## 点了停止，什么时候能再次发送？
+
+如果发出提示后立即取消，请求可能还没有到达模型。测试让本地服务在收到第四个请求时兑现 `cancellationRequest.promise`，再发送取消通知。下面省略了连接提前断开的错误处理。
+
+```ts
+const pending = prompt(cancelPrompt)
+await cancellationRequest.promise
+await agent.notify(session.cancel, { sessionId: id })
+const result = await pending
+assert.equal(result.stopReason, "cancelled")
+```
+
+`session/cancel` 是通知。它发出去时，编辑器可以显示“正在停止”。等原来的 `session/prompt` 返回 `cancelled`，再把这一轮标为已取消，恢复发送按钮。如果任务恰好先完成，就按实际返回的 `stopReason` 更新界面。测试最后关闭 stdin，确认进程以状态码 0 退出。
+
+## 接到自己的编辑器
+
+在支持 ACP 的编辑器里添加一个 stdio Agent。把命令设为 `bun`，两个参数分别填入下面命令打印的绝对路径。把官方包安装在长期保留的目录里，避免临时目录被清理后启动失败。
+
+```sh
+printf '%s\n' "$PWD/examples/dsh-acp/Run.ts" "$acp_dir/package.json"
+```
+
+在编辑器启动的子进程环境中配置 `DEEPSEEK_API_KEY`。这个版本的官方补丁默认选择 `deepseek-official` 和 `deepseek-v4-flash`。发送任务会调用真实模型，可能产生费用。需要更换模型时，可以参考[启动示例](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-acp/README.md)，在安装清单参数后追加 `--patch` 和补丁文件路径。
+
+[DSH Web](/zh/docs/blog/dsh-web) 如何在同一界面里切换 DSH 和 ETSC 两套 Agent？

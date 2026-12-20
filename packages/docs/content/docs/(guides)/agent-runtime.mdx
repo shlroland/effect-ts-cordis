@@ -40,7 +40,7 @@ After launch, the application registers `deepseek` with `Llm` and `uppercase` wi
 
 ## Create an agent and send a message
 
-Run this fragment in the same Scope as the Quick Start provider and tool registrations, after both have completed.
+This fragment uses the package versions pinned in the Quick Start. Run it in the same Scope after registering the provider and tool. When working from the repository, select the model with [Model.Ref](/docs/api/agents).
 
 ```ts
 const agents = yield* app.registry.get(Agents)
@@ -79,7 +79,7 @@ Match the IDs in the `requested` and `result` lines. Check the tool name and out
 
 ## Limits and lifetimes
 
-- **Step limit.** The default is 16 steps per turn. The last step cannot start a tool that needs another step to process its result. With `maxSteps` set to 1, a tool request causes the turn to fail at the limit.
+- **Step limit.** The current repository version limits steps only when you set `maxSteps`. The last step cannot start a tool that needs another step to process its result. With `maxSteps` set to 1, a tool request causes the turn to fail at the limit.
 - **Provider lifetime.** `agents.create` stores the model selection. `Llm` looks up the provider at request time. For `Unknown provider: deepseek`, check the registered name and whether the registration Scope has closed.
 - **Agent lifetime.** Closing the Scope that created the agent stops its work. For a multi-turn conversation, keep that Scope open across calls.
 

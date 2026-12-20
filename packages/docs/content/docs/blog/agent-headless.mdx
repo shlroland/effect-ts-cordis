@@ -1,0 +1,150 @@
+---
+title: "Agent Headless: How do you observe a running agent?"
+description: Close a window while a tool waits for approval, then reconnect to the same agent. See how ETSC combines a snapshot with live events and what a new connection can recover.
+---
+
+You ask an agent to run a test suite. The approval prompt appears just as you close the window. When you open it again, submitting the same prompt would queue a second task. How do you find the call that's still waiting for you?
+
+In this ETSC example, the application owns the agent. Each window owns its subscription. While the agent is alive, a window can look it up with `agents.get(sessionId)` and call `attach(agent)` to read its current state and follow live events.
+
+The `@etsc/agent-headless` package runs inside a trusted host in the same process as the agent. For the command that launches the official DSH plugins and runs a task, see [DSH Headless](/docs/blog/dsh-headless).
+
+## Close the first window and count the tool calls
+
+After installing the repository dependencies, run the [long-lived host example](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/examples/agent-headless/LongLived.ts) twice from the repository root. Each run simulates three windows in one process. The model and the [`sample_tests` tool](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/examples/agent-headless/Task.ts) use local data. You can run both commands without an API key.
+
+```sh
+bun examples/agent-headless/LongLived.ts
+bun examples/agent-headless/LongLived.ts --reject
+```
+
+On the first run, the first window submits a task and closes when it receives an approval notification. The second window reconnects and approves the call once. The third window asks, "What was the previous result?"
+
+```text
+tool-queued sample_tests
+Refresh approvals
+Reconnected sample_tests allow-once
+tool-started sample_tests
+Refresh approvals
+tool-result success
+Sample suite — 2 passed, 1 failed.
+Turn completed
+Previous run — 2 passed, 1 failed.
+Turn completed
+```
+
+There are two `Turn completed` lines but only one `tool-started`. The model answers the follow-up using the tool result in the same session. The tool returned successfully, hence `tool-result success`. The `1 failed` comes from a simulated failure in the sample suite.
+
+Run with `--reject` and the call goes straight from `tool-queued` to `tool-result failure`. There is no `tool-started`. The runtime passes the rejection to the model, which can still answer `Approval rejected for sample_tests`. **A turn can complete even when the tool never ran.** The [example tests](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/test/agent/headless-examples.test.ts) check the execution count, turn IDs, and both replies.
+
+## Attach to an existing agent
+
+To check progress, pass an existing [agent](/docs/api/agents) to this function. It prints the active turn and queued inputs, then the kind of each event as it arrives.
+
+```ts
+import { attach } from "@etsc/agent-headless"
+import type { Agent } from "@etsc/agent-runtime"
+import { Console, Effect, Stream } from "effect"
+
+export const observe = (agent: Agent) =>
+  Effect.scoped(Effect.gen(function*() {
+    const { initial, events } = yield* attach(agent)
+    yield* Console.log(initial.activeTurn, initial.inbox)
+    yield* Stream.runForEach(events, (event) => Console.log(event.kind))
+  }))
+```
+
+The connection stays open after `turn-ended` and can follow the next turn. Each stream has one reader. To open two windows, call `attach` once in each window.
+
+## Who owns the task after the first window closes?
+
+The example creates the application and agent in an [outer Scope](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/examples/agent-headless/LongLived.ts#L12-L34). The first window gets its own [Scope](/docs/blog/scope). The application enables `permissionsPlugin({ interactive: true })`, waits for `Permission`, and passes the `Approval` service to windows authorized to handle requests.
+
+```ts
+const agent = yield* agents.create({ model })
+
+const submission = yield* Effect.scoped(Effect.gen(function*() {
+  const connection = yield* attach(agent, { approval })
+  const submitted = yield* agent.submit(task)
+  yield* connection.events.pipe(
+    Stream.takeUntil((event) => event.kind === "approvals-changed" || terminal(event)),
+    Stream.runForEach(render)
+  )
+  return submitted
+}))
+```
+
+Calling `attach` before `submit` registers the subscription before the agent can start this task. The `terminal` predicate matches `turn-ended` and `turn-error`. In this run, `approvals-changed` arrives first. The window exits the inner Scope and releases its subscription. The application still holds the agent and the returned `submission`.
+
+Why use `submit` here? [AgentLoopDriver](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/AgentLoopDriver.ts#L109-L127) queues the input and creates a `Deferred` for the reply. It returns a submission ID and an effect that waits for the result. The second window can wait on the original `submission.await`.
+
+If the first window used [`agent.send`](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/AgentLoopDriver.ts#L263-L269) and closing it interrupted the wait for the reply, the driver would interrupt that submission too.
+
+## How does the second window find the pending request?
+
+The first window already received `approvals-changed`. If the new window waits for the next notification, it might never display the request that's pending right now. The [reconnection code](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/examples/agent-headless/LongLived.ts#L36-L58) looks up the same agent and reads the pending requests on the new connection.
+
+```ts
+const live = yield* agents.get(agent.id)
+if (!live) return yield* new AgentError({ message: "Agent closed during reconnect" })
+
+const connection = yield* attach(live, { approval })
+const approvals = connection.approvals
+const request = approvals?.initial.find((item) =>
+  item.turnId === connection.initial.activeTurn && item.tool === "sample_tests" && item.callId === "suite"
+)
+```
+
+Two lists answer different questions. In a native session, `connection.initial.pendingTools` shows that the call named `suite` is still queued. A tool can queue for several reasons. The `approvals.initial` list tells you which requests in this session need a decision and provides the IDs you can answer.
+
+Once the user decides, the window calls `yield* approvals.respond(request.id, decision)`. Use the approval request's `id` to respond. The `callId` identifies the tool call. If two windows answer at once, [only one response takes effect](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/test/agent/headless-approvals.test.ts#L134-L160). The other gets `false` and should refresh its list with `yield* approvals.pending`.
+
+The [approval subscription](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-headless/src/Approvals.ts#L27-L50) can combine changes into a single refresh signal. Read the current list on each `approvals-changed` event. Counting signals would give you the wrong number of pending requests.
+
+The example reads events, waits for the user's decision, and waits on `submission.await` concurrently. The window can keep updating while the user decides. The third window calls `attach(live)` without `approval`, so it has no approval controls. Approval signals and tool events come from separate streams. The order of the `Refresh approvals` lines can vary.
+
+## What if the agent finishes while the snapshot loads?
+
+Imagine reading history first and subscribing second. If the agent commits a reply between those operations, the history lacks the reply and the subscription misses the commit. The window could keep displaying "Waiting for a reply" indefinitely.
+
+[The implementation of `attach`](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-headless/src/Headless.ts#L103-L124) reverses the order. Calling `open` first lets the connection buffer events while it reads the snapshot.
+
+```ts
+const subscription = yield* agent.events.open
+const watcher = approval ? yield* watchApprovals(agent, approval) : undefined
+const initial = yield* snapshot(agent)
+yield* subscription.check
+const events = subscription.events.pipe(follow(agent, initial, includeReasoning))
+```
+
+Now there's an overlap. If the snapshot already contains the reply, appending the buffered reply would show it twice. There's a second complication. [`snapshot`](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-headless/src/Snapshot.ts#L16-L26) reads the scheduler state and the session history separately. The agent can advance between those reads.
+
+One [test completes an entire turn between the two reads](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/test/agent/headless.test.ts#L525-L550). Follow the sequence to see which events the window still needs.
+
+| Order | What happens | What the window sees |
+| --- | --- | --- |
+| 1 | The connection subscribes and reads the driver state. | `version = 0` with no work yet. |
+| 2 | The agent queues the input, claims it, and answers. | The buffer collects scheduling and reply events. |
+| 3 | The connection reads native session history. | History already contains `already committed`. |
+| 4 | The window consumes the stream. | Three `state-changed` events and one `input-claimed` arrive. The reply appears once. |
+
+Discarding the whole buffer would lose the link between the submission and the turn that claimed it. [`follow`](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-headless/src/Headless.ts#L44-L101) checks two independent positions.
+
+- **Scheduler state** has a `version`. Only `state-changed` and `input-claimed` events newer than the initial version pass through. The latter maps the `submissionId` to the receiving `turnId`.
+- **Native session history** has a `segmentId` and a `nextSeq`. The connection skips commits already covered within the same segment. On a revert, `history-changed` tells the window to clear provisional text and replace the history and pending tools with those in `event.snapshot`.
+
+Check `initial.recovery`. This history check depends on `"versioned"` recovery. The DSH session adapter reports `"unversioned"` and provides initial history and live events that can overlap during attachment.
+
+## Can the window recover the first half of a reply?
+
+Suppose the model emits `Sample suite —` and then `2 passed, 1 failed.`. A window that connects between those fragments receives only the second `text-delta`. Earlier fragments are unavailable for replay. When `assistant-committed` arrives, replace the provisional text for that step with the committed content. Appending it would display the second half twice.
+
+Group text fragments by `turnId`, `step`, and `blockId`. For native sessions the connection also checks `activeStep` to skip fragments from finished steps. By default, `attach` hides reasoning. Calling `snapshot(agent)` on its own retains any reasoning recorded in history and opens no subscription.
+
+## Can one slow window hold up the others?
+
+Every call to `attach` opens an independent queue on the agent's [EventFeed](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/event/src/EventFeed.ts#L30-L82). The [`eventCapacity` option](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/Agents.ts#L55-L66) sets the capacity of each queue when you create the agent. It defaults to 256 events. When the next event arrives at a full queue, only that subscription fails with `EventFeed.OverflowError`. The agent and the other windows keep running.
+
+A queue can overflow while the initial history loads. That's why `attach` runs `subscription.check` before returning. On overflow, close the old connection's Scope, call `attach` in a new Scope, and rebuild the display from the new `initial`.
+
+If the application process exits, `agents.get` can no longer find the original agent. With [session persistence](/docs/blog/session-persistence), the application can create a new agent with the same `sessionId` and recover committed records. Unclaimed inputs and pending approvals live only in memory. To let the second window answer the original request, keep the original agent running.

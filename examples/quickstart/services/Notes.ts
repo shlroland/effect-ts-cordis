@@ -6,7 +6,7 @@ export class NotesError extends Schema.TaggedError<NotesError>()("NotesError", {
   cause: Schema.Defect()
 }) {}
 
-export const Notes = Plugin.service<{
+export const Notes = Plugin.service("example/notes")<{
   readonly save: (key: string, text: string) => Effect.Effect<void, NotesError>
   readonly get: (key: string) => Effect.Effect<string | null, NotesError>
-}>("example/notes")
+}>()

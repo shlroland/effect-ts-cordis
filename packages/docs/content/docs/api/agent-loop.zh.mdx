@@ -6,10 +6,11 @@ description: 使用 @etsc/agent-runtime 在已有会话中执行一轮对话。
 ## runTurn(options)
 
 ```ts
-import { AgentLoop } from "@etsc/agent-runtime"
+import { AgentLoop, Model } from "@etsc/agent-runtime"
 
 const loop = yield* registry.get(AgentLoop)
-const reply = yield* loop.runTurn({ session, text, provider, model, maxSteps: 4 })
+const model = Model.make({ providerId: "deepseek", id: "deepseek-flash" })
+const reply = yield* loop.runTurn({ session, text, model, maxSteps: 4 })
 ```
 
 返回产生最后一步回复文本的 Effect。调用者提供会话，直接执行会绕过输入队列。需要排队时用 [Agent.submit](/zh/docs/api/agents)。
@@ -19,9 +20,10 @@ const reply = yield* loop.runTurn({ session, text, provider, model, maxSteps: 4 
 | 字段 | 约束 |
 | --- | --- |
 | `session`、`text` | 已有 Session 和用户输入字符串 |
-| `provider`、`model` | 已注册的提供方名称和模型标识 |
-| `reasoningEffort` | 可选，由提供方解释的字符串 |
-| `maxSteps` | 正的安全整数，默认 16 |
+| `model` | `Model.Ref`，包含 `providerId`、`id` 和可选的 `reasoningEffort` |
+| `maxSteps` | 正的安全整数，最终回复也占一步。省略时不限步数。 |
+| `maxOutputTokens` | 每次模型请求的输出上限，可选。须为正的安全整数，且提供方需支持此选项。 |
+| `publisher` | 可选的 `EventFeed.Publisher<RuntimeEvent>`，用于发布实时事件 |
 | `turnId`、`takeSteering` | 可选的轮次 ID 和领取追加指令的回调 |
 
 ## AgentLoopError

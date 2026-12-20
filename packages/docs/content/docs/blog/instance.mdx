@@ -1,0 +1,93 @@
+---
+title: How Instance manages the plugin lifecycle
+description: Replace a dependency during initialization to see why a successful load can skip Active and how the same instance recovers.
+---
+
+The [preview plugin](/docs/blog/plugin) reads a note from storage. Suppose initialization takes a while. The plugin acquires the original store, but the application switches stores before the preview is ready. Initialization returned successfully. Should other plugins use the preview?
+
+ETSC checks dependencies twice. The first check decides whether initialization can begin. The second asks **whether the bindings used during initialization are still valid** before entering `Active`. Other plugins can run and replace services between those checks.
+
+## Replace a service during Loading
+
+Run this experiment from the repository root. No model credentials are required.
+
+```sh
+bun examples/quickstart/instance/Run.ts
+```
+
+```text
+Pending -> Loading -> Unloading -> Pending -> Loading -> Active
+Preview: second
+Released: first, second
+```
+
+The first `Loading` leads straight to `Unloading`. The preview initializer ran twice, but only the second attempt reached `Active`. Both attempts belong to the same Instance.
+
+To isolate the timing, the example reduces storage to a `Source` service holding a string. Two Effect `Deferred` values coordinate the experiment. `started` signals that the initializer has the first value. `resume` lets it continue. Neither side has to guess how long to sleep.
+
+```ts
+const PreviewLive = Plugin.effect(Preview, function*() {
+  const source = yield* Source
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      released.push(source.text)
+    })
+  )
+  if (source.text === "first") {
+    yield* Deferred.succeed(started, undefined)
+    yield* Deferred.await(resume)
+  }
+  return { text: source.text }
+}).pipe(Plugin.requires([Source]))
+```
+
+The first load captures `first`, registers cleanup, signals the caller, and pauses. The caller verifies that the consumer is still loading, replaces the binding under the same owner, then lets initialization finish.
+
+```ts
+yield* Deferred.await(started)
+assert.equal(yield* child.status, "Loading")
+yield* registry.provide(Source, { text: "second" }, undefined, owner)
+yield* Deferred.succeed(resume, undefined)
+```
+
+The example manually sets up an active provider to control the timing. ETSC drives all consumer transitions. A different owner trying to overwrite the same binding would encounter a [Registry conflict](/docs/api/registry).
+
+## What drives the transitions?
+
+[Instance.use](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/use.ts#L26-L65) creates a child instance for each graph node, starts its supervisor with `Effect.forkIn` in the child's Scope, and returns the root. The Instance holds plugin identity and state. An Effect Fiber runs the supervisor. One mount can go through many activations.
+
+The [transition table](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/lifecycle.ts#L37-L48) defines legal moves. Jumping from `Pending` directly to `Active` produces `IllegalInstanceTransition`. The [supervision loop](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/supervise.ts#L129-L222) decides when to take each path. This diagram shows the paths involved in the experiment.
+
+```text
+Pending ──→ Loading ──→ Active
+              │           │
+              └─────┬─────┘
+                    ↓
+                Unloading ──→ Pending
+```
+
+1. **Wait for dependencies.** If a required service is missing, `waitReady` records the reason in `waitReason` and checks again when `registry.changes` emits.
+2. **Start loading.** Enter `Loading`, create scopes for this attempt, and capture service objects and binding generations. If the snapshot is already unavailable, clean up and return to `Pending`.
+3. **Validate the result.** After `load` succeeds, `isStale` checks the bindings again. The service name still exists, but its generation changed. The first attempt skips `Active` and unloads.
+4. **End the attempt.** The supervisor waits for downstream consumers, disposes nested instances, and closes the scopes for this attempt. The first finalizer appends `first` to `released`. The instance returns to `Pending`.
+5. **Reactivate.** The new binding is already available, so `Pending` may be brief. This time the generations match. The supervisor publishes `Active` and waits for a stale binding or a reload request.
+
+Why distinguish `Loading` at all? [load](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/load.ts#L33-L45) can register the preview before it returns. An ordinary Registry lookup may already see that object. Strict readiness checks exclude providers that are still loading, so dependent plugins do not treat the transient binding as ready.
+
+## Stale, failed, or permanently disposed?
+
+All three paths release resources. Their recovery rules differ.
+
+| Condition | Action | Can it activate again? |
+| --- | --- | --- |
+| Successful load with stale dependencies | `Loading → Unloading → Pending` | Yes, after checking dependencies again |
+| Failed load without a queued update | Close the attempt's scopes, enter `Failed`, and record the cause | By default a Registry change or reload wakes it. With `holdRetry` it waits for a reload |
+| `Instance.dispose` | Publish `Disposed` and close the instance Scope through a separate disposal path | No, mount a new instance |
+
+If an update is already queued when initialization fails, the supervisor records the old error, carries the update forward, and returns to `Pending`. A superseded failure cannot determine the outcome of the new configuration.
+
+Look at the last output line. When the instance first reaches `Active`, the example asserts that `released` contains only `first`. It then waits for `Instance.dispose(child)` to return before checking for `second`. The [disposal path](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/lifecycle.ts#L175-L215) publishes `Disposed` before closing the Scope. Observing the terminal state alone cannot confirm that cleanup has finished.
+
+Use `child.states` to inspect the current wait reason or failure. For short-lived transitions, follow `StatusChanged` events on `child.lifecycle` as the example does. Replay is bounded, so subscribe early for a longer trace.
+
+Continue with [how Events connects plugins](/docs/blog/events) or try missing dependencies and recovery in the [lifecycle guide](/docs/lifecycle).

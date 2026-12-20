@@ -1,5 +1,5 @@
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
-import { Agents, Llm, memorySessionPersistencePlugin, plugin, Tools } from "@etsc/agent-runtime"
+import { Agents, Llm, memorySessionPersistencePlugin, Model, plugin, Tools } from "@etsc/agent-runtime"
 import { App, Plugin } from "@etsc/core"
 import { Config, Console, Effect, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
@@ -24,14 +24,15 @@ const program = Effect.scoped(Effect.gen(function*() {
   })
 
   const llm = yield* app.registry.get(Llm)
-  yield* llm.registerProvider("deepseek", (model) =>
+  const ref = Model.make({ providerId: "deepseek", id: model })
+  yield* llm.registerProvider(ref.providerId, (model) =>
     OpenAiLanguageModel.make({
       model,
       config: { store: false, reasoningModel: false, reasoning: { effort: "none" } }
     }).pipe(Effect.provideService(OpenAiClient.OpenAiClient, client)))
 
   const agents = yield* app.registry.get(Agents)
-  const agent = yield* agents.create({ provider: "deepseek", model })
+  const agent = yield* agents.create({ model: ref })
   const reply = yield* agent.send("Call the uppercase tool with hello etsc. Reply with only the tool result.")
   yield* Console.log("Agent:", reply)
   const history = yield* agent.session.history

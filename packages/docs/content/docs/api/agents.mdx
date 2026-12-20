@@ -4,10 +4,11 @@ description: Service and instance methods exported by @etsc/agent-runtime.
 ---
 
 ```ts
-import { Agents } from "@etsc/agent-runtime"
+import { Agents, Model } from "@etsc/agent-runtime"
 
 const agents = yield* registry.get(Agents)
-const agent = yield* agents.create({ provider: "deepseek", model: "deepseek-flash" })
+const model = Model.make({ providerId: "deepseek", id: "deepseek-flash" })
+const agent = yield* agents.create({ model })
 const reply = yield* agent.send("Hello")
 ```
 
@@ -15,7 +16,7 @@ const reply = yield* agent.send("Hello")
 
 Call these inside a scoped Effect after [registering a provider](/docs/providers).
 
-- `create(options)` returns an Effect yielding an Agent. Pass `provider` and `model`, optionally `reasoningEffort`, `maxSteps`, and `sessionId`. Omitting the ID creates a session. Supplying one resumes it. A closed scope or an already active agent for that session produces `AgentError`. Session creation and recovery errors propagate.
+- `create(options)` yields an Agent. Pass a `Model.Ref` as `model`. Set optional `reasoningEffort` on the model reference. Other options are `maxSteps`, `maxOutputTokens`, `sessionId`, and `eventCapacity` (default 256 events per subscriber). Omit `sessionId` to create a session or supply it to resume one. A closed scope, an invalid event capacity, or an already active agent for that session produces `AgentError`. Session creation and recovery errors propagate.
 - `get(id)` yields the active Agent or `undefined`. The agent ID equals the session ID.
 - `list` yields a read-only array of active agents.
 

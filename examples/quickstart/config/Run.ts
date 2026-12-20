@@ -1,4 +1,4 @@
-import { App, EngineContext, Instance, Plugin, Registry, ServiceConfig } from "@etsc/core"
+import { App, Instance, MountSettings, Plugin, Registry, ServiceConfig } from "@etsc/core"
 import { Console, Effect, Ref, Schema, Stream } from "effect"
 import { Notes } from "../services/Notes.ts"
 
@@ -15,9 +15,9 @@ const ConfiguredNotesLive = Plugin.effect(Notes, function*() {
   })
 })
 
-const mount = Effect.fn("mountNotes")(function*(name: string, context: EngineContext.EngineContext) {
+const mount = Effect.fn("mountNotes")(function*(name: string, settings: MountSettings.MountSettings) {
   const root = yield* Effect.acquireRelease(
-    Instance.use(ConfiguredNotesLive, { name, context }),
+    Instance.use(ConfiguredNotesLive, { name, settings }),
     Instance.dispose
   )
   for (const child of yield* root.children) {
@@ -34,21 +34,21 @@ const mount = Effect.fn("mountNotes")(function*(name: string, context: EngineCon
 
 const program = Effect.scoped(Effect.gen(function*() {
   const registry = yield* Registry.Registry
-  const defaults = EngineContext.intercept(EngineContext.make(), Notes.pluginKey, { prefix: "Default:", suffix: "!" })
-  const contextA = EngineContext.intercept(
-    EngineContext.isolate(defaults, Notes.pluginKey),
+  const defaults = MountSettings.intercept(MountSettings.make(), Notes.pluginKey, { prefix: "Default:", suffix: "!" })
+  const settingsA = MountSettings.intercept(
+    MountSettings.isolate(defaults, Notes.pluginKey),
     Notes.pluginKey,
     { prefix: "A:" }
   )
-  const contextB = EngineContext.intercept(
-    EngineContext.isolate(defaults, Notes.pluginKey),
+  const settingsB = MountSettings.intercept(
+    MountSettings.isolate(defaults, Notes.pluginKey),
     Notes.pluginKey,
     { prefix: "B:" }
   )
-  yield* mount("notes-a", contextA)
-  yield* mount("notes-b", contextB)
-  const notesA = yield* registry.get(Notes, EngineContext.realmFor(contextA, Notes.pluginKey))
-  const notesB = yield* registry.get(Notes, EngineContext.realmFor(contextB, Notes.pluginKey))
+  yield* mount("notes-a", settingsA)
+  yield* mount("notes-b", settingsB)
+  const notesA = yield* registry.get(Notes, MountSettings.realmFor(settingsA, Notes.pluginKey))
+  const notesB = yield* registry.get(Notes, MountSettings.realmFor(settingsB, Notes.pluginKey))
   yield* notesA.save("greeting", "hello")
   yield* notesB.save("greeting", "world")
   yield* Console.log(yield* notesA.get("greeting"))

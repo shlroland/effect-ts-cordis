@@ -1,32 +1,64 @@
-import { decodePatches, layer, loadProfile, readTomlProfile, reloadProfile } from "@etsc/loader"
-import { Console, Effect } from "effect"
+import { layer, type LoadedProfile, loadProfile, readTomlProfile, reloadProfile } from "@etsc/loader"
+import { Console, Effect, FileSystem, Option } from "effect"
 import assert from "node:assert/strict"
 import { join } from "node:path"
-import { profileCatalog, Storage, Timer } from "./profile-plugins.ts"
+import { awaitStatus } from "./AwaitStatus.ts"
+import { profileCatalog, Storage, StorageJson, Timer } from "./profile-plugins.ts"
 
-const program = Effect.scoped(Effect.gen(function*() {
-  const dir = join(import.meta.dir, "profile")
-  const profile = yield* readTomlProfile({
-    dir,
-    resolveBundle: (name) => join(dir, "bundles", name)
+const activeEntryId = Effect.fn("activeEntryId")(function*(loaded: LoadedProfile, name: string) {
+  const entry = (yield* loaded.launched.root.children).find((child) => child.name === name)
+  assert.ok(entry)
+  for (const child of yield* entry.children) yield* awaitStatus(child, "Active")
+  return entry.id
+})
+
+const program = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const dir = yield* fs.makeTempDirectoryScoped()
+  const catalog = profileCatalog()
+  const read = Effect.fn("read")(function*(root: string | number) {
+    yield* fs.writeFileString(
+      join(dir, "profile.toml"),
+      `bundles = ["profile-base"]
+
+[[overrides]]
+id = "storage"
+config = { root = ${JSON.stringify(root)} }
+`
+    )
+    const profile = yield* readTomlProfile({
+      dir,
+      resolveBundle: (name) => join(import.meta.dir, "profile", "bundles", name)
+    })
+    return { ...profile, catalog }
   })
-  const options = { name: "reload-demo", base: profile.base, layers: profile.layers, catalog: profileCatalog() }
-  const loaded = yield* loadProfile(options)
-  const first = yield* loaded.launched.registry.get(Storage)
-  const timer = yield* loaded.launched.registry.get(Timer)
-  yield* first.put("note", "hello")
-  yield* Console.log(`Before: ${first.root}`)
 
-  const patch = yield* decodePatches([{ id: "storage", config: { root: "third" } }])
-  const next = yield* reloadProfile(loaded, { ...options, layers: [...profile.layers, patch] })
-  const replacement = yield* next.launched.registry.get(Storage)
-  assert.equal(replacement.root, "third")
-  assert.notEqual(replacement, first)
-  assert.equal(yield* next.launched.registry.get(Timer), timer)
-  assert.equal((yield* replacement.get("note"))._tag, "None")
+  const first = yield* loadProfile(yield* read("second"))
+  const registry = first.launched.registry
+  const timer = yield* registry.get(Timer)
+  const writer = yield* registry.get(StorageJson)
+  const storageId = yield* activeEntryId(first, "storage")
+  const writerId = yield* activeEntryId(first, "storage-json")
+  yield* Console.log("Initial:", yield* writer.write("note", "hello"))
+
+  const next = yield* reloadProfile(first, yield* read("third"))
   assert.deepEqual(next.rolledBack, [])
-  yield* Console.log(`After: ${replacement.root}`)
-  yield* Console.log("Timer retained; storage recreated; in-memory note cleared.")
-})).pipe(Effect.provide(layer))
+  assert.equal(next.launched.registry, registry)
+  assert.equal(yield* registry.get(Timer), timer)
+  assert.notEqual(yield* activeEntryId(next, "storage"), storageId)
+  assert.equal(yield* activeEntryId(next, "storage-json"), writerId)
+  const updated = yield* registry.get(StorageJson)
+  assert.notEqual(updated, writer)
+  const result = yield* updated.write("note", "world")
+  assert.equal(result, "third:json:note")
+  yield* Console.log("Reload:", result, "| same writer entry, new service")
 
-await Effect.runPromise(program)
+  const failed = yield* reloadProfile(next, yield* read(42))
+  assert.deepEqual(failed.rolledBack.map(({ id, restored }) => [id, restored]), [["storage", true]])
+  const restored = yield* registry.get(Storage)
+  assert.equal(restored.root, "third")
+  assert.ok(Option.isNone(yield* restored.get("note")))
+  yield* Console.log("Restored:", restored.root, "| note missing")
+})
+
+await Effect.runPromise(program.pipe(Effect.scoped, Effect.provide(layer)))

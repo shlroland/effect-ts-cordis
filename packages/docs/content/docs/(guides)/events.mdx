@@ -30,16 +30,16 @@ interface NoteEvents {
   }
 }
 
-const Audit = Plugin.service<{ readonly ready: true }>("example/note-audit")
+const Audit = Plugin.service("example/note-audit")<{ readonly ready: true }>()
 const AuditLive = Plugin.effect(Audit, function*() {
   const events = yield* Events.as<NoteEvents>()
   yield* events.on("note/saved", ({ key }) => Console.log(`Saved: ${key}`))
   return Audit.of({ ready: true })
 })
 
-const Notebook = Plugin.service<{
+const Notebook = Plugin.service("example/notebook")<{
   readonly save: (key: string, text: string) => Effect.Effect<void, NotesError>
-}>("example/notebook")
+}>()
 
 const NotebookLive = Plugin.effect(Notebook, function*() {
   const notes = yield* Notes
@@ -168,3 +168,5 @@ The compatibility layer exposes ctx.on, ctx.emit, and related methods using ordi
 Native events.serial executes all listeners sequentially and discards success values. Compatibility ctx.serial uses bail semantics and stops at an accepted value. Compatibility ctx.bail is synchronous and cannot accommodate listeners that require asynchronous waiting. Matching method names do not imply matching behavior.
 
 See the [native Events implementation](https://github.com/shlroland/effect-ts-cordis/blob/main/packages/core/src/engine/Events/internal/core.ts) and [event tests](https://github.com/shlroland/effect-ts-cordis/blob/main/test/engine/events.test.ts).
+
+If logs appear after a listener is removed, see [event dispatch and subscription lifetimes](/docs/blog/events).

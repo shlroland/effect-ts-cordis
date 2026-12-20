@@ -1,0 +1,102 @@
+---
+title: How does AppBoot know when an application is ready?
+description: Follow a Profile to the root Instance and run three startup scenarios to see when required services, exit requests, and cleanup take effect.
+---
+
+Imagine an Agent application with two plugins. One has opened a connection. The other is waiting for storage. Can the application accept messages yet? If startup fails, who closes the connection?
+
+The [Loader](/docs/blog/loader-profile) mounts entries from a Profile. The application still has to decide which services it needs, when to notify plugins that work can begin, and what to release if startup fails. Let's trace those decisions through three runs of `@etsc/app-boot`.
+
+## One plugin, three outcomes
+
+Run the example from the repository root. It creates a DSH Profile and a small Cordis plugin in a temporary directory. No model credentials are needed. The plugin logs lifecycle events to a file so the host can check them at different points in time.
+
+```sh
+bun examples/app-boot.ts
+```
+
+```text
+Ready: exit 0 | still mounted
+Scope closed: released
+missing DshStartupError | already released
+early DshStartupExit | already released
+```
+
+The plugin always provides `probe`. Normally it requests exit code 0 once the application is ready. In `early` mode it requests an exit during initialization.
+
+```ts
+ctx.effect(() => () => record("released"))
+ctx.provide("probe", { mode })
+ctx.effect(() => appReady.onReady(() => {
+  record("ready")
+  appExit(0)
+}))
+if (mode === "early") appExit(23)
+```
+
+| Run | Startup condition | What the host observes |
+| --- | --- | --- |
+| `ready` | Only `probe` is required | The ready callback runs. The host receives exit code 0 while the plugin is still mounted. |
+| `missing` | The host also requires an absent `storage` service | By the time the host receives `DshStartupError`, the plugin has been released. The ready callback never ran. |
+| `early` | The plugin calls `appExit(23)` during mounting | The host receives `DshStartupExit` with code 23 after the plugin has been released. |
+
+In both failure cases, the host checks for `["started", "released"]` while its own Scope is still open. Cleanup has already happened before the host or process shuts down.
+
+## From a Profile to the root Instance
+
+[boot](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/index.ts) defaults to TOML. It resolves `profileDir`, locates installed packages using the directory's `package.json` as the default `installAnchor`, reads `profile.toml`, and passes the entries and package catalog to `loadProfile`. Set `installAnchor` explicitly if you keep dependencies elsewhere.
+
+Pass `format: "dsh"` or call [bootDsh](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/DshBoot.ts#L65-L98) directly to read DSH YAML, patches, and additional overrides. If any bundle was skipped, startup fails with `DshStartupError` before mounting anything from the incomplete configuration.
+
+Both paths reach [mountAll](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L961-L1012), which performs three operations.
+
+1. Create the Registry, event hub, logger, and root [Instance](/docs/blog/instance). The root registers its disposal with `Effect.acquireRelease`.
+2. Use `Cordis.Context.from` to expose a [Cordis interface](/docs/blog/bridge) to the same host. The DSH path supplies services such as `profileContext`, `cmdlineArgs`, `appReady`, and `appExit` before mounting application plugins.
+3. Mount the configured entries and check activation for each plugin node. Both paths report unresolved plugin names as `UnknownProfilePlugins`.
+
+## Why can a plugin still be Pending after loading?
+
+The [activation check](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L198-L237) allows plugins to wait for dependencies. After a brief wait, a `Pending` Instance with a known reason can stay mounted and activate when the service arrives. Requiring every plugin to reach `Active` would let a missing dependency for an optional feature block the entire application.
+
+The DSH entry point lets the host specify exactly which capabilities it needs. The `missing` run sets `requiredServices: ["probe", "storage"]`. The [startup check](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/DshBoot.ts#L123-L147) looks up each service with `launched.cordis.get` and collects errors from `profileLoad.failed`. Even with a working `probe`, the missing `storage` service prevents the ready signal.
+
+Only the DSH path supports this option. With the default TOML entry point, the host can check `loaded.launched.registry.get(...)` before accepting requests. If readiness also depends on a remote database or model endpoint, check connectivity separately. Registration alone tells you only that the service is present.
+
+## Why separate readiness from exit?
+
+[bootDsh](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/DshBoot.ts#L91-L166) creates two Effect `Deferred` values. One tells plugins when the application is ready. The other delivers a requested exit code to the host.
+
+- Once `ready` succeeds, callbacks registered with `appReady.onReady` can run. The default `ctx.loader.await()` waits for the same signal. If startup fails, the wait rejects and the success callbacks never run.
+- `exit` records the first code submitted through `appExit(code)`. During startup, `Effect.raceFirst` waits for either mounting or an exit request to finish first. If mounting finishes first, the host checks again for an exit request before signaling readiness.
+
+A plugin can accidentally create a circular wait by awaiting `ctx.loader.await()` inside `apply` while the host waits for that plugin to activate. Put work that requires global readiness in `onReady` so initialization can return. The example gives the unsubscribe function to `ctx.effect` to remove the listener on unmount.
+
+## Who closes the application after an exit request?
+
+The successful run makes these checks inside an inner `Effect.scoped` block.
+
+```ts
+const profile = yield* bootDsh(options)
+const code = yield* profile.awaitExit.pipe(Effect.timeout("5 seconds"))
+assert.equal(code, 0)
+assert.deepEqual(yield* events, ["started", "ready"])
+```
+
+The log still has no `released` event. The exit code gives the host a chance to finish its own work. Only after leaving the inner Scope does the example see `released`. The five-second timeout bounds the wait in this experiment.
+
+Why does failure trigger cleanup sooner? [inStartupScope](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/Startup.ts) forks a child Scope from the caller's Scope. Here is the relevant part inside `Effect.uninterruptibleMask`.
+
+```ts
+const parent = yield* Effect.scope
+const scope = yield* Scope.fork(parent)
+return yield* restore(startup).pipe(
+  Scope.provide(scope),
+  Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)
+)
+```
+
+`restore(startup)` lets interruption reach the startup work. On failure or interruption, `onExit` waits for the child Scope to close before returning control to the host. On success, the child stays attached to the parent and the mounted plugins keep running.
+
+The host can therefore catch a startup error, fix the configuration, and retry while keeping its other resources alive. To replace a single plugin in a running application, revisit [Profile reloads](/docs/blog/loader-profile) and [ModuleCache](/docs/blog/module-cache).
+
+Next, trace early exit and task completion through the official [DSH Headless plugins](/docs/blog/dsh-headless).

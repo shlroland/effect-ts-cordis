@@ -7,7 +7,7 @@ description: 将 Quick Start 拆成模型、工具和应用插件，用显式依
 
 ## 准备项目
 
-使用 Quick Start 中的依赖和 `.env`，在同一目录创建以下文件。运行新入口时不再执行原来的 `index.ts`。
+沿用快速开始的模型配置。本章使用仓库内的 `@etsc/core` 2.x 接口。请在仓库根目录运行 `bun install --frozen-lockfile`，设置 `DEEPSEEK_API_KEY`，然后进入 `examples/quickstart/plugins`。服务声明采用 `Plugin.service("key")<Shape>()`，与快速开始独立安装的 1.x 写法不同。
 
 ```text
 .env
@@ -24,12 +24,12 @@ Run.ts
 
 ```ts title="Model.ts"
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
-import { Llm } from "@etsc/agent-runtime"
+import { Llm, Model as RuntimeModel } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Config, Effect } from "effect"
 import { FetchHttpClient } from "effect/http"
 
-export const Model = Plugin.service<{ readonly provider: string; readonly model: string }>("example/model")
+export const Model = Plugin.service("example/model")<{ readonly model: RuntimeModel.Ref }>()
 
 export const ModelLive = Plugin.effect(Model, function*() {
   const llm = yield* Llm
@@ -37,12 +37,13 @@ export const ModelLive = Plugin.effect(Model, function*() {
   const apiUrl = yield* Config.String("DEEPSEEK_BASE_URL").pipe(Config.withDefault("https://api.deepseek.com"))
   const model = yield* Config.String("DEEPSEEK_MODEL").pipe(Config.withDefault("deepseek-flash"))
   const client = yield* OpenAiClient.make({ apiKey, apiUrl }).pipe(Effect.provide(FetchHttpClient.layer))
-  yield* llm.registerProvider("deepseek", (model) =>
+  const ref = RuntimeModel.make({ providerId: "deepseek", id: model })
+  yield* llm.registerProvider(ref.providerId, (model) =>
     OpenAiLanguageModel.make({
       model,
       config: { store: false, reasoningModel: false, reasoning: { effort: "none" } }
     }).pipe(Effect.provideService(OpenAiClient.OpenAiClient, client)))
-  return { provider: "deepseek", model }
+  return { model: ref }
 }).pipe(Plugin.requires([Llm]))
 ```
 
@@ -60,7 +61,7 @@ import { Tools } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Console, Effect, Schema } from "effect"
 
-export const Uppercase = Plugin.service<{ readonly name: string }>("example/uppercase")
+export const Uppercase = Plugin.service("example/uppercase")<{ readonly name: string }>()
 
 export const UppercaseLive = Plugin.effect(Uppercase, function*() {
   const tools = yield* Tools
@@ -92,7 +93,7 @@ import { Plugin } from "@etsc/core"
 import { Model } from "./Model.ts"
 import { Uppercase } from "./Uppercase.ts"
 
-export const Application = Plugin.service<{ readonly agent: Agent; readonly toolName: string }>("example/application")
+export const Application = Plugin.service("example/application")<{ readonly agent: Agent; readonly toolName: string }>()
 
 export const ApplicationLive = Plugin.effect(Application, function*() {
   const agents = yield* Agents
@@ -159,3 +160,20 @@ Runtime closed.
 程序结束时，外层 Scope 关闭应用。插件释放各自拥有的资源，包括 Agent、provider 注册和工具注册。依赖方先完成卸载，再释放其依赖的服务。下一轮激活会建立新的 Scope；资源不会因为拆成多个文件而失去归属。
 
 下一步阅读[服务与依赖](/zh/docs/services)以及[实例生命周期](/zh/docs/lifecycle)。
+
+实现原理：[Plugin 如何描述一个可组合的插件](/zh/docs/blog/plugin)。
+
+## 使用 Bun 推导依赖
+
+上面的示例通过 `@etsc/core` 显式声明依赖。仓库也提供 `@etsc/bun-plugin/auto`。从这里导入 `Plugin` 后，Bun 插件会读取 TypeScript 类型，把初始化函数中使用的服务写入等待列表。推导时不会运行初始化函数。只需要等待但没有读取的服务仍可用 `Plugin.requires` 补充。
+
+在仓库根目录运行 `bun examples/plugin-gen-demo.ts` 查看完整示例。其他工作区应用需安装 `@etsc/bun-plugin` 和 TypeScript 6 作为开发依赖，并在运行目录的 `bunfig.toml` 配置预加载。
+
+```toml
+preload = ["@etsc/bun-plugin"]
+
+[test]
+preload = ["@etsc/bun-plugin"]
+```
+
+[Bun Plugin](/zh/docs/blog/bun-plugin) 如何从类型推导等待列表？

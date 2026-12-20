@@ -110,7 +110,7 @@ DSH 的 [Cordis tutorial][tutorial] 依次安排插件、生命周期、服务�
 
 1. **两种插件，共享同一 Registry。** 从现有 mixed-plugin-demo 解释 Cordis 提供者与原生消费者互通。
 2. **Effect 与 Promise 的执行边界。** 分析取消、错误和资源所有权是否真正跨过边界；包装成 Promise 不代表取消自动贯通。
-3. **Profile、bundle 和 patch。** 分清发行组合、静态装配与运行中重协调，说明 `@etsc/host` 的实际子集。
+3. **Profile、bundle 和 patch。** 分清发行组合、静态装配与运行中重协调，说明 `@etsc/loader` 的实际子集。
 4. **同一 Agent 更换能力提供者。** 研究服务定义、提供者和消费者的分工；以工具或存储的局部替换做实验。
 5. **运行中替换如何影响当前步骤。** 明确旧请求、工具执行、绑定快照和新实例之间的责任。
 6. **三个容易混淆的 scope。** Effect Scope 是资源边界；Cordis 上下文/realm 控制服务解析；DSH Agent scope 管理局部注册的可见性。先验证每种关系，再讨论是否共享底层机制。

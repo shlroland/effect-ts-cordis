@@ -1,0 +1,98 @@
+---
+title: 有了 Effect Context，为什么还需要 Registry？
+description: 替换一次 Notes 服务，看看旧引用、新绑定和正在运行的插件分别会发生什么。
+---
+
+读[笔记工具插件](/zh/docs/services)的代码时，你会发现 `Notes` 和 `Tools` 都出现了两次。下面省略了工具注册和返回值。
+
+```ts
+const NotesToolsLive = Plugin.effect(NotesTools, function*() {
+  const notes = yield* Notes
+  const tools = yield* Tools
+  // ...
+}).pipe(Plugin.requires([Notes, Tools]))
+```
+
+既然 `yield* Notes` 已经能拿到服务，为什么还要在 `Plugin.requires` 里再写一遍？
+
+想象一下，用户把笔记存储从内存切换到文件。`save_note` 的处理函数已经捕获了内存版 `notes`。即使应用随后提供了文件版，**谁来让已经注册的工具改用新实现？**
+
+## 先把插件拿掉
+
+我们先用两份内存存储模拟替换，这样可以同时观察新旧对象。两边都存了键名为 `greeting` 的笔记，内容分别是 `first` 和 `second`。
+
+```ts
+const read = Effect.gen(function*() {
+  const notes = yield* Notes
+  return yield* notes.get("greeting")
+})
+
+const context = Context.make(Notes, yield* registry.get(Notes))
+const original = read.pipe(Effect.provide(context))
+```
+
+`read` 描述了一次需要 Notes 服务的查询。下面两行放在示例的生成器中执行。`registry.get(Notes)` 先取出当前服务，`Context.make` 把它与 Notes 标签关联起来，`Effect.provide` 再用这份环境满足 `read` 的依赖。
+
+这里发生了一次查找。以后每次运行 `original`，都会重新读取笔记，但不会重新执行构造 Context 时的 `registry.get`。
+
+在仓库根目录运行示例，无需模型密钥。
+
+```sh
+bun examples/quickstart/context-registry/Run.ts
+```
+
+```text
+Withdrawn: ServiceNotFound
+Original context: first
+New binding: second
+Original context after edit: edited
+```
+
+1. 撤销第一份绑定。此时查询 Registry 得到 `ServiceNotFound`。
+2. 注册第二份实现。再次运行 `original` 读到 `first`，从 Registry 获取当前服务再提供给同一个 `read` 则读到 `second`。
+3. 把第一份存储的内容改成 `edited`。旧 Context 随即读到 `edited`，第二份存储仍返回 `second`。
+
+**固定的是这次提供的服务引用。服务内部的数据仍然可以变化。** 示例刻意保留了两个普通内存对象。真实插件卸载后，旧服务持有的连接可能已经关闭，手里还有引用并不能保证它仍可用。
+
+## 每次调用都查 Registry 行不行
+
+假设把 `registry.get(Notes)` 搬到 `save_note` 内部。下一次写入的确可以找到新服务，但还剩三个问题。
+
+- Notes 暂时缺失时，模型还应该看到 `save_note` 吗？
+- 一个操作读完旧存储后，恰好发生替换，接下来的写入应该落到哪里？
+- 旧插件注册的工具和监听器由谁撤销？
+
+动态查找只回答了“现在能拿到谁”。ETSC 还要管理依赖这份服务的插件何时可以工作、何时应该退出。因此它把选择依赖的时机放在了**每轮激活开始时**。
+
+## 从 Registry 到 Context，再回到 Registry
+
+这里用 `@etsc/core` 显式写出等待列表。也可以用 [Bun 插件](/zh/docs/blog/bun-plugin)在模块加载时从类型推导这份列表。两种方式都把依赖记录在节点上。
+
+回到开头的两处声明。`Plugin.requires([Notes, Tools])` 把依赖告诉 ETSC 的监督器。`yield* Notes` 让初始化代码从本轮 Effect 环境中取得选定的实现。顺着源码看，一次激活经历这几步。
+
+1. **等依赖就绪。** 监督器根据挂载设置 `MountSettings`选择各个服务的 realm。所需服务缺失或正在撤销时，消费者等待。Registry 变化后再检查。
+2. **记住本轮绑定。** [snapshot](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/committed.ts#L35-L52) 记录每个依赖的标签、realm、服务对象和注册代次 `generation`，形成这一轮的依赖快照。
+3. **提供给初始化函数。** [load](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/load.ts#L21-L45) 遍历快照，通过 `Effect.provideService` 提供服务。工具处理函数捕获本轮的 `notes`。插件自己提供的服务也会写回 Registry，并在 Scope 上登记对应代次的撤销操作。
+4. **检查绑定是否仍有效。** [监督器](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/supervise.ts#L176-L192) 在初始化结束时再次检查。若绑定已失效，这轮就跳过 `Active`，进入清理。激活后发生替换，也会触发卸载和重新检查。
+
+这里的 `generation` 很重要。假设初始化期间先撤销 Notes，又把**同一个对象**注册回来。只检查服务名甚至对象身份，都会以为一切照旧。新的代次说明原来那次注册已经结束。[isStale](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/committed.ts#L53-L76) 据此识别过期依赖。
+
+## 看一次真实的重新激活
+
+运行已有的[生命周期示例](/zh/docs/lifecycle)，观察其中三行输出。
+
+```sh
+bun examples/quickstart/lifecycle/Run.ts
+```
+
+```text
+First provider: Active, read_note=first
+Withdrawn: Pending, tools=0, listeners=0, cleanups=1
+Replacement: Active, read_note=second, activations=2
+```
+
+最关键的数字是 `activations=2`。第一次激活的 [Scope](/zh/docs/blog/scope) 关闭，旧工具和监听器一同移除。第二次初始化重新执行 `yield* Notes`，注册了捕获新实现的工具。整个过程不需要修改旧闭包。
+
+如果只想给一次计算选定实现，直接使用 Effect Context 就够了。若插件要随着服务的出现、撤销和恢复而改变状态，就通过 `Plugin.requires` 声明这条依赖，让 [Registry](/zh/docs/api/registry) 记录绑定，让 [Instance](/zh/docs/blog/architecture) 管理每轮激活。
+
+下一篇：[Plugin 如何描述一个可组合的插件](/zh/docs/blog/plugin)。

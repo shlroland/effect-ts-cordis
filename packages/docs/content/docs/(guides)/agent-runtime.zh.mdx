@@ -40,7 +40,7 @@ const app = yield* App.launch(
 
 ## 创建 Agent 并发送消息
 
-下面的片段接在快速开始的模型和工具注册代码之后，在同一个 Scope 中运行。
+下面的片段沿用快速开始中固定的包版本，接在模型和工具注册代码之后，在同一个 Scope 中运行。使用仓库源码时，请改用 [Model.Ref](/zh/docs/api/agents) 指定模型。
 
 ```ts
 const agents = yield* app.registry.get(Agents)
@@ -79,7 +79,7 @@ for (const event of yield* agent.session.history) {
 
 ## 哪些限制会影响这个例子
 
-- **步骤上限**。默认每轮最多 16 步。最后一步不会启动需要后续步骤读取结果的新工具调用。将 `maxSteps` 设为 1 时，若模型仍请求工具，本轮会因达到上限而失败。
+- **步骤上限**。在当前仓库版本中，只有显式设置 `maxSteps` 才会限制步数。最后一步不会启动需要后续步骤读取结果的新工具调用。将 `maxSteps` 设为 1 时，若模型仍请求工具，本轮会因达到上限而失败。
 - **Provider 生命周期**。`agents.create` 只保存模型选择。`Llm` 在请求时查找 provider。如果出现 `Unknown provider: deepseek`，检查注册名，以及注册所在的 Scope 是否已经关闭。
 - **Agent 生命周期**。关闭创建 Agent 的 Scope 会停止它的工作。需要多轮对话时，把创建和后续调用放在同一个仍存活的 Scope 中。
 

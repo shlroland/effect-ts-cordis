@@ -1,0 +1,98 @@
+---
+title: Why does ETSC need a Registry alongside Effect Context?
+description: Replace a Notes service and follow what happens to old references, current bindings, and active plugins.
+---
+
+In the [notes tool plugin](/docs/services), both `Notes` and `Tools` appear twice. Here is the shape of the initializer with registration and the return value omitted.
+
+```ts
+const NotesToolsLive = Plugin.effect(NotesTools, function*() {
+  const notes = yield* Notes
+  const tools = yield* Tools
+  // ...
+}).pipe(Plugin.requires([Notes, Tools]))
+```
+
+If `yield* Notes` already gives us the service, why repeat it in `Plugin.requires`?
+
+Suppose a user switches from memory to file storage. The `save_note` handler has already captured the in-memory `notes` object. Even after the application provides file storage, **who gets the registered tool to use it?**
+
+## Remove the plugin from the experiment
+
+Use two in-memory stores so we can inspect both objects after replacement. Each holds a note named `greeting`. Their values are `first` and `second`.
+
+```ts
+const read = Effect.gen(function*() {
+  const notes = yield* Notes
+  return yield* notes.get("greeting")
+})
+
+const context = Context.make(Notes, yield* registry.get(Notes))
+const original = read.pipe(Effect.provide(context))
+```
+
+`read` describes a query that requires Notes. The last two lines run inside the example's generator. `registry.get(Notes)` retrieves the current service. `Context.make` associates that object with the Notes tag. `Effect.provide` supplies the resulting environment to `read`.
+
+That lookup happens once. Running `original` again reads the note again, but it never reruns the Registry lookup that built the Context.
+
+Run the example from the repository root. No model credentials are required.
+
+```sh
+bun examples/quickstart/context-registry/Run.ts
+```
+
+```text
+Withdrawn: ServiceNotFound
+Original context: first
+New binding: second
+Original context after edit: edited
+```
+
+1. Withdraw the first binding. A Registry lookup fails with `ServiceNotFound`.
+2. Register the second implementation. Running `original` still produces `first`. Supply the current Registry value to the same `read` and the result is `second`.
+3. Edit the first store. The original Context now yields `edited`, while the second store still returns `second`.
+
+**The supplied service reference stays fixed. Its data can change.** The experiment deliberately keeps both memory objects alive. In an application, unloading a plugin may close its database connection even if another object still holds a reference.
+
+## Why not look up the service on every call?
+
+Moving `registry.get(Notes)` inside `save_note` would let the next write find the replacement. Three questions remain.
+
+- Should the model still see `save_note` while Notes is missing?
+- If storage changes between a read and a write, where should the write go?
+- Who removes the tools and listeners registered by the previous plugin?
+
+A lookup tells us which service is available now. ETSC also needs to decide when a dependent plugin can work and when it must stop. It selects dependencies **at the start of each activation**.
+
+## From Registry to Context and back
+
+This example lists dependencies explicitly with `@etsc/core`. The [Bun plugin](/docs/blog/bun-plugin) can also infer them from types when loading the module. Both approaches record the requirements on the node.
+
+`Plugin.requires([Notes, Tools])` tells the ETSC supervisor what to watch. `yield* Notes` reads the selected implementation from the Effect environment for this activation. Follow one activation through the source.
+
+1. **Wait for dependencies.** The supervisor resolves the realm for each service from `MountSettings`. A missing or retiring service makes the consumer wait. Registry changes prompt another check.
+2. **Remember the bindings.** [snapshot](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/committed.ts#L35-L52) records the tag, realm, service object, and registration generation for each dependency.
+3. **Supply the initializer.** [load](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/load.ts#L21-L45) supplies each captured value with `Effect.provideService`. The handler closes over that activation's `notes`. The plugin's own service goes back into the Registry with a generation-specific withdrawal attached to its Scope.
+4. **Check for changes.** The [supervisor](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/supervise.ts#L176-L192) checks again after initialization. If the binding has gone stale, this activation skips `Active` and proceeds to cleanup. Replacement after activation also triggers unload and another check.
+
+Why keep a `generation`? Imagine withdrawing Notes during initialization and registering **the same object** again. Both the service name and object identity match. A new generation tells [isStale](https://github.com/shlroland/effect-ts-cordis/blob/91526ba840cd071d774a367e922f8f771c5c0bef/packages/core/src/engine/Instance/internal/committed.ts#L53-L76) that the original registration ended.
+
+## Watch a plugin reactivate
+
+Run the [lifecycle example](/docs/lifecycle) and look for these three lines.
+
+```sh
+bun examples/quickstart/lifecycle/Run.ts
+```
+
+```text
+First provider: Active, read_note=first
+Withdrawn: Pending, tools=0, listeners=0, cleanups=1
+Replacement: Active, read_note=second, activations=2
+```
+
+The telling number is `activations=2`. Closing the first activation's [Scope](/docs/blog/scope) removes the old tool and listener. The initializer runs `yield* Notes` again and registers a handler that captures the replacement. The old closure never changes.
+
+Use Effect Context to supply an implementation to a computation. When a plugin needs to respond to the arrival, withdrawal, and recovery of a service, declare that dependency with `Plugin.requires`. The [Registry](/docs/api/registry) tracks bindings and the [Instance](/docs/blog/architecture) manages activations.
+
+Next · [What makes a plugin composable?](/docs/blog/plugin)

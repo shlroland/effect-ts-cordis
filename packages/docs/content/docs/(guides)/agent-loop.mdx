@@ -36,7 +36,7 @@ Look at the lines between `Step 1` and `Step 2`. A listener prints `Before tool`
 
 ## Why the last step cannot run tools
 
-`maxSteps` defaults to 16 and must be a positive safe integer. The example normally allows four steps. Run it with `--one-step` to give the model a single chance to answer.
+Omit `maxSteps` to leave the step count uncapped. If you set a limit, use a positive safe integer. The example normally allows four steps. Run it with `--one-step` to give the model a single chance to answer.
 
 ```sh
 bun examples/quickstart/agent-loop/Run.ts --one-step
@@ -80,7 +80,7 @@ const program = Effect.scoped(Effect.gen(function*() {
 
   const events = Events.typed<AgentLoopEvents & ToolEvents>(app.events)
   let step = 0
-  yield* events.on("etsc/agent/pre-step", ({ request }) => Console.log("Step", ++step, request.model))
+  yield* events.on("etsc/agent/pre-step", ({ request }) => Console.log("Step", ++step, request.model.id))
   yield* events.on("etsc/tools/pre-execute", ({ name, turn }) => Console.log("Before tool:", name, turn?.callId))
 
   const exit = yield* Effect.exit(agent.send(

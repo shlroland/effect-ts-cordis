@@ -1,10 +1,10 @@
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
-import { Llm } from "@etsc/agent-runtime"
+import { Llm, Model as RuntimeModel } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Config, Effect } from "effect"
 import { FetchHttpClient } from "effect/http"
 
-export const Model = Plugin.service<{ readonly provider: string; readonly model: string }>("example/model")
+export const Model = Plugin.service("example/model")<{ readonly model: RuntimeModel.Ref }>()
 
 export const ModelLive = Plugin.effect(Model, function*() {
   const llm = yield* Llm
@@ -12,10 +12,11 @@ export const ModelLive = Plugin.effect(Model, function*() {
   const apiUrl = yield* Config.String("DEEPSEEK_BASE_URL").pipe(Config.withDefault("https://api.deepseek.com"))
   const model = yield* Config.String("DEEPSEEK_MODEL").pipe(Config.withDefault("deepseek-flash"))
   const client = yield* OpenAiClient.make({ apiKey, apiUrl }).pipe(Effect.provide(FetchHttpClient.layer))
-  yield* llm.registerProvider("deepseek", (model) =>
+  const ref = RuntimeModel.make({ providerId: "deepseek", id: model })
+  yield* llm.registerProvider(ref.providerId, (model) =>
     OpenAiLanguageModel.make({
       model,
       config: { store: false, reasoningModel: false, reasoning: { effort: "none" } }
     }).pipe(Effect.provideService(OpenAiClient.OpenAiClient, client)))
-  return { provider: "deepseek", model }
+  return { model: ref }
 }).pipe(Plugin.requires([Llm]))

@@ -10,16 +10,16 @@ interface NoteEvents {
   }
 }
 
-const Audit = Plugin.service<{ readonly ready: true }>("example/note-audit")
+const Audit = Plugin.service("example/note-audit")<{ readonly ready: true }>()
 const AuditLive = Plugin.effect(Audit, function*() {
   const events = yield* Events.as<NoteEvents>()
   yield* events.on("note/saved", ({ key }) => Console.log(`Saved: ${key}`))
   return Audit.of({ ready: true })
 })
 
-const Notebook = Plugin.service<{
+const Notebook = Plugin.service("example/notebook")<{
   readonly save: (key: string, text: string) => Effect.Effect<void, NotesError>
-}>("example/notebook")
+}>()
 
 const NotebookLive = Plugin.effect(Notebook, function*() {
   const notes = yield* Notes

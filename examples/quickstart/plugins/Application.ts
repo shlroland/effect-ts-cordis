@@ -3,7 +3,7 @@ import { Plugin } from "@etsc/core"
 import { Model } from "./Model.ts"
 import { Uppercase } from "./Uppercase.ts"
 
-export const Application = Plugin.service<{ readonly agent: Agent; readonly toolName: string }>("example/application")
+export const Application = Plugin.service("example/application")<{ readonly agent: Agent; readonly toolName: string }>()
 
 export const ApplicationLive = Plugin.effect(Application, function*() {
   const agents = yield* Agents

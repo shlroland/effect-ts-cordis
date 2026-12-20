@@ -1,0 +1,115 @@
+---
+title: DSH Web 如何用同一个聊天界面运行两套 Agent？
+description: 从浏览器里出现的第一段文字到刷新后的聊天记录，追踪官方 Web App 如何接入 ETSC AgentLoop。
+---
+
+在聊天框里发出一句话，回答刚显示半句，模型还在生成。等它说完，刷新页面，整条回答又出现了。两次看到的文字一样，背后却有两个问题。生成过程中谁把增量送到页面？刷新后谁能拿出完整消息？
+
+仓库里有两个 Web 启动器，打开的都是官方 DeepSeek Harness 页面。我们可以保留前端和 DSH 会话存储，只换掉负责执行回合的 Agent，观察这两个问题怎样影响接口设计。
+
+| 启动器 | 谁执行对话 | 本文验证的行为 |
+| --- | --- | --- |
+| [Run.ts](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/Run.ts) | 官方 DSH Agent，使用 Minimal 预设 | 通过 Messages 调用 Shell，显示回答，刷新后读取历史 |
+| [RunNative.ts](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/RunNative.ts) | ETSC [AgentLoop](/zh/docs/blog/agent-loop) | 通过 Responses 流式输出文本，刷新后续聊，调整推理强度 |
+
+## 用同一份安装运行两个实验
+
+在仓库根目录安装好项目依赖，并确认本机装有 Google Chrome。下面的命令把官方 bundle 和浏览器测试依赖装进临时目录。两个实验都使用本地模拟模型、临时工作区和独立的 `DSH_HOME`，无需模型密钥。
+
+```sh
+web_dir="$(mktemp -d)"
+cp examples/dsh-web/install/package.json "$web_dir/"
+cp -R examples/dsh-sdk-minimal/install/patches "$web_dir/"
+bun install --linker hoisted --cwd "$web_dir"
+(cd "$web_dir" && bun add --linker hoisted --exact playwright-core@1.61.1)
+anchor="$web_dir/package.json"
+bun test/compat/dsh/web.ts "$anchor"
+bun test/compat/dsh/web.ts "$anchor" --native
+```
+
+[安装清单](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/install/package.json) 固定了 `0.2.3-alpha.4`，并引用 [SDK Minimal](/zh/docs/blog/dsh-sdk) 的子进程补丁。该补丁让 macOS 上的 Bun 使用原生 PTY 启动持久 Shell。[浏览器测试](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/compat/dsh/web.ts) 打开启动器打印的签名链接，在官方页面的输入框填入消息，点击发送。
+
+## 为什么 Web 还需要官方 Loader？
+
+[AppBoot](/zh/docs/blog/app-boot) 启动时已经挂载了 Profile。此时浏览器甚至还没有打开，用户将创建哪些会话也无从得知。等用户创建会话时，DSH 还需要为 Agent 挂载预设里的插件。这解释了两个启动器共有的选项。
+
+```ts
+useDshLoader: true,
+requiredServices: ["webStartup", "webServer", "webApp", "clientModules"]
+```
+
+这是默认启动器的配置片段。四项服务是应用启动时的检查项。[mountDshLoader](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/app-boot/src/DshBoot.ts#L36-L64) 从外部安装中加载官方 Loader，让它能在运行期间创建插件树。`entries()` 依次枚举 ETSC 已挂载的条目和官方 Loader 自己管理的条目。
+
+[Web Profile](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/profile/cordis.patch.yml) 把默认预设设为 `minimal`，使用浏览器目录选择器，禁用 PTC 和 HMR。这个示例还关闭了依赖可写 DSH 配置的模型设置面板和引导对话框。聊天窗口里的推理强度菜单仍然可用。
+
+## 默认路径怎样验证工具真的执行了？
+
+默认实验让本地模型通过 `/v1/messages` 请求一次 Shell 调用。以 Bash 为例，模型把两个分开的字符串作为参数交给 `printf`。
+
+```sh
+printf '%s%s\n' etsc-web- pty-ready
+```
+
+输出是连在一起的 `etsc-web-pty-ready`。这样即使下一次模型请求带上了原始命令，命令本身也无法匹配完整标记。测试检查后续请求中是否有对应调用 ID 的 `tool_result` 和完整标记。模拟服务据此选择成功或失败的回答，浏览器刷新后还要能找到成功的回答。
+
+## 怎样把下一轮交给 ETSC？
+
+原生启动器额外加载一份[补丁](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/native.patch.yml)，停用 DSH 的 `agent-loop`，插入 `etsc-web-agent`。启动器通过 `catalog` 把这个名字映射到 [nativeWebRuntime](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/mixed-runtime/WebRuntime.ts)，并把 `etscWebAgent` 加入必需服务。
+
+插件同时拿到 DSH 的 Agent Registry、会话存储，以及 ETSC 的 SessionManager、AgentLoop 和模型服务。它把这些依赖传入 [webAgentFactory](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/mixed-runtime/WebAgent.ts#L198-L303)，再把工厂注册到 DSH。下面的代码决定了注册关系能持续多久。
+
+```ts
+yield* Effect.acquireRelease(
+  Effect.sync(() => registry.setFactory(factory)),
+  (dispose) =>
+    Effect.promise(async () => {
+      await dispose()
+      await factory.dispose()
+    })
+)
+```
+
+创建会话时，工厂调用 `dataService.create`。恢复会话时，它用同一个会话 ID 调用 `dataService.open`。两条路径都返回符合 DSH 接口的 Agent。插件卸载时，先撤销注册，再释放工厂管理的实例。
+
+原生示例一次只接收一条文本提示，工具注册表为空，`maxSteps` 为 1。前面的 Shell 实验属于默认路径。要了解工具如何加入原生执行循环，可以继续看[混合运行时](/zh/docs/blog/mixed-runtime)。
+
+## 一条回答怎样同时出现在页面和历史里？
+
+[submit](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/mixed-runtime/WebAgent.ts#L76-L193) 从 DSH 消息中取出文本，按相同的会话 ID 调用 `sessions.resume`，再把自定义的 `append` 交给 `loop.runTurn`。这里有两条输出路径。
+
+**页面正在等待的增量**由 `withOutput` 接收。适配器把文本变化转换成 `text-delta`，通过 `agent/assistant-stream` 发出带有 `attemptId` 和顺序编号的帧。与此同时，`AssistantStreamAccumulator` 保存这一轮的流记录。
+
+**刷新后能读取的消息**由 `append` 写入 DSH 会话。收到 `assistant` 事件时，适配器把完整内容和流快照写入 `assistant/message`，记下返回的序号。回合结束时，流的结束帧用这个序号指向已提交的消息。没有消息序号时，结束帧标记为 `abandoned`。
+
+如何证明页面在模型结束之前就收到了文字？测试故意把回答分成两段。模拟的 `/responses` 端点发出第一段后停下来，直到页面显示它，测试才允许模型继续。
+
+```ts
+await page.getByText(nativePrefix, { exact: true }).waitFor()
+finishNativeReply.resolve()
+const rendered = page.locator("p").filter({ hasText: nativePrefix + nativeTail })
+await rendered.waitFor()
+await page.reload()
+await rendered.waitFor()
+```
+
+如果页面等到整轮结束才渲染，第一行就会超时。刷新后，测试还会发送追问，检查下一次模型请求是否包含前一轮回答的开头。这里验证的是页面重载和上下文延续，服务进程始终在运行。
+
+## 模型菜单会影响下一次请求吗？
+
+每次提交时，适配器通过 `agent.model.current()` 读取当前选择。用户没有指定推理强度时，它会从模型信息中读取默认值，再把结果传给 AgentLoop。测试依次使用默认设置、Max 和 Low，在模型端检查三次 Responses 请求。
+
+```ts
+assert.deepEqual(nativeEfforts, ["high", "max", "low"])
+```
+
+要亲自体验，先在当前终端设置 `DEEPSEEK_API_KEY`，再任选一条命令启动服务。打开终端打印的 `dsh web:` 签名链接。发送消息会调用真实模型，可能产生费用。
+
+```sh
+bun examples/dsh-web/Run.ts "$anchor" --no-open --port 0
+```
+
+```sh
+bun examples/dsh-web/RunNative.ts "$anchor" --no-open --port 0
+```
+
+两个 Web 示例都沿用了 DSH 的会话存储。如果独立运行 ETSC，可以用 [Session Persistence](/zh/docs/blog/session-persistence) 把原生会话保存到 JSONL 文件，并在新进程中恢复。

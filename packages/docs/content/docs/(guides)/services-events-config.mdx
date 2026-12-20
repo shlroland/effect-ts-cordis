@@ -11,7 +11,7 @@ Two application modules need Notes with independent data and configuration. This
 
 **Plugin arguments configure an implementation.** For example, fileNotesPlugin(directory) accepts a directory. A Profile factory can pass entry.config into a plugin. Validate these inputs with Schema at the boundary.
 
-**ServiceConfig reads service fragments from the mount context.** EngineContext.intercept appends fragments by service name. Plugins read their merged value through ServiceConfig.ServiceConfig. Fragments do not automatically become environment variables or factory arguments.
+**ServiceConfig reads service fragments from the mount settings.** MountSettings.intercept appends fragments by service name. Plugins read their merged value through ServiceConfig.ServiceConfig. Fragments do not automatically become environment variables or factory arguments.
 
 Applications explicitly connect these inputs. There is no implicit precedence across all three.
 
@@ -33,7 +33,7 @@ B:world!
 Both providers use the greeting key. Their results differ because each holds a separate Map and occupies a separate realm.
 
 ```ts
-import { App, EngineContext, Instance, Plugin, Registry, ServiceConfig } from "@etsc/core"
+import { App, Instance, MountSettings, Plugin, Registry, ServiceConfig } from "@etsc/core"
 import { Console, Effect, Ref, Schema, Stream } from "effect"
 import { Notes } from "../services/Notes.ts"
 
@@ -50,9 +50,9 @@ const ConfiguredNotesLive = Plugin.effect(Notes, function*() {
   })
 })
 
-const mount = Effect.fn("mountNotes")(function*(name: string, context: EngineContext.EngineContext) {
+const mount = Effect.fn("mountNotes")(function*(name: string, settings: MountSettings.MountSettings) {
   const root = yield* Effect.acquireRelease(
-    Instance.use(ConfiguredNotesLive, { name, context }),
+    Instance.use(ConfiguredNotesLive, { name, settings }),
     Instance.dispose
   )
   for (const child of yield* root.children) {
@@ -69,21 +69,21 @@ const mount = Effect.fn("mountNotes")(function*(name: string, context: EngineCon
 
 const program = Effect.scoped(Effect.gen(function*() {
   const registry = yield* Registry.Registry
-  const defaults = EngineContext.intercept(EngineContext.make(), Notes.pluginKey, { prefix: "Default:", suffix: "!" })
-  const contextA = EngineContext.intercept(
-    EngineContext.isolate(defaults, Notes.pluginKey),
+  const defaults = MountSettings.intercept(MountSettings.make(), Notes.pluginKey, { prefix: "Default:", suffix: "!" })
+  const settingsA = MountSettings.intercept(
+    MountSettings.isolate(defaults, Notes.pluginKey),
     Notes.pluginKey,
     { prefix: "A:" }
   )
-  const contextB = EngineContext.intercept(
-    EngineContext.isolate(defaults, Notes.pluginKey),
+  const settingsB = MountSettings.intercept(
+    MountSettings.isolate(defaults, Notes.pluginKey),
     Notes.pluginKey,
     { prefix: "B:" }
   )
-  yield* mount("notes-a", contextA)
-  yield* mount("notes-b", contextB)
-  const notesA = yield* registry.get(Notes, EngineContext.realmFor(contextA, Notes.pluginKey))
-  const notesB = yield* registry.get(Notes, EngineContext.realmFor(contextB, Notes.pluginKey))
+  yield* mount("notes-a", settingsA)
+  yield* mount("notes-b", settingsB)
+  const notesA = yield* registry.get(Notes, MountSettings.realmFor(settingsA, Notes.pluginKey))
+  const notesB = yield* registry.get(Notes, MountSettings.realmFor(settingsB, Notes.pluginKey))
   yield* notesA.save("greeting", "hello")
   yield* notesB.save("greeting", "world")
   yield* Console.log(yield* notesA.get("greeting"))
@@ -97,7 +97,7 @@ await Effect.runPromise(program)
 
 The first fragment is `{ prefix: "Default:", suffix: "!" }`. A adds `{ prefix: "A:" }`, producing `{ prefix: "A:", suffix: "!" }`. B does the same with its own prefix.
 
-Intercept returns a new EngineContext without modifying its input. Deriving A leaves defaults and B unchanged.
+Intercept returns new mount settings without modifying its input. Deriving A leaves defaults and B unchanged.
 
 Merging is shallow. If an earlier fragment contains `{ storage: { root: "notes", flush: true } }` and a later one contains `{ storage: { root: "other" } }`, the final storage object has no flush field.
 
@@ -107,7 +107,7 @@ Using Notes.pluginKey avoids inconsistent service names between registration and
 
 ## Isolation selects a service binding
 
-Registry identifies a binding by realm and service key. EngineContext.isolate(defaults, Notes.pluginKey) selects a new realm for Notes. Omitting the label creates a fresh Symbol on each call, so A and B do not share a binding.
+Registry identifies a binding by realm and service key. MountSettings.isolate(defaults, Notes.pluginKey) selects a new realm for Notes. Omitting the label creates a fresh Symbol on each call, so A and B do not share a binding.
 
 An explicit shared label lets multiple contexts access the same service space. It does not permit multiple providers in one binding: duplicate registration rules still apply. Typically, mount one provider and direct multiple consumers to its realm.
 
@@ -117,12 +117,12 @@ Providers and consumers must select the same Notes realm. A consumer mounted wit
 
 ## Read a service in a specific realm
 
-Direct Registry reads pass EngineContext.realmFor(context, Notes.pluginKey). Registry.get does not infer a realm from a mount context. Omitting it selects the default realm.
+Direct Registry reads pass MountSettings.realmFor(settings, Notes.pluginKey). Registry.get does not infer a realm from mount settings. Omitting it selects the default realm.
 
-When mounting with `Instance.use`, wait for the children to become Active before reading and run `Instance.dispose` on exit. See [why both plugins share a Registry](/docs/blog/realms).
+When mounting with `Instance.use`, wait for the children to become Active before reading and run `Instance.dispose` on exit. See [how MountSettings handles configuration inheritance and service isolation](/docs/blog/realms).
 
 ## Configuration changes do not automatically reload plugins
 
-Intercept and isolate create mount-context snapshots. Creating another context does not change an existing instance. Apply new settings through remounting or the loader's reload mechanism. Reinitialization also recreates the example's memory state.
+Intercept and isolate create mount settings snapshots. Creating new settings does not change an existing instance. Apply new settings through remounting or the loader's reload mechanism. Reinitialization also recreates the example's memory state.
 
 Continue with [Profile loading and hot reload](/docs/profile) to move configuration into files and observe plugin replacement.

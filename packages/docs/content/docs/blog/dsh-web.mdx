@@ -1,0 +1,115 @@
+---
+title: How can one DSH Web interface run two different Agents?
+description: Follow a reply from its first visible text to the history shown after a reload, and see how the official Web App connects to ETSC AgentLoop.
+---
+
+You send a message. Half a sentence appears while the model is still generating. After the answer finishes, you reload the page and see the full reply again. Who delivered the first fragment? Where did the page find the complete message after reload?
+
+Both Web launchers in this repository open the official DeepSeek Harness interface. Keeping the frontend and DSH Session storage in place while switching the Agent lets us examine the two responsibilities separately.
+
+| Launcher | Conversation runtime | Behavior under test |
+| --- | --- | --- |
+| [Run.ts](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/Run.ts) | Official DSH Agent with the Minimal preset | Shell execution through Messages, visible reply, and history after reload |
+| [RunNative.ts](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/RunNative.ts) | ETSC [AgentLoop](/docs/blog/agent-loop) | Streaming text through Responses, follow-up after reload, and reasoning effort selection |
+
+## Run both experiments from one installation
+
+Install the repository dependencies and make sure Google Chrome is available. From the repository root, install the official bundles and browser test dependency in a temporary directory. Both experiments use a local simulated model, a temporary workspace, and an isolated `DSH_HOME`. No model credentials are needed.
+
+```sh
+web_dir="$(mktemp -d)"
+cp examples/dsh-web/install/package.json "$web_dir/"
+cp -R examples/dsh-sdk-minimal/install/patches "$web_dir/"
+bun install --linker hoisted --cwd "$web_dir"
+(cd "$web_dir" && bun add --linker hoisted --exact playwright-core@1.61.1)
+anchor="$web_dir/package.json"
+bun test/compat/dsh/web.ts "$anchor"
+bun test/compat/dsh/web.ts "$anchor" --native
+```
+
+The [manifest](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/install/package.json) pins version `0.2.3-alpha.4` and references the subprocess patch from [SDK Minimal](/docs/blog/dsh-sdk). On macOS the patch lets Bun start a persistent shell using its native PTY. The [browser test](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/compat/dsh/web.ts) opens the signed link printed by the launcher, fills the official composer, and clicks Send.
+
+## Why does Web need the official Loader?
+
+[AppBoot](/docs/blog/app-boot) mounts the Profile before the browser opens. At that point the host has no way to know which Sessions the user will create. When the user starts a conversation, DSH still needs to mount the plugins in the Agent preset. That explains an option shared by both launchers.
+
+```ts
+useDshLoader: true,
+requiredServices: ["webStartup", "webServer", "webApp", "clientModules"]
+```
+
+This excerpt comes from the default launcher. The four services are startup checks. [mountDshLoader](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/app-boot/src/DshBoot.ts#L36-L64) loads the official Loader from the external installation so it can create plugin trees at runtime. Its `entries()` enumerates entries mounted by ETSC followed by those managed by the official Loader.
+
+The [Web Profile](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/profile/cordis.patch.yml) selects the `minimal` preset, uses the browser directory picker, and disables PTC and HMR. It also omits the model settings panel and onboarding dialog because they require writable DSH configuration. The chat window still offers a reasoning effort menu.
+
+## How does the default path verify tool execution?
+
+The local model requests a shell call through `/v1/messages`. On Bash, the command passes two separate strings to `printf`.
+
+```sh
+printf '%s%s\n' etsc-web- pty-ready
+```
+
+The output joins the fragments into `etsc-web-pty-ready`. Even if the next model request repeats the original command, the command alone cannot match the complete marker. The test checks the subsequent request for a `tool_result` with the expected call ID and for the joined marker. The simulated service uses that evidence to choose a success or failure reply. The browser must still find the success reply after reload.
+
+## How does ETSC take over the turn?
+
+The native launcher adds a [patch](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/native.patch.yml) that disables the DSH `agent-loop` and inserts `etsc-web-agent`. The launcher's `catalog` maps this name to [nativeWebRuntime](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/mixed-runtime/WebRuntime.ts) and adds `etscWebAgent` to the required services.
+
+The plugin receives the DSH Agent Registry and Session storage alongside ETSC's SessionManager, AgentLoop, and model service. It passes these dependencies to [webAgentFactory](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/mixed-runtime/WebAgent.ts#L198-L303) and registers the factory with DSH. The following code ties the registration to the plugin lifetime.
+
+```ts
+yield* Effect.acquireRelease(
+  Effect.sync(() => registry.setFactory(factory)),
+  (dispose) =>
+    Effect.promise(async () => {
+      await dispose()
+      await factory.dispose()
+    })
+)
+```
+
+The factory calls `dataService.create` for a new Session and `dataService.open` with the same Session ID on restore. Both paths return an Agent that implements the DSH interface. On plugin unload, cleanup removes the registration before disposing the instances owned by the factory.
+
+The native example accepts one text prompt at a time, has an empty tool registry, and sets `maxSteps` to 1. The shell experiment belongs to the default path. For tools in a native loop, see [Mixed runtime](/docs/blog/mixed-runtime).
+
+## How does a reply reach both the page and the history?
+
+[submit](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/mixed-runtime/WebAgent.ts#L76-L193) extracts text from the DSH message, calls `sessions.resume` with the same Session ID, and passes a custom `append` to `loop.runTurn`. Output takes two paths.
+
+**Live updates** arrive through `withOutput`. The adapter turns text changes into `text-delta` chunks and emits frames through `agent/assistant-stream` with an `attemptId` and an ordered index. An `AssistantStreamAccumulator` records the stream at the same time.
+
+**History after reload** comes from the DSH Session. On the `assistant` event, the adapter writes the full content and stream snapshot to `assistant/message` and saves the returned sequence number. The final stream frame uses that number to identify the committed message. Without a message sequence number, the frame reports `abandoned`.
+
+How can we prove the page saw text before the model finished? The simulated `/responses` endpoint sends half the reply and pauses. The test lets it continue only after the first part appears on the page.
+
+```ts
+await page.getByText(nativePrefix, { exact: true }).waitFor()
+finishNativeReply.resolve()
+const rendered = page.locator("p").filter({ hasText: nativePrefix + nativeTail })
+await rendered.waitFor()
+await page.reload()
+await rendered.waitFor()
+```
+
+If the page waited for the complete turn before rendering, the first line would time out. After reload, the test sends a follow-up and checks the next model request for the opening of the previous reply. This verifies page reload and context continuity while the server process stays alive.
+
+## Does the model menu affect the next request?
+
+At submission time the adapter reads the selection with `agent.model.current()`. If the user has not selected an effort, it looks up the model default and passes the result to AgentLoop. The test uses the default, then Max and Low, and checks three Responses requests at the model endpoint.
+
+```ts
+assert.deepEqual(nativeEfforts, ["high", "max", "low"])
+```
+
+To try either path, set `DEEPSEEK_API_KEY` in your shell and run one of the commands below. Open the signed link printed after `dsh web:`. Sending messages calls a live model and can incur charges.
+
+```sh
+bun examples/dsh-web/Run.ts "$anchor" --no-open --port 0
+```
+
+```sh
+bun examples/dsh-web/RunNative.ts "$anchor" --no-open --port 0
+```
+
+Both Web examples use DSH Session storage. For a standalone ETSC application, see how [Session Persistence](/docs/blog/session-persistence) saves native Sessions to JSONL and reopens them in a new process.

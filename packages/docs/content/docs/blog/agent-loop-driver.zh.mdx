@@ -1,0 +1,107 @@
+---
+title: AgentLoopDriver 和 Inbox 如何处理排队、插话与中断？
+description: 让模型暂停在第一步，观察后提交的指令为什么先执行，两个提交为什么共享一次回复，以及取消当前轮后谁来继续处理队列。
+---
+
+Agent 正在写草稿。你先安排它写完后发布，又临时补了一句“短一点”。如果所有消息都严格按到达顺序执行，Agent 就会先发布，再缩短草稿。
+
+这两条消息的差别在于**哪一轮应该处理它**。发布是下一项任务，缩短草稿是对当前任务的修正。ETSC 在消息进入 Inbox 时记录这个选择，再由 AgentLoopDriver 决定何时把消息交给 AgentLoop。
+
+## 让模型停在第一步
+
+在仓库根目录运行下面的实验。它使用本地回声模型，无需 API Key。模型每次只回显请求中的最后一条用户输入，方便观察执行顺序。
+
+```sh
+bun examples/agent-loop-driver/Run.ts
+```
+
+```text
+Model inputs: draft -> shorten -> publish
+Replies: reply to shorten | reply to shorten | reply to publish
+After cancellation: reply to continue
+```
+
+示例用两个 Effect `Deferred` 控制第一步。模型看到 `draft` 时完成 `entered`，然后等到 `release` 才返回文本。这样可以确定下面几次操作都发生在同一次请求期间。
+
+```ts
+const first = yield* agent.submit("draft")
+yield* Deferred.await(entered)
+const queued = yield* agent.submit("review")
+assert.ok(yield* agent.inbox.update(queued.id, "publish"))
+const steering = yield* agent.steer("shorten")
+const withdrawn = yield* agent.submit("discard")
+yield* agent.inbox.remove(withdrawn.id)
+assert.equal((yield* Effect.flip(withdrawn.await))._tag, "AgentError")
+yield* Deferred.succeed(release, undefined)
+```
+
+第一步发出去的内容仍然是 `draft`。这段时间里，`review` 被改成了 `publish`，`discard` 被撤回。队列里只剩两条消息。
+
+| 进入顺序 | 消息 | 目标 | 何时领取 |
+| --- | --- | --- | --- |
+| 1 | `publish` | `next-turn` | 当前轮结束，驱动器启动下一轮时 |
+| 2 | `shorten` | `next-step` | 当前步骤结束，循环准备下一次模型请求时 |
+
+所以模型先收到 `shorten`。队列保留了到达顺序，两次领取选择的目标不同。
+
+## Inbox 为什么只给队列留一个位置？
+
+打开 [Inbox.ts](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Inbox.ts) 会看到两个看似矛盾的声明。
+
+```ts
+const pending = yield* Ref.make<ReadonlyArray<PendingMessage>>([])
+const wakeup = yield* Queue.dropping<void>(1)
+```
+
+消息存放在 `pending` 数组中。容量为 1 的 `wakeup` 只传递“状态可能有变化”这个通知。即使编辑、插话和撤回连续发生，驱动器醒来后也只需要读一次最新状态。合并唤醒通知不会丢掉输入。
+
+`claim` 用一次 `Ref.modify` 选出符合目标的消息，同时从数组移除它们。启动下一轮时只取一条 `next-turn`，接收插话时则一次取走所有 `next-step`。已经领取的消息无法再编辑，`inbox.update` 会返回 `false`。如果通过 `move` 改变目标，消息会移到数组末尾，保留原来的 ID。
+
+## 为什么还需要一个 Semaphore？
+
+单次 `Ref.modify` 可以保证一条消息只被领取一次。驱动器还要记住谁在等回复，以及当前运行的是哪一轮。假设刚把消息加入数组，驱动器就取走它，而提交者还没来得及登记回复句柄，结果该发给谁？
+
+[提交逻辑](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoopDriver.ts#L85-L115)用一个只有一份许可的 `Semaphore` 协调这些操作。每次提交都会创建一个保存结果的 `Deferred`。驱动器把消息加入 Inbox，按 ID 保存回复句柄和提交时的 Effect Context，再发布状态。领取消息和更新活跃轮次也要取得同一份许可。
+
+这份许可只保护调度状态。驱动器在许可之外等待模型所在的 Fiber，因此请求进行期间仍能接收编辑和插话。界面可以订阅 `agent.observeState`，从同一份快照读取 `inbox` 和 `activeTurn`，避免把两个时刻的状态拼在一起。
+
+## 为什么前两个提交拿到了同一句回复？
+
+第一步结束时，模型已经返回了 `reply to draft`。如果这一步还有后续预算，[AgentLoop.runSteps](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts#L254-L272) 会在返回最终文本前调用 `takeSteering`。此时有一条 `shorten` 等待领取，于是循环把它追加成用户消息，再执行一步。已经发出的第一步请求不会被改写。
+
+[驱动器](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoopDriver.ts#L133-L206)把领取到的插话回复句柄加入当前轮的 `replies`。本轮结束后，所有已加入的句柄都会收到同一个执行结果。于是 `first.await` 和 `steering.await` 都得到 `reply to shorten`。随后才轮到 `queued.await`，它得到下一轮的 `reply to publish`。
+
+这里有两个时间边界。
+
+- 如果当前步骤准备结束整轮，且没有插话等待领取，驱动器会在检查队列的同时关闭插话入口。此后调用 `steer` 会直接得到 `AgentError`。
+- 如果在最后一个允许的步骤中提交插话，`steer` 可能已经返回句柄，但 `maxSteps` 不允许再发请求。轮次结束时，驱动器会让未领取的插话以 `AgentError` 失败，避免它悄悄进入下一轮。
+
+## 停止等待和停止执行有什么区别？
+
+实验最后让模型在 `wait` 请求中一直等待，排入 `continue` 后取消当前轮。
+
+```ts
+const waiting = yield* agent.submit("wait")
+yield* Deferred.await(blocked)
+const id = yield* agent.activeTurn
+assert.ok(id)
+const next = yield* agent.submit("continue")
+assert.equal(yield* agent.cancelTurn(id), true)
+assert.ok(Exit.isFailure(yield* Effect.exit(waiting.await)))
+assert.equal(yield* agent.cancelTurn(id), false)
+const reply = yield* next.await
+assert.equal(reply, "reply to continue")
+```
+
+[驱动器取消逻辑](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoopDriver.ts#L117-L132)先停止接收插话，中断该轮的 Fiber，再等待驱动器完成本轮的结果分发。第二次使用旧 ID 时返回 `false`，即使下一轮已经开始，迟到的取消请求也不会误停它。
+
+选择 [Agent API](/zh/docs/api/agents) 时，可以按调用方想控制的范围来区分。
+
+| 操作 | 影响范围 |
+| --- | --- |
+| 中断等待 `submission.await` 的 Fiber | 这个等待者退出，提交仍由驱动器处理。 |
+| `agent.inbox.remove(id)` | 撤回尚未领取的消息，对应的等待者收到 `AgentError`。 |
+| 中断执行 `agent.send(text)` 的 Fiber | 消息还在排队时撤回它，已进入活跃轮次时中断该轮。 |
+| `agent.cancelTurn(turnId)` | 只中断 ID 匹配的活跃轮次，其他排队任务仍可继续。 |
+
+中断能阻止当前轮继续运行，已经完成的外部写入仍可能保留。若工具刚执行完模型流就断开，能否安全重发请求？下一篇看 [AgentLoop 如何判断重试条件](/zh/docs/blog/agent-loop)。

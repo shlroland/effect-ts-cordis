@@ -7,7 +7,7 @@ Keep the DeepSeek Responses integration and `uppercase` tool from [Quick start](
 
 ## Prepare the project
 
-Use the dependencies and `.env` from Quick Start. Create these files in the same directory. Run the new entry point instead of the original `index.ts`.
+Keep the model settings from Quick Start. This guide uses the workspace version of `@etsc/core` 2.x. Run `bun install --frozen-lockfile` at the repository root, set `DEEPSEEK_API_KEY`, then enter `examples/quickstart/plugins`. The service syntax here is `Plugin.service("key")<Shape>()`, which differs from the standalone 1.x setup.
 
 ```text
 .env
@@ -24,12 +24,12 @@ Run.ts
 
 ```ts title="Model.ts"
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai"
-import { Llm } from "@etsc/agent-runtime"
+import { Llm, Model as RuntimeModel } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Config, Effect } from "effect"
 import { FetchHttpClient } from "effect/http"
 
-export const Model = Plugin.service<{ readonly provider: string; readonly model: string }>("example/model")
+export const Model = Plugin.service("example/model")<{ readonly model: RuntimeModel.Ref }>()
 
 export const ModelLive = Plugin.effect(Model, function*() {
   const llm = yield* Llm
@@ -37,12 +37,13 @@ export const ModelLive = Plugin.effect(Model, function*() {
   const apiUrl = yield* Config.String("DEEPSEEK_BASE_URL").pipe(Config.withDefault("https://api.deepseek.com"))
   const model = yield* Config.String("DEEPSEEK_MODEL").pipe(Config.withDefault("deepseek-flash"))
   const client = yield* OpenAiClient.make({ apiKey, apiUrl }).pipe(Effect.provide(FetchHttpClient.layer))
-  yield* llm.registerProvider("deepseek", (model) =>
+  const ref = RuntimeModel.make({ providerId: "deepseek", id: model })
+  yield* llm.registerProvider(ref.providerId, (model) =>
     OpenAiLanguageModel.make({
       model,
       config: { store: false, reasoningModel: false, reasoning: { effort: "none" } }
     }).pipe(Effect.provideService(OpenAiClient.OpenAiClient, client)))
-  return { provider: "deepseek", model }
+  return { model: ref }
 }).pipe(Plugin.requires([Llm]))
 ```
 
@@ -60,7 +61,7 @@ import { Tools } from "@etsc/agent-runtime"
 import { Plugin } from "@etsc/core"
 import { Console, Effect, Schema } from "effect"
 
-export const Uppercase = Plugin.service<{ readonly name: string }>("example/uppercase")
+export const Uppercase = Plugin.service("example/uppercase")<{ readonly name: string }>()
 
 export const UppercaseLive = Plugin.effect(Uppercase, function*() {
   const tools = yield* Tools
@@ -92,7 +93,7 @@ import { Plugin } from "@etsc/core"
 import { Model } from "./Model.ts"
 import { Uppercase } from "./Uppercase.ts"
 
-export const Application = Plugin.service<{ readonly agent: Agent; readonly toolName: string }>("example/application")
+export const Application = Plugin.service("example/application")<{ readonly agent: Agent; readonly toolName: string }>()
 
 export const ApplicationLive = Plugin.effect(Application, function*() {
   const agents = yield* Agents
@@ -159,3 +160,20 @@ Reply wording and call counts depend on the real model. The tool log and `tool-r
 When the outer Scope closes, plugins release their owned resources, including the agent and provider and tool registrations. Consumers finish unloading before their dependencies are released. Each later activation gets a new Scope; splitting code into files does not change resource ownership.
 
 Continue with [Services and dependencies](/docs/services) and [Instance lifecycle](/docs/lifecycle).
+
+Design notes · [What makes a plugin composable?](/docs/blog/plugin)
+
+## Infer requirements with Bun
+
+The examples above declare dependencies explicitly through `@etsc/core`. Importing `Plugin` from `@etsc/bun-plugin/auto` lets the Bun plugin read TypeScript types and record required services without running the initializer. Use `Plugin.requires` for services that only gate startup and are never read.
+
+Run `bun examples/plugin-gen-demo.ts` from the repository root for a complete example. Other workspace apps need `@etsc/bun-plugin` and TypeScript 6 as dev dependencies. Configure the preload in the working directory's `bunfig.toml`.
+
+```toml
+preload = ["@etsc/bun-plugin"]
+
+[test]
+preload = ["@etsc/bun-plugin"]
+```
+
+How does the [Bun plugin](/docs/blog/bun-plugin) infer requirements from types?

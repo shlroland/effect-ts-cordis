@@ -1,0 +1,102 @@
+---
+title: AppBoot 如何判断应用已经就绪？
+description: 跟踪从 Profile 到根实例的启动流程，用三次启动验证必需服务、提前退出和资源释放的时序。
+---
+
+假设一个 Agent 应用启动了两个插件。第一个已经打开连接，第二个还在等存储服务。此时能接收用户消息吗？如果启动最终失败，谁来关闭第一个插件打开的连接？
+
+[Loader](/zh/docs/blog/loader-profile) 负责把配置里的条目挂载到运行时。应用入口还需要决定哪些服务缺一不可、什么时候通知插件开始工作，以及启动失败时哪些资源应该释放。我们从 `@etsc/app-boot` 的三次启动看这些决定。
+
+## 同一个插件，三种启动结果
+
+在仓库根目录运行实验。示例使用临时目录生成一个 DSH Profile 和一个小型 Cordis 插件，无需模型密钥。插件把启动、就绪和释放事件追加到文件，宿主在不同时间读取这个文件。
+
+```sh
+bun examples/app-boot.ts
+```
+
+```text
+Ready: exit 0 | still mounted
+Scope closed: released
+missing DshStartupError | already released
+early DshStartupExit | already released
+```
+
+插件始终提供 `probe` 服务。正常情况下，它等应用就绪后请求以状态码 0 退出。在 `early` 模式下，它在初始化期间就请求退出。
+
+```ts
+ctx.effect(() => () => record("released"))
+ctx.provide("probe", { mode })
+ctx.effect(() => appReady.onReady(() => {
+  record("ready")
+  appExit(0)
+}))
+if (mode === "early") appExit(23)
+```
+
+| 场景 | 启动条件 | 调用方观察到的结果 |
+| --- | --- | --- |
+| `ready` | 只要求 `probe` | 就绪回调运行，宿主读到退出码 0。此时插件仍然挂载。 |
+| `missing` | 额外要求不存在的 `storage` | 收到 `DshStartupError` 时插件已经释放，就绪回调没有运行。 |
+| `early` | 挂载期间调用 `appExit(23)` | 收到带退出码 23 的 `DshStartupExit`，插件已经释放。 |
+
+后两次实验都在调用方的 Scope 仍然打开时检查了 `["started", "released"]`。这排除了进程结束或整个宿主退出才清理资源的可能。
+
+## 从 Profile 到根实例
+
+[boot](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/index.ts) 默认走 TOML 路径。它解析 `profileDir`，默认以目录下的 `package.json` 为 `installAnchor` 查找已安装的包，读取 `profile.toml`，再把条目和包目录交给 `loadProfile`。如果配置目录和安装依赖的目录不同，可以显式指定 `installAnchor`。
+
+传入 `format: "dsh"` 或直接调用 [bootDsh](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/DshBoot.ts#L65-L98)，入口会读取 DSH 的 YAML、补丁和额外覆盖文件。若有 bundle 被跳过，它会在挂载前返回 `DshStartupError`，避免基于不完整的配置继续启动。
+
+两条路径最终都进入 [mountAll](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L961-L1012)。这里有三个关键步骤。
+
+1. 创建 Registry、事件中心、日志服务和根 [Instance](/zh/docs/blog/instance)。根实例通过 `Effect.acquireRelease` 登记卸载操作。
+2. 用 `Cordis.Context.from` 为同一个宿主创建[兼容入口](/zh/docs/blog/bridge)。DSH 路径在挂载业务插件之前提供 `profileContext`、`cmdlineArgs`、`appReady` 和 `appExit` 等服务。
+3. 挂载配置中的条目，再检查各插件节点的激活结果。两条启动路径都会把找不到实现的条目报告为 `UnknownProfilePlugins`。
+
+## 为什么加载成功后仍可能有 Pending 插件？
+
+[激活检查](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/loader/src/Load.ts#L198-L237)允许插件等待尚未出现的依赖。一个已经给出等待原因的 `Pending` 实例，在短暂等待后仍可保留。将来服务出现时，实例可以继续激活。如果每个插件都必须先变成 `Active`，缺少一个可选功能的依赖就可能阻止整个应用启动。
+
+对真正必须存在的能力，DSH 入口提供了更明确的检查。实验里的 `missing` 场景使用 `requiredServices: ["probe", "storage"]`。[启动检查](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/DshBoot.ts#L123-L147) 通过 `launched.cordis.get` 逐个查找这些服务，同时汇总 `profileLoad.failed` 中的错误。即使 `probe` 已能调用，只要找不到 `storage`，就不会发布就绪信号。
+
+这个选项只属于 DSH 启动路径。使用默认 TOML 入口时，应用可以在对外接收请求之前，通过 `loaded.launched.registry.get(...)` 检查必需的服务。服务已注册也无法证明远端数据库或模型接口此刻可用，需要时还应执行相应的业务检查。
+
+## 就绪和退出为什么要分成两个信号？
+
+[bootDsh](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/DshBoot.ts#L91-L166) 创建两个 Effect `Deferred`。一个告诉插件应用何时就绪，另一个把插件请求的退出码交给宿主。
+
+- `ready` 成功后，`appReady.onReady` 注册的回调才会被调度。默认的 `ctx.loader.await()` 也等待这个信号。启动失败时，等待会被拒绝，成功回调不会执行。
+- `exit` 记录第一次 `appExit(code)` 提交的退出码。启动期间，`Effect.raceFirst` 同时等待挂载完成和退出请求。挂载先返回时，入口还会在通知就绪前再检查一次是否已有退出请求。
+
+这里有个容易写出的循环等待。如果插件在 `apply` 里直接等待 `ctx.loader.await()` 才返回，宿主可能正在等这个插件完成激活。把需要等全局就绪的工作放入 `onReady`，让初始化先返回。示例用 `ctx.effect` 接管监听器的取消函数，插件卸载时可以撤销订阅。
+
+## 收到退出码时，谁负责关闭应用？
+
+正常启动后，实验在一个内层 `Effect.scoped` 中执行以下检查。
+
+```ts
+const profile = yield* bootDsh(options)
+const code = yield* profile.awaitExit.pipe(Effect.timeout("5 seconds"))
+assert.equal(code, 0)
+assert.deepEqual(yield* events, ["started", "ready"])
+```
+
+此时还没有 `released`。退出码只是插件发给宿主的请求，宿主可以先完成收尾。离开内层 Scope 后，示例才读到第三条事件 `released`。这里的五秒超时是实验给等待设置的上限。
+
+失败路径为什么更早释放？[inStartupScope](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/app-boot/src/Startup.ts) 在调用方 Scope 下面单独创建了一个启动 Scope。以下是 `Effect.uninterruptibleMask` 内部的关键代码。
+
+```ts
+const parent = yield* Effect.scope
+const scope = yield* Scope.fork(parent)
+return yield* restore(startup).pipe(
+  Scope.provide(scope),
+  Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void)
+)
+```
+
+`restore(startup)` 允许启动工作被中断。失败或中断时，`onExit` 等待子 Scope 关闭，再将结果交还宿主。成功时子 Scope 继续跟随父 Scope，已经挂载的插件可以继续工作。
+
+这就是为什么宿主可以捕获一次启动错误、修正配置后重新启动，同时保留自己管理的其他资源。若应用已经启动，只想替换其中一个插件，则可以回到 [Profile 重载](/zh/docs/blog/loader-profile) 和 [ModuleCache](/zh/docs/blog/module-cache) 的流程。
+
+接下来用 [DSH Headless](/zh/docs/blog/dsh-headless) 看官方插件如何处理提前退出和正常完成。

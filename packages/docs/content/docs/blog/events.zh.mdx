@@ -1,0 +1,96 @@
+---
+title: Events：如何实现插件间的事件通信
+description: 从监听器注册到事件分发，用两个实验解释为什么取消订阅后，回调仍可能执行。
+---
+
+笔记插件保存成功，发出 `note/saved`。审计插件订阅这个事件，把笔记的键写进日志。现在你卸载了审计插件，检查事件中心，监听器数量已经是 0。日志里却又多了一条记录。
+
+是清理动作漏执行了吗？先看这条通知走到了哪一步。**回调开始前会再次检查订阅是否有效。已经启动的独立任务则可以继续执行。**
+
+## 两个插件怎样找到彼此
+
+如果笔记插件需要等待审计服务就绪，直接[声明服务依赖](/zh/docs/services)就能表达这个要求。如果保存功能可以独立工作，审计、索引和界面刷新只是按需接入的功能，就可以让它们订阅同一个事件。
+
+[挂载插件图](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Instance/internal/use.ts#L44-L65)时，`Instance.use` 复用传入的事件中心，或创建一个新中心。运行时把它提供给图中的各个节点。两个插件分别调用 `yield* Events.as<NoteEvents>()`，拿到的是同一个中心的类型化视图。若各自调用 `Events.make()`，即使事件名相同，订阅也不会相遇。
+
+事件表用 `payload` 和 `error` 约束载荷与预期错误。`Events.as` 只调整 TypeScript 看到的类型，不校验运行时输入。
+
+## 一张表，两个阶段
+
+[事件中心](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Events/internal/core.ts#L125-L181)用 `Ref` 持有一张 `HashMap`，每个事件名对应一组有序的注册项。
+
+```ts
+interface Entry {
+  readonly id: symbol
+  readonly run: Handler
+  readonly accepts: (payload: unknown) => boolean
+}
+```
+
+`on` 为每次注册生成独立的 `id`，把处理函数放进 `run`，并通过 `accepts` 检查过滤条件。默认追加到队尾，`prepend` 放到队首。[Scope](/zh/docs/blog/scope) 关闭时，清理动作按 ID 删除这一项。即使同一个函数注册了两次，也能分别移除。
+
+触发事件时，`matching` 先读取当前表，按事件名和载荷筛出一个数组。随后分发方法处理这份数组。接下来的两个实验分别改变这两个阶段之间、以及回调启动之后的注册状态。
+
+## 实验一：轮到我之前，订阅已经被移除了
+
+在仓库根目录运行。示例使用真实的 ETSC 事件中心，无需模型密钥。
+
+```sh
+bun examples/quickstart/event-dispatch/Run.ts
+```
+
+```text
+Serial: close:first
+After close: 0 listeners
+Detached handler completed: third
+```
+
+第一行只有 `close:first`，没有 `audit:first`。下面是示例里控制顺序的部分。第一个监听器只运行一次，它关闭第二个监听器所属的子 Scope。
+
+```ts
+const audit = yield* Scope.fork(yield* Effect.scope)
+yield* events.on("note/saved", (key) =>
+  Effect.gen(function*() {
+    trace.push("close:" + key)
+    yield* Scope.close(audit, Exit.void)
+  }), { once: true })
+yield* events.on("note/saved", (key) =>
+  Effect.sync(() => {
+    trace.push("audit:" + key)
+  })).pipe(Effect.provideService(Scope.Scope, audit))
+
+yield* events.serial("note/saved", "first")
+yield* events.serial("note/saved", "second")
+```
+
+第一次分发时，两个监听器都匹配。第一个监听器通过 `once` 移除自己，再关闭 `audit`。清理动作先把第二个注册项的 `active` 设为 `false`，再从表中删除它。
+
+分发数组仍持有第二项，但 `run` 在执行时会再次检查 `active` 和 `called`。这一项已经失效，所以跳过回调。第二次分发重新查询注册表，两项都已移除。
+
+## 实验二：监听器归零后，任务还活着
+
+第二个实验只注册一个监听器。它收到 `third` 后先发送 `started` 信号，等待 `resume`，最后把笔记键交给 `finished`。三个信号都用 Effect 的 `Deferred` 实现。
+
+1. 发布方用 `emit` 发出通知，等到 `started`，确认监听器已开始执行。
+2. 退出注册 Scope，检查匹配数量为 0，同时确认 `finished` 还未完成。
+3. 发出 `resume`，等待 `finished`，读到 `third`。
+
+[emit 的实现](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Events/internal/core.ts#L174-L183)用 `Effect.forkDetach` 启动独立的 Fiber。移除订阅不会中断这个 Fiber。若插件退出时必须停止后台工作，可以在激活期取得 Scope，用 `Effect.forkIn` 把需要管理的任务绑定到它。若发布者需要确认处理完成，则应选择会等待的触发方式。
+
+## 为什么同一张表需要五种触发方式
+
+分发方法决定调用方要等到什么时候，以及监听器的返回值能否改变后续流程。[原生实现](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/core/src/engine/Events/internal/core.ts#L174-L258)共用 `matching`，之后采用不同的控制流。
+
+| 方法 | 实现与结果 |
+| --- | --- |
+| `emit` | 分别启动独立任务，不等待结束。监听器的类型化失败不会传给发布者。 |
+| `parallel` | `Effect.forEach` 使用无界并发，成功时等全部完成。失败会中断仍在执行的其他监听器。 |
+| `serial` | 并发度为 1。依次等待，忽略成功值，失败则停止。 |
+| `bail` | 顺序检查成功值。跳过 `undefined`、`null`、`false`，首个其余值包装成 `Option.some` 返回，包括 `0` 和空字符串。 |
+| `waterfall` | 把剩余流程封装成 `next` 交给当前监听器。可以跳过后续操作，也可以修改下游结果。重复调用 `next` 会产生缺陷。 |
+
+在 ETSC 自己的运行时里，[工具执行前检查](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/agent-runtime/src/Tools.ts#L328-L336)使用 `serial`。只读插件要阻止写入，必须让检查失败。成功返回 `false` 仍会继续执行。若这里使用 `emit`，工具可能在权限检查完成之前就写入数据。
+
+[模型请求出错时](https://github.com/shlroland/effect-ts-cordis/blob/92465492a23df5942413b2c5aff0450672c7eab9/packages/agent-runtime/src/AgentLoop.ts#L185-L196)，`AgentLoop` 用 `bail` 查找处理意见。第一个有效返回值决定是否继续询问其他插件，循环再检查结果是否为 `"retry"`。这时一个插件给出明确意见就足够了。
+
+完整的插件注册示例与 Cordis 同名方法的区别见[事件与插件通信](/zh/docs/events)。要看消费者和提供者如何协调清理，继续阅读[插件卸载顺序](/zh/docs/blog/unload)。

@@ -1,0 +1,86 @@
+---
+title: How does context compaction shorten a request while preserving history?
+description: Trace three turns through automatic compaction, calculate the input budget, locate the last record covered by the summary and reopen the JSONL log.
+---
+
+In the first turn, we give an agent a long design draft and settle on SQLite. In the second, we add a constraint. The database must stay on the local machine. In the third, we type just `Continue`, yet the request no longer fits in the model’s context window.
+
+Dropping the first turn would lose the database choice. Replacing the draft in the log would prevent the user from reviewing it later. [Session](/docs/blog/session) already separates these two reads. The user can inspect the conversation on the current branch through `history`. [AgentLoop builds requests](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/AgentLoop.ts#L70-L100) from `contextHistory`. Compaction takes advantage of that distinction.
+
+## Inspect the model input
+
+Run the example from the repository root. It needs no API key.
+
+```sh
+bun examples/context-compaction/Run.ts
+```
+
+```text
+Chat input: summary + recent turn + Continue
+Reopened: 1 summary, 6 history messages, 5 context messages
+```
+
+A local model simulates two operations. When generating a summary, it checks that it received the first draft without the second turn’s local storage constraint. It returns the fixed text `Decision: SQLite.` When streaming a chat response, it checks for the summary, the constraint and `Continue`, and verifies that the draft is gone. This tests which messages the runtime selects and replaces. A real model’s ability to preserve decisions needs separate evaluation.
+
+## Why does the third turn trigger compaction?
+
+The example mounts `contextCompactionPlugin` alongside the agent runtime and JSONL storage. The plugin depends on `Llm` and subscribes to [AgentLoop events](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/context-compaction/src/ContextCompaction.ts#L268-L314) when configured with `automatic`. The application chooses the summarizer and its budget. The loop exposes the current request and a way to rebuild it.
+
+```ts
+contextCompactionPlugin({
+  provider: "local",
+  model: "summary",
+  summaryWindow: 8000,
+  summaryOutputReserve: 300,
+  keepRecentTurns: 1,
+  automatic: { contextWindow: 3000, outputReserve: 300 }
+})
+```
+
+The chat model needs room for its reply. The summary model needs room for its own output. The [budget calculation](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/agent-runtime/src/ContextBudget.ts#L26-L48) reserves another 5% of each window by default, rounded up.
+
+| Request | Window | Output reserve | Safety margin | Available input |
+| --- | ---: | ---: | ---: | ---: |
+| Chat | 3000 | 300 | 150 | 2550 |
+| Summary | 8000 | 300 | 400 | 7300 |
+
+Before each step, the plugin estimates the size of the serialized prompt and tool definitions. This example has no recorded model usage to reuse. The [default estimator](https://github.com/shlroland/effect-ts-cordis/blob/60ac5cfe699e435e0ba7562484ac28052a828c12/packages/token-meter/src/TokenMeter.ts#L50-L75) divides the UTF-8 byte count by four and rounds up to estimate tokens. Actual token counts vary by model. When registering the plugin in code, you can supply a custom `estimate` function.
+
+The plugin attempts compaction when the estimate **exceeds 90% of the available input**. Here the threshold is `2550 × 0.9 = 2295`. The first turn alone contains 2000 repetitions of `"draft "`, or 12000 bytes, an estimated 3000 tokens. The third turn adds only one word, but the request still carries the previous conversation.
+
+The example appends the first two turns directly to the session and calls `agent.send("Continue")` for the third. This prevents an earlier budget check from changing the experiment.
+
+## Where can the summary end?
+
+Cutting by message count could leave a tool result without its call. The plugin locates `turn-ended` records and chooses a boundary between turns. At commit time, Session also checks that the boundary has no outstanding tool calls.
+
+| Sequence | Log entries | Treatment before the third request |
+| --- | --- | --- |
+| 0–3 | Start, draft, assistant reply, end | Send to the summarizer |
+| 4–7 | Start, local storage constraint, assistant reply, end | Keep the original exchange |
+| 8–9 | Start, `Continue` | Keep the current input because the turn is still open |
+
+With `keepRecentTurns: 1`, the latest ended turn stays intact. The summary’s `coversThrough` is **3**, inclusive. The open turn does not count against the retention setting. With just one ended turn, there would be no older prefix to summarize and the plugin would return `no-eligible-prefix`.
+
+The [summarization code](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/context-compaction/src/ContextCompaction.ts#L158-L250) also calculates how long the summary can be. It rebuilds a request with the system messages, tools, retained conversation and an empty summary wrapper. It subtracts this cost from 75% of the available input and takes the minimum of that remainder, `summaryOutputReserve` and `maxSummaryTokens`. If the retained material already fills the target budget, shortening the old draft cannot free enough space.
+
+When the historical input exceeds the summary model’s own budget, the plugin splits long text, summarizes batches in chronological order and merges the results. Subsequent compactions use the previous cumulative summary and newly eligible turns, avoiding repeated requests for the original draft.
+
+## Why are six messages still visible after reopening?
+
+The session can change while the model generates a summary. Before writing, [commitCompaction](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Session.ts#L415-L444) checks the session ID, current history segment and next sequence number. An intervening append makes the snapshot stale. Intermediate summaries stay in memory. Only the validated final summary becomes a log record.
+
+The example closes the first host, launches another against the same directory and opens the session by ID. The third turn has now ended.
+
+- `history` returns three user messages and three assistant replies, **six messages** in total. The original draft is still accessible.
+- `contextHistory` wraps the cumulative summary in `<history-summary>` tags and places it first as a user message. The four messages from turns two and three follow, for **five messages** in total.
+
+The count drops by just one, yet a single decision replaces thousands of bytes of draft text. The size of the rebuilt request tells us how much space the summary saved.
+
+## What if the request still overflows?
+
+If proactive compaction fails, the plugin logs a warning and refreshes the request. Execution can continue if it still fits. Otherwise the step fails with `context-overflow`.
+
+Sometimes the local estimate stays below the trigger and the provider reports an overflow. If [AgentLoop permits a retry](/docs/blog/agent-loop), the plugin can intervene during `request-error`. It returns `"retry"` only after committing a summary and checking that the refreshed request fits. A proactive attempt already consumes that step’s opportunity to compact.
+
+When diagnosing overflow, check the size of the retained material first. If the tool definitions or the current input alone fill the window, reducing the summary length cannot solve the problem.

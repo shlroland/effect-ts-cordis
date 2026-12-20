@@ -1,16 +1,124 @@
 ---
-title: 两套插件 API 如何共用服务
-description: 用一次卸载观察 Cordis 与原生插件之间的依赖关系。
+title: Cordis Bridge 如何让 Cordis 插件运行在 Effect 上？
+description: 跟踪一次 ctx.inject，从依赖声明到动态服务注册，再卸载并重新挂载插件，观察原生消费者如何恢复。
 ---
 
-原生 Report 依赖 Cordis reader，reader 又要读取原生 Notes。把 reader 复制到另一套容器里，第一次读取也能成功。但 reader 卸载后，谁通知 Report 停止使用它？
+假设我们已经用 Effect 写好了笔记存储 Notes。手里还有一个 Cordis 插件 reader，它通过 `ctx.get` 读取笔记，通过 `ctx.provide` 向外提供查询服务。现在要写一个原生 Report 插件，复用 reader 的查询逻辑。
 
-## 沿着绑定看依赖
+让 Report 调用一次 `reader.read()` 很容易。难点在第二次调用之前。如果用户卸载了 reader，谁告诉 Report 它手上的对象已经过期？换上新 reader 后，又由谁把新对象交给 Report？
 
-兼容层把 Cordis 服务暴露在原生插件使用的同一份 [Registry](/zh/docs/api/registry) 中。Report 依赖服务键。reader 撤销绑定后，运行时让 Report 退出激活状态。重新提供同一个键，就能再次满足这条依赖。
+在仓库根目录运行[桥接示例](/zh/docs/cordis-bridge)，可以看到这个过程。
 
-## 用卸载验证
+```sh
+bun examples/quickstart/bridge/Run.ts
+```
 
-运行[桥接示例](/zh/docs/cordis-bridge)。第一行输出证明调用能跨越两次边界。更值得看的是 `native Report Pending, cleanup=1`。移除 Cordis 提供方时，原生消费者也执行了清理。重新挂载 reader，再检查 Report 是否恢复可用。
+```text
+Native Report → Cordis reader → native Notes: hello from native Notes
+Cordis reader disposed: native Report Pending, cleanup=1
+Reader remounted: native Report Active, hello after remount
+Final reader cleanup=2
+```
 
-服务生命周期可以共享，数据格式仍需逐项对齐。[混合运行时](/zh/docs/blog/mixed-runtime)以会话日志为例继续讨论。
+## 从同一个宿主拿到 Context
+
+```ts
+const host = yield* App.launch(MemoryNotesLive)
+const ctx = yield* Cordis.Context.from(host)
+```
+
+第一行启动 Notes。第二行把同一个宿主交给 [Context.from](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/bridge/internal/core/bootstrap.ts)。它用宿主的根 Instance、Registry、事件中心、日志和挂载设置组装 Cordis Context。对同一个 host 再调用一次 `from`，会拿到缓存的 Context。
+
+这里很容易写成 `Cordis.Context.make`。它会先启动一张空插件图，再为新宿主创建 Context。这样即使服务名完全相同，reader 也找不到刚才启动的 Notes。
+
+可以用[上一篇的 Realm](/zh/docs/blog/realms)来理解这两层选择。宿主决定去哪张 Registry 查，realm 和服务键决定查其中哪一项。
+
+## 一次 ctx.inject 怎样变成一个插件节点？
+
+reader 要等 Notes 就绪后才能运行。下面摘出它的挂载逻辑，省略服务形状检查和读取方法的实现。
+
+```ts
+ctx.inject([Notes.pluginKey], (local) => {
+  const notes = local.get(Notes.pluginKey)
+  local.provide(LegacyReader.pluginKey, makeReader(notes))
+})
+```
+
+这里的 `makeReader` 代表示例中构造查询对象的代码。[Context.inject](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/bridge/internal/core/assemble.ts) 把依赖列表和回调包装成带有 `inject`、`apply` 的组件，交给与 `ctx.plugin` 相同的挂载入口。
+
+接着，[componentToGraph](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/bridge/internal/pluginEntry.ts) 把组件转换为只有一个节点的插件图。把源码里的类型和配置处理略去，节点的形状如下。
+
+```ts
+{ requirements, provides: [], effect }
+```
+
+- `requirements` 来自声明的依赖名。桥接层去重后，用 `Plugin.service(name)()` 为每个名字创建服务标识。Instance 因而知道 reader 要等 Notes。
+- `effect` 描述这次激活要做的事。它取得当前 Instance 和 Scope，派生出回调收到的 `local`，再调用组件入口。
+- `provides` 起初为空。Cordis 插件可以在执行期间根据配置决定是否调用 `local.provide`。挂载时还不知道它最终会注册哪些服务。
+
+[挂载入口](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/bridge/internal/core/plugin.ts) 把节点交给 `mountNode`。Cordis 侧拿到的 `ctx.fiber` 对应管理插件生命周期的 Instance。执行异步任务的 Effect Fiber 是另一个概念。
+
+这里也能看出 `inject` 和 `get` 的区别。前者让运行时知道需要跟踪哪条依赖，后者读取当前值。只在回调里调用 `get`，运行时无法从这次读取推断出以后该何时重新激活插件。
+
+## provides 为空，Report 怎么找到 reader？
+
+原生侧先给 reader 的查询接口声明一个类型。
+
+```ts
+const LegacyReader = Plugin.service("example/legacy-reader")<{
+  readonly read: (key: string) => Promise<string | null>
+}>()
+```
+
+reader 在回调里调用 [local.provide](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/bridge/internal/core/provide.ts) 时，桥接层根据服务名和挂载设置选出 realm，把实际对象连同提供者信息写入宿主的 Registry。此时，原生消费者就可以按同一个服务键和 realm 找到它。
+
+```ts
+const ReportLive = Plugin.effect(Report, function*() {
+  const reader = yield* LegacyReader
+  return { read: Effect.tryPromise({ try: () => reader.read("greeting"), catch: (cause) => new ReadError({ cause }) }) }
+}).pipe(Plugin.requires([LegacyReader]))
+```
+
+这段代码做了两件事。`Plugin.requires` 声明 Report 依赖 reader，`yield* LegacyReader` 取得本轮激活选中的对象。Report 只需要知道查询接口，无需知道提供者使用哪种插件 API。
+
+**跨过 Registry 的是服务对象，方法仍遵循各自的调用约定。** reader 调用原生 `notes.get(key)` 得到 Effect，示例通过 `Effect.runPromise` 执行它。反过来，Report 用 `Effect.tryPromise` 调用 reader，把 Promise 的拒绝转换成 `ReadError`。如果调用会持续很久，还要约定如何取消底层任务。
+
+## 卸载时，谁负责撤销服务？
+
+注册成功后，`registry.provide` 返回代表本次注册的 `generation`。桥接层把 `withdrawAtGeneration` 登记到 Scope。即使相同位置后来换了提供者，旧清理操作也只能撤销自己注册的那一代。
+
+reader 另外用 [local.effect](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/bridge/internal/core/effect.ts) 登记了一个计数器。插件作者只需写自己资源的清理逻辑，服务注销已经由 `provide` 负责。
+
+```ts
+local.effect(() => () => {
+  released += 1
+})
+```
+
+现在从调用链中间移除 reader，保留两端的 Notes 和 Report 实例。
+
+```ts
+yield* Effect.promise(() => reader.dispose())
+yield* awaitStatus(reportInstance, "Pending")
+assert.equal(released, 1)
+assert.equal(ctx.get(LegacyReader.pluginKey), undefined)
+```
+
+三个观察点分别回答三个问题。`Pending` 表明 Report 缺少依赖，已经退出本轮激活。`released === 1` 表明 reader 自己登记的清理函数执行了一次。`ctx.get` 返回 `undefined` 表明旧绑定已撤销。消费者与提供者之间的清理顺序见[插件卸载](/zh/docs/blog/unload)。
+
+## 恢复的是同一个 Instance，拿到的是新对象
+
+示例先把 Notes 里的内容改成 `hello after remount`，再挂载一个新的 reader。
+
+```ts
+const replacement = mountReader()
+yield* awaitStatus(replacement, "Active")
+yield* awaitStatus(reportInstance, "Active")
+const updated = yield* host.registry.get(Report)
+assert.notEqual(updated, report)
+assert.equal(yield* updated.read, "hello after remount")
+```
+
+注意两次等待用的是同一个 `reportInstance`。新 reader 满足依赖后，运行时重新执行 Report 的初始化逻辑，新的 `read` 闭包捕获了这次注入的 reader。旧变量 `report` 仍然指向旧对象，所以示例重新从 Registry 取值，并用 `assert.notEqual` 验证对象确实换了。只检查返回的笔记内容无法证明这一点，因为两代 reader 读的是同一份 Notes。
+
+这个例子验证了两种插件 API 可以共用服务和生命周期。接入具体的 DSH 插件时，还要核对插件使用的事件语义和数据格式。[混合运行时](/zh/docs/blog/mixed-runtime)从会话日志继续讨论。

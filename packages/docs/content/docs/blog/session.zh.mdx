@@ -1,0 +1,86 @@
+---
+title: Session 如何从事件日志恢复一次中断的工具调用？
+description: 用四个进程重开同一份 JSONL 日志，观察恢复时补写的两条记录，以及回退后仍然存在的历史。
+---
+
+用户要求保存笔记。工具开始执行，进程却在写入结果之前退出。下次打开会话时，笔记可能已经保存，也可能还没写入。自动重试可能多写一份，直接告诉用户“保存失败”也可能误导他。
+
+[上一篇](/zh/docs/blog/agent-runtime)关闭了 Agent，但宿主仍然持有打开的 Session。这次让每个阶段都在独立的 Bun 进程中运行。进程之间只传递日志目录和标识符，谁也拿不到上一个进程的内存对象。
+
+在仓库根目录运行实验。它使用临时目录，不需要模型密钥，结束后自动清理。
+
+```sh
+bun examples/session/Run.ts
+```
+
+```text
+Recovered history: user, assistant, tool-result, turn-failed
+Tool outcome unknown after interruption. Verify any external changes before retrying.
+Reopened: 6 records
+After revert: 6 stored records, 0 current records
+```
+
+这里有三个值得追踪的数字。第一轮只写了 **4** 条记录，重新打开后变成 **6** 条，回退后当前分支剩下 **0** 条。每一步都能在日志里找到原因。
+
+## 第一个进程留下了什么？
+
+我们把内存存储换成 [JSONL 存储插件](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/session-persistence-jsonl/src/JsonlSessionPersistence.ts)，关闭压缩以便直接阅读。文件首行是日志头，包含会话 ID 和初始历史段 ID。后续每行是一次追加的一批条目，所以数文件行数得不到事件总数。
+
+```ts
+const storage = jsonlSessionPersistencePlugin({ root, compression: "none" })
+const host = yield* App.launch(Plugin.mergeAll(storage, plugin()))
+const sessions = yield* host.registry.get(SessionManager)
+```
+
+为了精确控制中断点，示例直接写入下面四条事件，随后正常退出。它模拟的是工具启动后留下的日志，整个实验不会执行真实的保存操作。
+
+```ts
+const session = yield* sessions.create
+yield* session.append({ kind: "turn-started", turnId })
+yield* session.append({ kind: "user", text: "Save the note" })
+yield* session.append({ kind: "tool-queued", id: "call-1", name: "save", input: { text: "Hello" } })
+yield* session.append({ kind: "tool-started", id: "call-1" })
+```
+
+`turnId` 把一轮对话的开始与结束关联起来。`call-1` 标识这轮中的一次工具调用。同一轮可能发出多个调用，恢复时要逐个确认哪些已有结果。
+
+[Session 的提交逻辑](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Session.ts#L350-L390) 先计算写入后的状态，再等待 `log.append` 成功，最后更新内存中的 `SubscriptionRef`。因此写入失败时，读取当前状态的代码不会提前看到这次变更。
+
+## 第二个进程为什么多写两条记录？
+
+新进程执行 `yield* sessions.resume(id)`。这次会话表为空，`SessionManager` 通过存储插件打开日志。`makeSession` 从日志头建立初始历史段，用 `applyEntries` 重建状态，再由 [interruptedTurnEvents](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Session.ts#L307-L348) 检查当前分支上有没有未结束的轮次。
+
+本例只有 `turn-started`，缺少对应的 `turn-ended`。恢复逻辑根据调用 ID 配对事件。
+
+| 日志留下的证据 | 恢复时怎样处理 |
+| --- | --- |
+| 只有 `tool-queued` | 补一条失败结果，说明工具尚未启动。 |
+| 已有 `tool-started`，缺少结果 | 补一条失败结果，说明执行结果未知，提醒重试前先核实外部变化。 |
+| 已有匹配的 `tool-result` | 保留现有结果，不再为这次调用补写。 |
+
+因此本例在序号 0 到 3 之后，追加了序号 4 的 `tool-result` 和序号 5 的 `turn-ended`，后者的状态为 `interrupted`。**这里的 failure 表示运行时无法交付一个可信的成功结果。** 要判断笔记是否保存，仍需查询实际存储。
+
+第三个进程打开同一份日志时，已经能找到配对的结束事件，所以记录数停在 6。恢复过程中没有再次调用工具。
+
+## 六条记录为什么只显示四项历史？
+
+看第一行输出，里面甚至出现了一条从未直接写过的 `assistant`。这是 [projectSessionHistory](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Session.ts#L140-L181) 根据调用记录重建出来的。它收集排队的调用和对应的结果，把调用放入助手消息，再把结果排在后面。即使进程没来得及写下完整的助手消息，也能保留调用与结果之间的关系。
+
+`tool-started` 用于恢复判断，不单独展示。`turn-started` 也不显示，中断的 `turn-ended` 则显示成 `turn-failed`。于是我们得到了四项历史。
+
+| 读取入口 | 回答的问题 |
+| --- | --- |
+| `session.records` | 所有历史段总共保留了哪些记录？ |
+| `session.currentRecords` | 沿当前分支能读到哪些原始记录？ |
+| `session.history` | 把当前记录整理成对话后，用户、助手和工具各自做了什么？ |
+| `session.contextHistory` | 若已提交上下文摘要，哪些历史应由摘要替代，哪些仍需保留？ |
+
+## 回退后，六条记录去了哪里？
+
+第三个进程确认记录数后，执行 `yield* session.revertBefore(turnId)`。此时中断的轮次已写入结束事件，可以回退。当前实现只允许回退最近一个已结束的轮次，进行中的轮次会阻止回退。
+
+[revertBefore](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/agent-runtime/src/Session.ts#L252-L276) 追加一个历史段条目，指向原来的段，并把继承范围限制在目标轮次开始之前。本例从序号 0 开始，新段继承的范围是 `seq < 0`，所以没有任何旧记录进入新分支。历史段条目本身也不计入 `session.records`。
+
+第四个进程再次打开日志，确认 `records.length` 仍为 6，`currentRecords.length` 和 `history.length` 都是 0。回退改变了后续对话能看到的历史。如果笔记已经写进外部存储，回退会话不会撤销那次写入。
+
+这次恢复依赖四条完整记录。如果最后一次写入只差一个字节，重开时还能读到几条？下一篇用 [Session Persistence](/zh/docs/blog/session-persistence) 做一次文件级实验。

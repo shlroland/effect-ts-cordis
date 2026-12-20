@@ -1,22 +1,96 @@
 ---
-title: 两份 Notes 为什么要共用一个 Registry？
-description: 用同名服务验证 realm 隔离到底发生在哪里。
+title: MountSettings 如何实现配置继承与服务隔离？
+description: 在同一个 Registry 里挂载两份 Notes，跟踪配置片段如何合并，以及提供者和消费者如何找到同一份服务。
 ---
 
-两个模块分别写入同一个键，读回了不同的值。这能证明 realm 生效吗？如果它们各自启动了一套应用，完全独立的注册表也会给出相同结果。
+两个 Agent 都用 Notes 保存笔记。我们希望它们共用一条格式规则，所有笔记末尾都加上 `!`。每个 Agent 还要加上自己的前缀，A 写入的笔记以 `A:` 开头，B 写入的以 `B:` 开头。
 
-## 让两份实现有机会冲突
+只给它们设置不同的前缀，能防止 B 覆盖 A 的笔记吗？试着让两边都写入 `greeting`，等 B 写完再从 A 读一次。只要两边拿到同一个存储实例，A 就会读到 B 最后写入的内容。
 
-单次 App.launch 可以接收一个 EngineContext，但会创建自己的 Registry。启动两次 App.launch 无法证明同一张注册表中的隔离行为。
+这里有两个独立的决定。**配置决定 Notes 怎样处理笔记，服务绑定决定调用者拿到哪一个 Notes。**
 
-因此示例只提供一次 Registry.layer，用 Instance.use 挂载两个根实例。Instance.use 立即返回，所以 mount 辅助函数显式等待子实例 Active，并处理 Failed 和超时。
+## 从 Cordis 的派生上下文说起
 
-底层挂载也需要显式管理资源。示例用 `Effect.acquireRelease` 绑定 Instance.dispose，外层 Scope 关闭时释放两份实例。普通应用仍可使用 App.launch 管理这些步骤。
+在[原版 Cordis 的 Context 实现](https://github.com/cordiverse/cordis/blob/bea04dec3a50c4f90e89de348c96b57725a13840/packages/core/src/context.ts#L53-L75)里，`ctx.extend(meta)` 通过原型链派生上下文。子上下文可以覆盖一部分属性，其他属性仍能沿原型链找到。两个常用操作都建立在这个机制上。
 
-## 固定服务名，只改变 realm
+- `ctx.intercept(name, config)` 派生一层配置表，把服务的配置写到这一层。服务可以沿原型链读取各层配置。
+- `ctx.isolate(name, label)` 派生一层隔离表，为指定服务选择标签。省略标签时，Cordis 创建一个新的 Symbol。
 
-[运行隔离示例](/zh/docs/services-events-config)会得到 `A:hello!` 和 `B:world!`。前缀展示了配置差异。判断绑定是否隔离，还要看读取时使用的键。
+这就允许两个分支只隔离 Notes，继续共用日志服务。ETSC 的原生插件通过 Effect 获取依赖。要保留这种按服务派生的能力，运行时需要在插件执行前知道该去哪里找依赖，还要在执行时让插件读到配置。
 
-在[同一份 Registry](/zh/docs/api/registry) 中，两个键分别是 `(realmA, Notes.pluginKey)` 和 `(realmB, Notes.pluginKey)`。如果让两个提供者都使用默认 realm，它们就会争用同一个位置。只修改输出前缀无法解决冲突。
+## 一份挂载设置，两张表
 
-这个区别也解释了为什么隔离 Notes 不会自动隔离文件。即使两份服务各有自己的绑定，只要打开同一个文件，它们依然共享底层数据。
+[MountSettings 的实现](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/engine/MountSettings/internal/core.ts)用两个 Effect `HashMap` 保存这两类信息。以同一个 `Notes.pluginKey` 为键，`interceptMap` 保存按顺序追加的配置片段，`isolateMap` 保存当前选中的 realm。
+
+```ts
+const key = Notes.pluginKey
+const defaults = MountSettings.intercept(MountSettings.make(), key, {
+  prefix: "Default:",
+  suffix: "!"
+})
+const settingsA = MountSettings.intercept(MountSettings.isolate(defaults, key), key, { prefix: "A:" })
+const settingsB = MountSettings.intercept(MountSettings.isolate(defaults, key), key, { prefix: "B:" })
+```
+
+从 `defaults` 派生 A 时，`isolate` 更新隔离表，复用原来的配置表。接着 `intercept` 追加一个片段，保留刚选好的 realm。两步都会返回新设置，所以 B 从 `defaults` 出发时，仍然看到最初的默认值。
+
+| 设置 | 合并后的 prefix | 合并后的 suffix | Notes 所在的 realm |
+| --- | --- | --- | --- |
+| `defaults` | `Default:` | `!` | 默认 realm |
+| `settingsA` | `A:` | `!` | 第一次创建的 Symbol |
+| `settingsB` | `B:` | `!` | 第二次创建的 Symbol |
+
+这里的继承发生在**派生设置**时。[Instance.use](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/engine/Instance/internal/use.ts) 的 `parent` 决定谁负责卸载子实例。单独挂载子图时，即使指定了父实例，省略 `settings` 也会从空设置开始。要沿用 A 的配置和服务选择，就显式传入 `settings: settingsA`。
+
+## 为什么只覆盖了前缀？
+
+插件初始化时，[Instance 内部的 load 函数](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/engine/Instance/internal/load.ts) 通过 `Effect.provideService` 注入一份绑定到本次挂载设置的 [ServiceConfig](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/engine/ServiceConfig/internal/core.ts)。Notes 主动读取配置并用 Schema 校验。
+
+```ts
+const configs = yield* ServiceConfig.ServiceConfig
+const settings = yield* Schema.decodeUnknownEffect(Settings)(yield* configs.get(Notes.pluginKey))
+```
+
+调用 `get` 时，`resolveConfig` 才会按追加顺序用 `Object.assign` 合并片段。A 的第二个片段只写了 `prefix`，所以第一个片段里的 `suffix` 留了下来。
+
+这个合并只处理顶层字段。如果把前后缀都放进 `format`，再传入 `{ format: { prefix: "A:" } }`，整个 `format` 都会被替换。要保留后缀，就得显式合并内部字段。
+
+## 提供者和消费者怎样找到彼此？
+
+假设 A 还挂载了依赖 Notes 的 NotesTools。运行时要在两处使用同一个 realm。
+
+1. **注册 Notes。** 插件返回实现后，`load` 用 `realmFor(settingsA, key)` 选出 realm，再调用 `registry.provide`。Registry 用服务键和 realm 共同定位这份实现。
+2. **启动 NotesTools。** [依赖检查和快照](https://github.com/shlroland/effect-ts-cordis/blob/1767d58010cdb4c7b9b848ce8ad21f9efbedecb3/packages/core/src/engine/Instance/internal/committed.ts)按消费者的设置解析 Notes 所在的 realm。依赖就绪后，运行时把选中的实现注入 Effect，插件里只需写 `yield* Notes`。
+
+如果单独挂载 NotesTools 时又调用了一次 `isolate(defaults, key)`，就会得到第三个 Symbol。即使 A 和 B 都已启动，消费者仍会因为找不到第三个 realm 中的 Notes 而停在 `Pending`。复用 `settingsA`，或为两次挂载显式指定同一个标签，就能让消费者找到 A。
+
+## 用同一个键验证隔离
+
+[完整示例](/zh/docs/services-events-config)只提供一次 `Registry.layer`。如果分别调用两次 `App.launch`，两张独立的注册表也能得到不同结果，无法验证 realm 是否起作用。示例中的 `mount` 用 `Instance.use` 挂载插件，等子实例激活后返回，并通过 `Effect.acquireRelease` 在退出时卸载。
+
+```ts
+yield* mount("notes-a", settingsA)
+yield* mount("notes-b", settingsB)
+const notesA = yield* registry.get(Notes, MountSettings.realmFor(settingsA, key))
+const notesB = yield* registry.get(Notes, MountSettings.realmFor(settingsB, key))
+
+yield* notesA.save("greeting", "hello")
+yield* notesB.save("greeting", "world")
+yield* Console.log(yield* notesA.get("greeting"))
+yield* Console.log(yield* notesB.get("greeting"))
+```
+
+在仓库根目录运行示例。
+
+```sh
+bun examples/quickstart/config/Run.ts
+```
+
+```text
+A:hello!
+B:world!
+```
+
+两个感叹号验证了配置继承。更关键的是，B 写完后，A 仍然读到了 `hello`。两次初始化各自创建了一个 `Ref`，不同的 realm 让调用者能分别找到它们。
+
+可以做两个对照实验。去掉两次 `isolate`，只保留前缀覆盖，两个提供者就会争用默认 realm 中的同一个位置，Registry 会拒绝第二次注册。反过来，保留隔离，让两个插件都写入同一个文件，文件内容仍可能互相覆盖。**Realm 隔离的是服务绑定。** 底层数据是否独立，还取决于插件打开了哪个文件、连接了哪个数据库。

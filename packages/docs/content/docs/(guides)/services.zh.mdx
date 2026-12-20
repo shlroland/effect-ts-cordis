@@ -9,7 +9,7 @@ description: 定义笔记服务，提供内存和文件实现，让工具通过�
 
 ## 1. 定义服务接口
 
-沿用 Quick Start 的依赖，在项目目录中创建 `Notes.ts`、`MemoryNotes.ts`、`FileNotes.ts`、`NotesTools.ts` 和 `Run.ts`。
+本章使用仓库内的 `@etsc/core` 2.x 接口。示例位于 `examples/quickstart/services`，包含 `Notes.ts`、`MemoryNotes.ts`、`FileNotes.ts`、`NotesTools.ts` 和 `Run.ts`。
 
 
 ```ts title="Notes.ts"
@@ -21,10 +21,10 @@ export class NotesError extends Schema.TaggedError<NotesError>()("NotesError", {
   cause: Schema.Defect()
 }) {}
 
-export const Notes = Plugin.service<{
+export const Notes = Plugin.service("example/notes")<{
   readonly save: (key: string, text: string) => Effect.Effect<void, NotesError>
   readonly get: (key: string) => Effect.Effect<string | null, NotesError>
-}>("example/notes")
+}>()
 ```
 
 服务约定两项操作：`save` 保存笔记，同名键覆盖旧值；`get` 读取笔记，缺失时返回 `null`。空字符串是有效笔记，与缺失不同。存储失败进入 `NotesError` 错误通道。
@@ -61,7 +61,7 @@ import { Plugin } from "@etsc/core"
 import { Effect, Schema } from "effect"
 import { Notes } from "./Notes.ts"
 
-export const NotesTools = Plugin.service<{ readonly save: string; readonly get: string }>("example/notes-tools")
+export const NotesTools = Plugin.service("example/notes-tools")<{ readonly save: string; readonly get: string }>()
 const Key = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))
 
 export const NotesToolsLive = Plugin.effect(NotesTools, function*() {
