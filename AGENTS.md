@@ -15,7 +15,7 @@ When the `skills` addon is present, start with `.agents/skills/effect-ts/SKILL.m
 - Named exports only (no `export default` in library code)
 - PascalCase modules; `Context.Service`, `Schema.TaggedError`, `Effect.fn`
 - `.ts` extensions in relative imports
-- Format / lint via **effect-style** (`dprint` + `oxlint` + `packages/effect-oxc`) when that addon is enabled
+- Run `bun run lint` for Bun Lint with `.oxlintrc.json`, `packages/effect-oxc` and dprint. Use `bun run lint-fix` for automatic fixes.
 - **Instance** = Cordis `Fiber` analogue (plugin lifecycle). **Fiber** = Effect concurrency only. Never name domain types `Fiber`.
 
 ## Agent skills

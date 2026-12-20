@@ -1,12 +1,13 @@
-# Git hooks for effect-style (dprint + oxlint). See ets.jsonc → addonOptions.effect-style.
+# Apply lint fixes before dprint formats the same staged files.
 pre-commit:
-  parallel: true
   commands:
-    oxlint:
+    bun-lint:
+      priority: 1
       glob: "*.{ts,tsx,js,jsx}"
-      run: bunx oxlint -c .oxlintrc.json --fix --deny-warnings {staged_files}
+      run: bun lint --no-script -c .oxlintrc.json --fix --max-warnings 0 {staged_files}
       stage_fixed: true
     dprint:
+      priority: 2
       glob: "*.{ts,tsx,js,jsx,json,md}"
       run: bunx dprint fmt {staged_files}
       stage_fixed: true

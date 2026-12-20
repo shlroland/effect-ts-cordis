@@ -28,6 +28,8 @@ mise exec -- bun run check
 An activated mise shell selects Bun automatically. The root install, check and test commands reject a mismatched runtime. When updating Bun, change `packageManager` and `@types/bun` together, run `mise install bun`, then regenerate `bun.lock` with `mise exec -- bun install`. Running `bun upgrade` inside a mise installation can overwrite a different version's binary.
 
 - `bun install` installs the workspace dependencies.
+- `bun run lint` checks `packages` and `test` with Bun's built-in linter and the [Effect rules](packages/effect-oxc/src/oxlint/index.ts), then checks formatting with dprint. Use `bun run lint-fix` to apply fixes.
+- For a single file, run `bun lint --no-script path/to/file.ts`. The flag bypasses the workspace's `lint` script.
 - `bun run check` runs lint, type checking, and tests.
 - `bun run pack:release` prepares the npm tarballs in `dist/release` and checks them in separate Bun projects with and without the permissions plugin.
 
