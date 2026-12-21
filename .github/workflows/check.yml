@@ -15,12 +15,12 @@ jobs:
     concurrency:
       group: check-${{ github.ref }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Set up Node.js for Wrangler
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
 
@@ -60,7 +60,7 @@ jobs:
       DSH_SRC: ${{ github.workspace }}/dsh-parity
       DSH_PARITY_REQUIRED: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -70,21 +70,21 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Check out pinned DSH source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: deepseek-ai/deepseek-harness
           ref: da0d9842537f4ce472691d53ad9467eaa5a0b0a8
           path: dsh-parity
           persist-credentials: false
 
-      - uses: jdx/mise-action@v2
+      - uses: jdx/mise-action@v5
         with:
           install: false
 
       - name: Install DSH Node version
         run: mise install node@24.22.3
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/dsh-pnpm-store
           key: dsh-pnpm-${{ runner.os }}-${{ runner.arch }}-11.28.5-${{ hashFiles('dsh-parity/pnpm-lock.yaml') }}
