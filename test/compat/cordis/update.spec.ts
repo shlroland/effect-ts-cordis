@@ -66,23 +66,26 @@ describe("Update", () => {
       let settled = 0
       try {
         root.provide("foo", 1)
-        const fiber = root.plugin({
-          inject: inject ? ["foo"] : [],
-          async apply(ctx: CompatContext, config: { value: number }) {
-            applied.push(config.value)
-            if (inject) expect(ctx.get("foo")).toBe(1)
-            if (config.value === 1) {
-              started.resolve()
-              await release.promise
-            } else if (config.value === 3) {
-              latestStarted.resolve()
-              await latestRelease.promise
+        const fiber = root.plugin(
+          {
+            inject: inject ? ["foo"] : [],
+            async apply(ctx: CompatContext, config: { value: number }) {
+              applied.push(config.value)
+              if (inject) expect(ctx.get("foo")).toBe(1)
+              if (config.value === 1) {
+                started.resolve()
+                await release.promise
+              } else if (config.value === 3) {
+                latestStarted.resolve()
+                await latestRelease.promise
+              }
+              return () => {
+                disposed.push(config.value)
+              }
             }
-            return () => {
-              disposed.push(config.value)
-            }
-          }
-        }, { value: 0 })
+          },
+          { value: 0 }
+        )
         await fiber.await()
         const first = Promise.resolve(fiber.update({ value: 1 })).then(() => {
           settled += 1
@@ -221,13 +224,16 @@ describe("Update", () => {
     const root = await createRoot()
     const applied: Array<number> = []
     try {
-      const fiber = root.plugin({
-        inject: ["foo"],
-        apply(ctx: CompatContext, config: { value: number }) {
-          expect(ctx.get("foo")).toBe("available")
-          applied.push(config.value)
-        }
-      }, { value: 0 })
+      const fiber = root.plugin(
+        {
+          inject: ["foo"],
+          apply(ctx: CompatContext, config: { value: number }) {
+            expect(ctx.get("foo")).toBe("available")
+            applied.push(config.value)
+          }
+        },
+        { value: 0 }
+      )
       await Promise.all([fiber.update({ value: 1 }), fiber.update({ value: 2 })])
       expect(fiber.state).toBe(FiberState.PENDING)
       expect(applied).toEqual([])

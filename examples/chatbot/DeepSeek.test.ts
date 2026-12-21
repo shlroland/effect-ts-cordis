@@ -597,10 +597,11 @@ test("explicit model and effort changes reach Responses with distinct usage fing
     const { llm, bodies } = yield* setup
     const digests = new Set<string>()
     for (
-      const input of [request, { ...request, model: { ...request.model, id: Model.Id.make("m-b") } }, {
-        ...request,
-        model: { ...request.model, reasoningEffort: "high" }
-      }]
+      const input of [
+        request,
+        { ...request, model: { ...request.model, id: Model.Id.make("m-b") } },
+        { ...request, model: { ...request.model, reasoningEffort: "high" } }
+      ]
     ) {
       const prefix = yield* requestPrefix(input)
       if (prefix) digests.add(prefix.digest)

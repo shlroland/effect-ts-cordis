@@ -30,10 +30,11 @@ class Definition<Key extends string | symbol, Payload, Error = never> {
 export type { Definition }
 
 /** Infer the literal name separately from the payload and listener error. */
-export const define = <Payload, Error = never>() =>
-<const Key extends string | symbol>(
-  key: Key & (string extends Key ? never : symbol extends Key ? never : unknown)
-): Definition<Key, Payload, Error> => new Definition<Key, Payload, Error>(key)
+export const define =
+  <Payload, Error = never>() =>
+  <const Key extends string | symbol>(
+    key: Key & (string extends Key ? never : symbol extends Key ? never : unknown)
+  ): Definition<Key, Payload, Error> => new Definition<Key, Payload, Error>(key)
 
 type Definitions = Readonly<Record<PropertyKey, Definition<string | symbol, unknown, unknown>>>
 
@@ -172,10 +173,13 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
     const listeners = yield* Ref.make<ListenerMap>(HashMap.empty())
 
     const matching = (name: string | symbol, payload: unknown) =>
-      Effect.map(Ref.get(listeners), (map) =>
-        Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => []).filter((entry) =>
-          entry.accepts(payload)
-        ))
+      Effect.map(
+        Ref.get(listeners),
+        (map) =>
+          Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => []).filter((entry) =>
+            entry.accepts(payload)
+          )
+      )
 
     const on = <K extends keyof M & (string | symbol)>(
       name: K,
@@ -196,9 +200,7 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
         let called = false
         const remove = Ref.update(listeners, (map) => {
           const prev = Option.getOrElse(HashMap.get(map, name), (): ReadonlyArray<Entry> => [])
-          const next = prev.filter((entry) =>
-            entry.id !== id
-          )
+          const next = prev.filter((entry) => entry.id !== id)
           return next.length === 0 ? HashMap.remove(map, name) : HashMap.set(map, name, next)
         })
         const handlerEffect = handler as Handler
@@ -208,9 +210,9 @@ const makeHub = <M extends EventsMap>(): Effect.Effect<Events<M>> =>
             if (!active || called) return next?.() ?? Effect.void
             if (!options?.once) return handlerEffect(payload, next)
             called = true
-            return remove.pipe(Effect.andThen(Effect.suspend(() =>
-              active ? handlerEffect(payload, next) : next?.() ?? Effect.void
-            )))
+            return remove.pipe(
+              Effect.andThen(Effect.suspend(() => active ? handlerEffect(payload, next) : next?.() ?? Effect.void))
+            )
           })
         yield* Scope.addFinalizer(
           scope,

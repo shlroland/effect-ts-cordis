@@ -415,11 +415,10 @@ for (const trigger of ["proactive", "overflow"] as const) {
           generateText: () =>
             Effect.sync(() => {
               summaries++
-              return [{ type: "text", text: "Earlier evidence retained." }, {
-                type: "finish",
-                reason: "stop",
-                usage: { inputTokens: {}, outputTokens: {} }
-              }]
+              return [
+                { type: "text", text: "Earlier evidence retained." },
+                { type: "finish", reason: "stop", usage: { inputTokens: {}, outputTokens: {} } }
+              ]
             }),
           streamText: ({ prompt }) =>
             modelStream(Effect.gen(function*() {

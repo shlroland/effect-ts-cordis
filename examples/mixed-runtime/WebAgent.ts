@@ -121,15 +121,19 @@ function makeWebAgent(
           case "assistant":
             closeBlock()
             if (!event.interrupted) emit({ type: "finish", reason: { kind: "stop" } })
-            assistantSeq = session.append("assistant/message", {
-              ...position,
-              message: dsh.messages.createAssistantMessage({
-                content: [...(event.content ?? [{ type: "text", text: event.text }])],
-                source: { provider: route?.provider ?? "deepseek-official", model: modelId }
-              }),
-              stream: [...stream.snapshot()],
-              ...(event.interrupted ? { interrupted: true } : {})
-            }, { surfaceOp: "append" }).seq
+            assistantSeq = session.append(
+              "assistant/message",
+              {
+                ...position,
+                message: dsh.messages.createAssistantMessage({
+                  content: [...(event.content ?? [{ type: "text", text: event.text }])],
+                  source: { provider: route?.provider ?? "deepseek-official", model: modelId }
+                }),
+                stream: [...stream.snapshot()],
+                ...(event.interrupted ? { interrupted: true } : {})
+              },
+              { surfaceOp: "append" }
+            ).seq
             break
           case "turn-ended":
             dispatch.emit("agent/assistant-stream", {

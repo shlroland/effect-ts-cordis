@@ -51,11 +51,10 @@ const program = Effect.scoped(Effect.gen(function*() {
           { type: "finish", reason: "stop", usage: { inputTokens: {}, outputTokens: {} } }
         ]),
       streamText: () =>
-        Stream.make({ type: "text-delta", id: "reply", delta: "Acknowledged." }, {
-          type: "finish",
-          reason: "stop",
-          usage: { inputTokens: {}, outputTokens: {} }
-        })
+        Stream.make(
+          { type: "text-delta", id: "reply", delta: "Acknowledged." },
+          { type: "finish", reason: "stop", usage: { inputTokens: {}, outputTokens: {} } }
+        )
     }))
   const agents = yield* app.registry.get(Agents)
   const agent = yield* agents.create({ model: ref })

@@ -53,10 +53,10 @@ await withMixedRuntimeProfile("dsh", (profile, paths) =>
     const records = yield* agent.session.records
     assert.deepEqual(records, session.snapshotEvents())
     const results = (yield* agent.session.history).filter((event) => event.kind === "tool-result")
-    assert.deepEqual(results.map(({ id, result }) => [id, result.kind]), [["workspace", "success"], [
-      "upper",
-      "success"
-    ]])
+    assert.deepEqual(results.map(({ id, result }) => [id, result.kind]), [
+      ["workspace", "success"],
+      ["upper", "success"]
+    ])
     yield* Console.log("Pre-execute:", checks.join(", "))
     yield* Console.log("Results:", results.map(({ id }) => id).join(", "))
     yield* Console.log("Shared log:", [...new Set(records.map(({ type }) => type))].sort().join(", "))

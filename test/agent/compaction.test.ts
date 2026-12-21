@@ -112,11 +112,10 @@ const summaryModel = (summary: string, onInput: (prompt: Prompt.Prompt) => void 
     generateText: ({ prompt }) =>
       Effect.sync(() => {
         onInput(prompt)
-        return [{ type: "text", text: summary }, {
-          type: "finish",
-          reason: "stop",
-          usage: { inputTokens: {}, outputTokens: {} }
-        }]
+        return [
+          { type: "text", text: summary },
+          { type: "finish", reason: "stop", usage: { inputTokens: {}, outputTokens: {} } }
+        ]
       })
   })
 
@@ -143,11 +142,10 @@ test("one catalog supplies separate chat and summary limits for automatic chunki
           ).join("\n").length
           expect(size).toBeLessThanOrEqual(1100)
           stages.push((yield* SummaryBudget)!.stage)
-          return [{ type: "text", text: "Prior work" }, {
-            type: "finish",
-            reason: "stop",
-            usage: { inputTokens: {}, outputTokens: {} }
-          }]
+          return [
+            { type: "text", text: "Prior work" },
+            { type: "finish", reason: "stop", usage: { inputTokens: {}, outputTokens: {} } }
+          ]
         })
     })
     const main = yield* summaryModel("Done", (prompt) => expect(JSON.stringify(prompt)).toContain("Prior work"))
@@ -299,11 +297,10 @@ for (const stage of ["direct", "chunk"] as const) {
             yield* Scope.close(registration, Exit.void)
             yield* llm.registerProvider(summaryId, () => Effect.die("replacement invoked"), { models })
               .pipe(Scope.provide(owner), Effect.orDie)
-            return [{ type: "text", text: "Old result" }, {
-              type: "finish",
-              reason: "stop",
-              usage: { inputTokens: {}, outputTokens: {} }
-            }]
+            return [
+              { type: "text", text: "Old result" },
+              { type: "finish", reason: "stop", usage: { inputTokens: {}, outputTokens: {} } }
+            ]
           })
       })
       yield* llm.registerProvider(summaryId, () => Effect.succeed(original), { models }).pipe(
@@ -576,11 +573,10 @@ test("busy and stale compaction do not publish partial summaries", async () => {
         Effect.gen(function*() {
           yield* Deferred.succeed(entered, undefined)
           yield* Deferred.await(release)
-          return [{ type: "text", text: "Summary" }, {
-            type: "finish",
-            reason: "stop",
-            usage: { inputTokens: {}, outputTokens: {} }
-          }]
+          return [
+            { type: "text", text: "Summary" },
+            { type: "finish", reason: "stop", usage: { inputTokens: {}, outputTokens: {} } }
+          ]
         })
     })
     yield* llm.registerProvider(summaryId, () => Effect.succeed(model))
@@ -618,11 +614,10 @@ test("overflow recovery retries the same step once without duplicating the input
           }
           expect(JSON.stringify(prompt)).toContain("Previous work")
           retryPrompt = prompt
-          return [{ type: "text", text: "Recovered" }, {
-            type: "finish",
-            reason: "stop",
-            usage: { inputTokens: { total: 42 }, outputTokens: {} }
-          }]
+          return [
+            { type: "text", text: "Recovered" },
+            { type: "finish", reason: "stop", usage: { inputTokens: { total: 42 }, outputTokens: {} } }
+          ]
         })
     })
     yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
@@ -784,11 +779,10 @@ for (const scenario of ["overflow-again", "output-limit", "streamed-overflow"] a
           Effect.gen(function*() {
             requests++
             if (scenario === "output-limit") {
-              return [{ type: "text", text: "Partial" }, {
-                type: "finish",
-                reason: "length",
-                usage: { inputTokens: {}, outputTokens: {} }
-              }]
+              return [
+                { type: "text", text: "Partial" },
+                { type: "finish", reason: "length", usage: { inputTokens: {}, outputTokens: {} } }
+              ]
             }
             return yield* overflow
           }),
@@ -1225,11 +1219,10 @@ test("provider overflow retries only the model with a smaller projection and fre
               })
             })
           }
-          return [{ type: "text", text: "Done" }, {
-            type: "finish",
-            reason: "stop",
-            usage: { inputTokens: { total: 123 }, outputTokens: {} }
-          }]
+          return [
+            { type: "text", text: "Done" },
+            { type: "finish", reason: "stop", usage: { inputTokens: { total: 123 }, outputTokens: {} } }
+          ]
         })
     })
     yield* llm.registerProvider(selection.model.providerId, () => Effect.succeed(main))
@@ -1563,11 +1556,10 @@ for (const unit of ["bytes", "tokens"] as const) {
           Effect.gen(function*() {
             expect(yield* SummaryBudget).toEqual({ unit, limit: 200, stage: "direct" })
             expect(JSON.stringify(prompt)).toContain(unit === "bytes" ? "200 UTF-8 bytes" : "200 tokens")
-            return [{ type: "text", text: response }, {
-              type: "finish",
-              reason: "stop",
-              usage: { inputTokens: {}, outputTokens: { total: 17 } }
-            }]
+            return [
+              { type: "text", text: response },
+              { type: "finish", reason: "stop", usage: { inputTokens: {}, outputTokens: { total: 17 } } }
+            ]
           })
       })
       yield* llm.registerProvider(summaryId, () => Effect.succeed(model))
@@ -1607,11 +1599,14 @@ test("a failed mixed-language chunk or merge publishes nothing and the same hist
           expect(JSON.stringify(prompt)).not.toMatch(/\\u[dD][89a-fA-F][a-fA-F0-9]{2}/)
           const oversized = current.stage === fault && attempts.length > 1
           const text = oversized ? "中".repeat(342) : current.stage === "merge" ? "已修复 JOB-1234" : "工单 JOB-1234"
-          return [{ type: "text", text }, {
-            type: "finish",
-            reason: fault === "length" && current.stage === "merge" ? "length" : "stop",
-            usage: { inputTokens: { total: 9962 }, outputTokens: { total: 371 } }
-          }]
+          return [
+            { type: "text", text },
+            {
+              type: "finish",
+              reason: fault === "length" && current.stage === "merge" ? "length" : "stop",
+              usage: { inputTokens: { total: 9962 }, outputTokens: { total: 371 } }
+            }
+          ]
         })
     })
     yield* llm.registerProvider(summaryId, () => Effect.succeed(summary))

@@ -438,9 +438,10 @@ test("finish-step continues past 16, respects explicit limits and leaves scope w
     }))
     yield* events.on("etsc/agent/finish-step", () => Effect.fail(new AgentLoopError({ message: "blocked" })))
     expect(yield* Effect.flip(loop.runTurn(options))).toMatchObject({ message: "blocked" })
-    expect((yield* session.history).slice(-2)).toMatchObject([{ kind: "assistant", text: "19" }, {
-      kind: "turn-failed"
-    }])
+    expect((yield* session.history).slice(-2)).toMatchObject([
+      { kind: "assistant", text: "19" },
+      { kind: "turn-failed" }
+    ])
   })))
 })
 

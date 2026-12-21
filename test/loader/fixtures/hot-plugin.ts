@@ -28,8 +28,7 @@ export const failsToImport = () => source("export const plugin = (")
  * A DSH component, `export function apply(ctx, config)`. It logs its start to `globalThis.__dshLog`, and a disposer
  * registered with `ctx.effect` logs its stop, so a test can see the order of mount and unmount.
  */
-export const dshSource = (version: string) =>
-  `export function apply(ctx, config) {
+export const dshSource = (version: string) => `export function apply(ctx, config) {
   const log = globalThis.__dshLog ??= []
   log.push("start:${version}")
   ctx.effect(() => () => { log.push("stop:${version}") })
@@ -37,8 +36,7 @@ export const dshSource = (version: string) =>
 `
 
 /** A DSH component whose default export is a class. The constructor logs like `dshSource`. */
-export const dshClassSource = (version: string) =>
-  `export default class Probe {
+export const dshClassSource = (version: string) => `export default class Probe {
   constructor(ctx) {
     const log = globalThis.__dshLog ??= []
     log.push("start:${version}")
@@ -48,8 +46,7 @@ export const dshClassSource = (version: string) =>
 `
 
 /** A DSH component whose default export is an `{ apply }` object. */
-export const dshObjectSource = (version: string) =>
-  `export default {
+export const dshObjectSource = (version: string) => `export default {
   apply(ctx) {
     const log = globalThis.__dshLog ??= []
     log.push("start:${version}")

@@ -16,10 +16,12 @@ test("the shared budget schema and unit retain the existing public types", () =>
 })
 
 test("capacity exposes the effective window, reserves and independent input limit", async () => {
-  const capacity = await Effect.runPromise(ContextBudget.resolve({ contextWindow: 16384, outputReserve: 512 }, {
-    unit: "tokens",
-    model: { id, contextWindow: 8192, maxInputTokens: 5000 }
-  }))
+  const capacity = await Effect.runPromise(
+    ContextBudget.resolve(
+      { contextWindow: 16384, outputReserve: 512 },
+      { unit: "tokens", model: { id, contextWindow: 8192, maxInputTokens: 5000 } }
+    )
+  )
   expectTypeOf(capacity).toEqualTypeOf<ContextBudget.InputCapacity>()
   expect(capacity).toEqual({
     unit: "tokens",

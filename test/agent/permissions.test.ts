@@ -245,9 +245,13 @@ test("mixed runtime protects native and DSH definitions, including direct Cordis
         }
       }
       for (const name of ["custom", "load_workspace_dependencies"]) {
-        const result = yield* Effect.result(Effect.tryPromise(() =>
-          direct.get(name).execute(name === "custom" ? { name: "file" } : {}, { signal: new AbortController().signal })
-        ))
+        const result = yield* Effect.result(
+          Effect.tryPromise(() =>
+            direct.get(name).execute(name === "custom" ? { name: "file" } : {}, {
+              signal: new AbortController().signal
+            })
+          )
+        )
         expect(Result.isFailure(result)).toBe(true)
       }
       expect(seen).toEqual(["file", "load_workspace_dependencies", "file", "load_workspace_dependencies"])

@@ -44,8 +44,10 @@ test("edit rejects missing or ambiguous matches and respects approval", () =>
       expect((yield* Effect.flip(edit(""))).message).toContain("Invalid input")
       expect((yield* Effect.flip(tools.execute("edit", { path: "missing", oldText: "aaa", newText: "x" }))).message)
         .toContain("file does not exist")
-      yield* Events.typed<ToolEvents>(launched.events).on("etsc/tools/pre-execute", () =>
-        Effect.fail(new ToolError({ message: "Denied" })))
+      yield* Events.typed<ToolEvents>(launched.events).on(
+        "etsc/tools/pre-execute",
+        () => Effect.fail(new ToolError({ message: "Denied" }))
+      )
       expect((yield* Effect.flip(edit("aaa"))).message).toBe("Denied")
       expect(yield* fs.readFileString(path)).toBe("aaa")
       expect(yield* fs.readDirectory(cwd)).toEqual(["text"])

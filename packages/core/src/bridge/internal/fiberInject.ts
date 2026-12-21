@@ -25,44 +25,45 @@ type MethodTarget = ((this: object, ...args: Array<unknown>) => unknown) & {
   [decoratorSymbol]?: { inject?: Record<string, unknown> }
 }
 
-const injectClass = (name: string, config?: unknown) =>
-(
-  value: (Function & { readonly inject?: CordisInject }) | MethodTarget,
-  decorator: ClassDecoratorContext | ClassMethodDecoratorContext
-): void => {
-  if (decorator.kind === "method") {
-    const method = value as MethodTarget
-    const meta = method[decoratorSymbol] ??= {}
-    const inject = meta.inject ??= Object.create(null) as Record<string, unknown>
-    inject[name] = config
-    decorator.addInitializer(function(this: unknown) {
-      const self = this as {
-        [trackerSymbol]?: { readonly property?: string }
-        [initHooksSymbol]?: Array<() => void>
-        readonly ctx: { inject: (inject: Record<string, unknown>, apply: (ctx: object) => unknown) => unknown }
-      }
-      const property = self[trackerSymbol]?.property
-      const hooks = (self[initHooksSymbol] ??= [])
-      hooks.push(() => {
-        self.ctx.inject(
-          inject,
-          (injected) =>
-            method.call(
-              property === undefined ? self : withProps(self, { [property]: injected })
-            )
-        )
+const injectClass =
+  (name: string, config?: unknown) =>
+  (
+    value: (Function & { readonly inject?: CordisInject }) | MethodTarget,
+    decorator: ClassDecoratorContext | ClassMethodDecoratorContext
+  ): void => {
+    if (decorator.kind === "method") {
+      const method = value as MethodTarget
+      const meta = method[decoratorSymbol] ??= {}
+      const inject = meta.inject ??= Object.create(null) as Record<string, unknown>
+      inject[name] = config
+      decorator.addInitializer(function(this: unknown) {
+        const self = this as {
+          [trackerSymbol]?: { readonly property?: string }
+          [initHooksSymbol]?: Array<() => void>
+          readonly ctx: { inject: (inject: Record<string, unknown>, apply: (ctx: object) => unknown) => unknown }
+        }
+        const property = self[trackerSymbol]?.property
+        const hooks = (self[initHooksSymbol] ??= [])
+        hooks.push(() => {
+          self.ctx.inject(
+            inject,
+            (injected) =>
+              method.call(
+                property === undefined ? self : withProps(self, { [property]: injected })
+              )
+          )
+        })
       })
-    })
-    return
+      return
+    }
+    if (decorator.kind !== "class") {
+      throw new Error("@Inject() can only be used on class or class methods")
+    }
+    const component = value as Function & { readonly inject?: CordisInject }
+    const inject = resolveInject(component.inject)
+    inject[name] = config ?? null
+    Object.defineProperty(component, "inject", { configurable: true, writable: true, value: inject })
   }
-  if (decorator.kind !== "class") {
-    throw new Error("@Inject() can only be used on class or class methods")
-  }
-  const component = value as Function & { readonly inject?: CordisInject }
-  const inject = resolveInject(component.inject)
-  inject[name] = config ?? null
-  Object.defineProperty(component, "inject", { configurable: true, writable: true, value: inject })
-}
 
 export const resolveInject = (
   inject: CordisInject | null | undefined,

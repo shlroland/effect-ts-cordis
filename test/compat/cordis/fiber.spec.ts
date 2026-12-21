@@ -659,16 +659,19 @@ describe("Fiber", () => {
     const received: Array<unknown> = []
     const applied: Array<unknown> = []
     try {
-      const fiber = root.use({
-        Config,
-        apply(_ctx: CompatContext, config: unknown) {
-          applied.push(config)
-          _ctx.on("internal/update", (config: unknown, next: () => unknown) => {
-            received.push(config)
-            return next()
-          })
-        }
-      }, { ok: true }) as CompatFiber
+      const fiber = root.use(
+        {
+          Config,
+          apply(_ctx: CompatContext, config: unknown) {
+            applied.push(config)
+            _ctx.on("internal/update", (config: unknown, next: () => unknown) => {
+              received.push(config)
+              return next()
+            })
+          }
+        },
+        { ok: true }
+      ) as CompatFiber
       await fiber.await()
       expect(applied).toEqual([{ ok: true, resolved: true }])
 
@@ -686,15 +689,18 @@ describe("Fiber", () => {
     const received: Array<unknown> = []
     const applied: Array<unknown> = []
     try {
-      const fiber = await root.use({
-        Config,
-        apply(ctx: CompatContext, config: unknown) {
-          applied.push(config)
-          ctx.on("internal/update", (config: unknown) => {
-            received.push(config)
-          })
-        }
-      }, { ok: true }) as CompatFiber
+      const fiber = await root.use(
+        {
+          Config,
+          apply(ctx: CompatContext, config: unknown) {
+            applied.push(config)
+            ctx.on("internal/update", (config: unknown) => {
+              received.push(config)
+            })
+          }
+        },
+        { ok: true }
+      ) as CompatFiber
 
       const source = { ok: true, extra: 1 }
       await fiber.update(source)

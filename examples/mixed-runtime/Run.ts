@@ -90,20 +90,28 @@ export function verifyMixedRuntime(format: "toml" | "dsh") {
       const { seq: turnStart } = dshSession.append("turn/start", { turn: 1 })
       yield* session.append({ kind: "user", text: "Replace this turn" })
       const callId = ToolCallId("discarded-tool")
-      dshSession.append("assistant/message", {
-        turn: 1,
-        step: 1,
-        message: createAssistantMessage({
-          content: [{ type: "tool-call", id: callId, name: "uppercase", arguments: "{}" }],
-          source: { provider: "example", model: "example" }
-        }),
-        stream: []
-      }, { surfaceOp: "append" })
-      dshSession.append("tool/result", {
-        turn: 1,
-        step: 1,
-        message: createToolResultMessage({ callId, content: [{ type: "text", text: "OLD" }], isError: false })
-      }, { surfaceOp: "append" })
+      dshSession.append(
+        "assistant/message",
+        {
+          turn: 1,
+          step: 1,
+          message: createAssistantMessage({
+            content: [{ type: "tool-call", id: callId, name: "uppercase", arguments: "{}" }],
+            source: { provider: "example", model: "example" }
+          }),
+          stream: []
+        },
+        { surfaceOp: "append" }
+      )
+      dshSession.append(
+        "tool/result",
+        {
+          turn: 1,
+          step: 1,
+          message: createToolResultMessage({ callId, content: [{ type: "text", text: "OLD" }], isError: false })
+        },
+        { surfaceOp: "append" }
+      )
       assert.equal((yield* forkBefore(turnStart).pipe(Effect.flip))._tag, "SessionError")
       dshSession.append("turn/end", { turn: 1, reason: { kind: "completed" } })
       assert.equal((yield* forkBefore(turnStart + 1).pipe(Effect.flip))._tag, "SessionError")

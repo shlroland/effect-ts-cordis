@@ -111,11 +111,10 @@ test("source attribution follows merged user parts, refresh and steering without
       { kind: "context", partIndex: 1, source: "workspace-instructions" },
       { kind: "context", partIndex: 2, source: "skill-catalog" }
     ])
-    expect(reports[1]?.slice(-2)).toMatchObject([{ kind: "assistant" }, {
-      kind: "user",
-      messageIndex: 3,
-      partIndex: 0
-    }])
+    expect(reports[1]?.slice(-2)).toMatchObject([
+      { kind: "assistant" },
+      { kind: "user", messageIndex: 3, partIndex: 0 }
+    ])
     expect(JSON.stringify(yield* session.records)).not.toContain("dynamic")
   }))))
 
@@ -127,11 +126,10 @@ test("a projected summary and identical user text retain separate origins", () =
     yield* session.append({ kind: "user", text: "Old work" })
     yield* session.append({ kind: "turn-ended", turnId, status: "completed" })
     const state = yield* session.historyState
-    yield* session.commitCompaction!({
-      sessionId: session.id,
-      segmentId: state.currentSegmentId,
-      nextSeq: state.nextSeq
-    }, { version: 1, operationId: randomUUID(), coversThrough: state.nextSeq - 1, summary: "Done" })
+    yield* session.commitCompaction!(
+      { sessionId: session.id, segmentId: state.currentSegmentId, nextSeq: state.nextSeq },
+      { version: 1, operationId: randomUUID(), coversThrough: state.nextSeq - 1, summary: "Done" }
+    )
     const items: Array<UsageItem> = []
     yield* events.on(
       AgentEvents.PreStep,

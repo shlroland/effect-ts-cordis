@@ -98,9 +98,9 @@ export const runProbe = Effect.fn("capacity.probe")(
     const failed: Array<Kind> = []
     for (const kind of kinds) {
       const measure = Effect.fnUntraced(function*(phase: Phase, request: LlmRequest) {
-        const estimate = (yield* meter.measure(request).pipe(Effect.mapError((cause) =>
-          new LlmError({ message: cause.message, cause })
-        ))).total
+        const estimate = (yield* meter.measure(request).pipe(
+          Effect.mapError((cause) => new LlmError({ message: cause.message, cause }))
+        )).total
         const response = yield* llm.generate(request).pipe(
           Effect.provideService(FetchHttpClient.Fetch, guard.transport(phase === "summary" ? "summary" : "main"))
         )

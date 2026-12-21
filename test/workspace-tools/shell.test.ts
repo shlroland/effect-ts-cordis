@@ -51,8 +51,10 @@ test("shell runs in its workspace, reports nonzero exits and respects approval",
         truncated: false
       })
       expect(result).toMatchObject({ output: expect.stringContaining("failure") })
-      yield* Events.typed<ToolEvents>(launched.events).on("etsc/tools/pre-execute", () =>
-        Effect.fail(new ToolError({ message: "Denied" })))
+      yield* Events.typed<ToolEvents>(launched.events).on(
+        "etsc/tools/pre-execute",
+        () => Effect.fail(new ToolError({ message: "Denied" }))
+      )
       const denied = yield* Effect.flip(tools.execute("shell", { command: "printf unexpected > denied" }))
       expect(denied.message).toBe("Denied")
       expect(yield* fs.exists(`${cwd}/denied`)).toBe(false)

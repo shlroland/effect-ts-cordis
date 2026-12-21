@@ -65,10 +65,11 @@ test("output limits require provider support and respect the selected model's ce
     yield* llm.generate(request)
     yield* llm.generate({ ...request, maxOutputTokens: 64 })
     yield* llm.generate({ ...request, model: { ...unlisted, reasoningEffort: "high" }, maxOutputTokens: 65 })
-    expect(calls).toEqual([[ref.id], [ref.id, { maxOutputTokens: 64 }], [
-      unlisted.id,
-      { maxOutputTokens: 65, reasoningEffort: "high" }
-    ]])
+    expect(calls).toEqual([
+      [ref.id],
+      [ref.id, { maxOutputTokens: 64 }],
+      [unlisted.id, { maxOutputTokens: 65, reasoningEffort: "high" }]
+    ])
   }))))
 
 test("listing a catalog reads an immutable snapshot without calling the provider", async () => {
@@ -189,10 +190,11 @@ test("a TOML provider serves streaming chat and compaction until its plugin is d
       expect(deltas).toEqual(["chat ", "high"])
       expect(reply).toBe("chat high")
 
-      const result = yield* compaction.compact(agent.session, { model, prompt: "" }, {
-        contextWindow: 4096,
-        outputReserve: 256
-      })
+      const result = yield* compaction.compact(
+        agent.session,
+        { model, prompt: "" },
+        { contextWindow: 4096, outputReserve: 256 }
+      )
       expect(result).toMatchObject({ kind: "committed", commit: { summary: "summary brief" } })
 
       const provider = (yield* launched.root.children).find((child) => child.name === "local-models")

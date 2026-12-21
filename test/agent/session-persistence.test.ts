@@ -33,8 +33,8 @@ name = "@etsc/session-persistence-jsonl"
 root = ${JSON.stringify(root)}
 ${compression === "none" ? "compression = \"none\"" : ""}
 ${
-        automaticCompaction
-          ? `[[plugins]]
+  automaticCompaction
+    ? `[[plugins]]
 id = "compaction"
 name = "@etsc/context-compaction"
 [plugins.config]
@@ -43,12 +43,17 @@ model = "summary"
 summaryWindow = 8000
 summaryOutputReserve = 300
 keepRecentTurns = 1
-${previewBytes === undefined ? "" : `toolResultPreviewBytes = ${previewBytes}`}
+${
+  previewBytes ===
+    undefined
+    ? ""
+    : `toolResultPreviewBytes = ${previewBytes}`
+}
 [plugins.config.automatic]
 contextWindow = 2820
 outputReserve = 200`
-          : ""
-      }
+    : ""
+}
 `
     )
     return { profile: { profileDir, installAnchor }, root }
@@ -399,12 +404,10 @@ test("compaction survives reopening without its plugin and rollback restores ori
         const state = yield* session.historyState
         const commit = session.commitCompaction
         if (commit === undefined) throw new Error("Missing native compaction commit")
-        yield* commit({ sessionId: session.id, segmentId: state.currentSegmentId, nextSeq: state.nextSeq }, {
-          version: 1,
-          operationId: randomUUID(),
-          coversThrough: 3,
-          summary: "Historical result"
-        })
+        yield* commit(
+          { sessionId: session.id, segmentId: state.currentSegmentId, nextSeq: state.nextSeq },
+          { version: 1, operationId: randomUUID(), coversThrough: 3, summary: "Historical result" }
+        )
         return { id: session.id, turnId, history: yield* session.contextHistory }
       }))
       yield* Effect.scoped(Effect.gen(function*() {

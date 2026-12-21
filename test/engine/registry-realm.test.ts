@@ -31,8 +31,10 @@ describe("Registry realms", () => {
         const target = (yield* (yield* install("B")).children)[0]!
         const wait = (child: Instance.Instance, status: "Pending" | "Active") =>
           Stream.runHead(
-            Stream.filter(child.states, (s) =>
-              s.status === status && (status === "Active" || Option.isSome(s.waitReason)))
+            Stream.filter(
+              child.states,
+              (s) => s.status === status && (status === "Active" || Option.isSome(s.waitReason))
+            )
           )
         yield* wait(source, "Active")
         yield* wait(target, "Pending")

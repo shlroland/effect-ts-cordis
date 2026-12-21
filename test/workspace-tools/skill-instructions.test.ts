@@ -111,10 +111,11 @@ test("final context escaping and replacement text count against both quotas", as
   expect(measured[0]).toContain("Replace the earlier summary for \"review\".")
   expect(measured[0]).toContain("&lt;/context>")
   for (
-    const [maxCatalogBytes, available] of [[exactBytes, exactTokens * 50], [exactBytes - 1, 10000], [
-      exactBytes,
-      (exactTokens - 1) * 50
-    ]] as const
+    const [maxCatalogBytes, available] of [
+      [exactBytes, exactTokens * 50],
+      [exactBytes - 1, 10000],
+      [exactBytes, (exactTokens - 1) * 50]
+    ] as const
   ) {
     const result = await Effect.runPromise(budgetedSkillInstructions(skills, {
       budget: snapshot(available),

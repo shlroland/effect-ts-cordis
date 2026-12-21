@@ -93,10 +93,11 @@ if (import.meta.main) {
   const { default: probe } = await import("../../docs/context-capacity-deepseek-flash.json")
   await Effect.runPromise(Effect.gen(function*() {
     for (const contextWindow of [16384, 8192]) {
-      const rows = yield* replayCapacity(csv, { contextWindow, outputReserve: contextWindow / 8 }, {
-        contextWindow: 32768,
-        outputReserve: 1024
-      })
+      const rows = yield* replayCapacity(
+        csv,
+        { contextWindow, outputReserve: contextWindow / 8 },
+        { contextWindow: 32768, outputReserve: 1024 }
+      )
       yield* Console.log({ dataset: "C5", contextWindow, requests: rows.length })
       const mismatches = rows.filter((row) => row.missed || row.premature)
       if (mismatches.length) yield* Console.table(mismatches)

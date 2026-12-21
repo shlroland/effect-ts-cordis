@@ -110,8 +110,10 @@ test("search reports a missing configured ripgrep and uses the Tools approval ho
       const tools = yield* launched.registry.get(Tools)
       const input = { pattern: "a" }
       expect((yield* Effect.flip(tools.execute("search", input))).message).toContain(`Cannot find ripgrep (${rgPath})`)
-      yield* Events.typed<ToolEvents>(launched.events).on("etsc/tools/pre-execute", () =>
-        Effect.fail(new ToolError({ message: "Denied" })))
+      yield* Events.typed<ToolEvents>(launched.events).on(
+        "etsc/tools/pre-execute",
+        () => Effect.fail(new ToolError({ message: "Denied" }))
+      )
       expect((yield* Effect.flip(tools.execute("search", input))).message).toBe("Denied")
       yield* Instance.dispose(launched.root)
       expect(yield* tools.list).toEqual([])

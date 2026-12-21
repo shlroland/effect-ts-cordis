@@ -108,8 +108,8 @@ export const matches = (
 ): boolean =>
   JSON.stringify([...observed.events].sort()) === JSON.stringify([...expected.events].sort())
   && JSON.stringify(observed.services) === JSON.stringify(Object.fromEntries(
-      services.map((id) => [id, expected.services[id] ?? null])
-    ))
+    services.map((id) => [id, expected.services[id] ?? null])
+  ))
 
 /**
  * Runs each step: act, poll the observed trace and services until they match or the timeout passes, then wait a quiet

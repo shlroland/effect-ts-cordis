@@ -243,11 +243,10 @@ test("bound processes share approval identity, preserve argv and hide host logs"
           output: "split"
         }
       ])
-      expect(seen).toEqual([{ action: "shell", resource: command, cwd, bindingId }, {
-        action: "search",
-        resource: cwd + "/file",
-        bindingId
-      }])
+      expect(seen).toEqual([
+        { action: "shell", resource: command, cwd, bindingId },
+        { action: "search", resource: cwd + "/file", bindingId }
+      ])
       expect(closed).toBe(2)
       expect(hostCalls).toBe(0)
     })).pipe(Effect.provide(layer))

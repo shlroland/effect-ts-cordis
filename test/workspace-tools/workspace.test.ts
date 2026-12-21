@@ -106,20 +106,23 @@ config = { rgPath = ${JSON.stringify(rgPath)} }
             expect(prompt.content).toHaveLength(2)
             expect(prompt.content[1]).toMatchObject({
               role: "user",
-              content: [{ text: "Inspect the project." }, {
-                text: [
-                  "<context>\n## Project instructions from \"AGENTS.md\"",
-                  "Root convention.",
-                  "## Project instructions from \"app/CLAUDE.md\"",
-                  "Application convention.",
-                  "## Project instructions from \".cursor/rules/project/always.mdc\"",
-                  "Cursor convention.",
-                  "## Project instructions from \"GEMINI.md\"",
-                  "Gemini convention.",
-                  "## Project instructions from \".github/copilot-instructions.md\"",
-                  "Copilot convention.\n</context>"
-                ].join("\n\n")
-              }]
+              content: [
+                { text: "Inspect the project." },
+                {
+                  text: [
+                    "<context>\n## Project instructions from \"AGENTS.md\"",
+                    "Root convention.",
+                    "## Project instructions from \"app/CLAUDE.md\"",
+                    "Application convention.",
+                    "## Project instructions from \".cursor/rules/project/always.mdc\"",
+                    "Cursor convention.",
+                    "## Project instructions from \"GEMINI.md\"",
+                    "Gemini convention.",
+                    "## Project instructions from \".github/copilot-instructions.md\"",
+                    "Copilot convention.\n</context>"
+                  ].join("\n\n")
+                }
+              ]
             })
             return [{ type: "text-delta", id: "reply", delta: "Ready." }]
           }))
