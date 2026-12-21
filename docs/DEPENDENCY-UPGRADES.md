@@ -167,11 +167,12 @@ mise exec -- bun install --frozen-lockfile
 - 取消 Oxlint CLI 1.98.0 升级。此前试升报告了 [Cleanup](../packages/core/src/engine/Instance/internal/current.ts) 的两个字段和 [Context](../packages/core/src/bridge/index.ts) 的声明合并问题，尚未确认是否误报。
 - [bun fmt](https://bun.com/docs/format) 支持现有文件类型，使用 Prettier 风格。将 `dprint output-file-paths` 列出的 680 个文件传给 `bun fmt --list-different --print-width 120 --no-semi --trailing-comma none --arrow-parens always --end-of-line lf`，406 个文件有差异，包括 367 个 TS、3 个 TSX、1 个 JS、19 个 JSON 和 16 个 Markdown。若决定统一格式，单独提交全仓格式化变更。
 
-## Fumadocs 17 试升报告
+## Fumadocs 17 和 MDX 16（2026-12-21）
 
-**结论。** 暂留当前版本，后续单独迁移。临时副本把 Core 和 UI 从 16.20.1 升到 17.0.2，MDX 从 15.6.6 升到 16.1.6。仓库文档站依赖未改。
+[文档站](../packages/docs/package.json)的 Core 和 UI 从 16.20.6 升至 17.0.3，MDX 从 15.6.6 升至 16.1.6。[Fumadocs 17](https://preview.fumadocs.dev/blog/v17) 默认使用 Base UI 和 Highlights。移除了旧弹窗组件的滚动锁定样式，保留页面滚动条预留空间。
 
-- [Fumadocs 17](https://preview.fumadocs.dev/blog/v17) 默认使用 Base UI 和 Highlights，并移除部分旧 API。[MDX 16](https://preview.fumadocs.dev/blog/mdx-v16) 默认按需加载。[文档源](../packages/docs/src/lib/source.ts)已用宏和异步加载，后续可将[文档路由](../packages/docs/src/routes/{-$lang}/docs/$.tsx)中的客户端访问迁到 `docs.client()`。
-- 两版类型检查均通过。新版中英文搜索在本地返回结果。全站 JS 分块的 gzip 体积合计增加约 5%，首屏下载量尚未测量。
-- 两版均出现 Wrangler 启动超时。新版还在预渲染期间遇到连接重置。临时延长 Nitro 等待时间、调整并发并启用重试后，新版构建退出码为 0，生成 100 个 HTML 页面，含 442 个代码块。预览进程退出时 Nitro 仍记录了 143。临时设置未写入仓库。
-- 正式迁移前先用未修改的 Nitro 复验 CI 构建，再检查语言切换、移动端侧栏、搜索弹窗、代码高亮和首屏资源。TanStack Router、Start、Vite、Nitro 和 Wrangler 的升级可分开验证。
+- [文档源](../packages/docs/src/lib/source.ts)使用 [MDX 16](https://preview.fumadocs.dev/blog/mdx-v16) 默认的按需加载。[文档路由](../packages/docs/src/routes/{-$lang}/docs/$.tsx)通过 `docs.client()` 预加载正文和目录，标题与描述取自服务端加载结果。
+- 在隔离副本中以 `e5183f4` 为升级前基线。两版生成的 100 页路径、语言、标题、描述、标题锚点、链接目标集合和 442 个代码块的文本均一致。生成的路由文件未变。
+- 本地 Chrome 验证了搜索跳转、英文切换到中文、浅色与深色代码高亮、移动端侧栏和中文搜索。中英文搜索 API、6 条旧链接重定向和两种语言下的 404 均通过。
+- 按 Chrome 独立会话首次请求的 JS 文件逐个 gzip 估算，首页增加约 1.9 KiB，英文和中文快速开始页分别增加约 3.4 KiB 和 3.5 KiB。全站 JS 分块的 gzip 总量增加约 5.5%。Vite 提示入口分块压缩前约 572 kB，超过 500 kB 的提示阈值。
+- 冻结安装、Lint、根项目和文档站类型检查、6 项架构测试及 `wrangler deploy --dry-run` 通过。旧版试升曾遇到预览启动超时和连接重置。本次在本机按 CI 环境构建未修改 Nitro 的等待时间，成功生成全部页面。关闭预览进程仍记录 143，构建命令返回 0。未部署。

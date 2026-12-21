@@ -3,11 +3,10 @@ import { defineDocs } from "fumadocs-mdx/macro"
 import { i18n } from "./i18n.ts"
 
 export const docs = defineDocs({
-  dir: "content/docs",
-  docs: {
-    async: true
-  }
+  dir: "content/docs"
 })
+
+export const docsClient = docs.client()
 
 export const source = loader({
   i18n,

@@ -1,7 +1,7 @@
 import { useMDXComponents } from "@/components/mdx"
 import { localeOf } from "@/lib/i18n"
 import { baseOptions } from "@/lib/layout.shared"
-import { docs, source } from "@/lib/source"
+import { docsClient, source } from "@/lib/source"
 import { createFileRoute, notFound, redirect } from "@tanstack/react-router"
 import { createServerFn } from "@tanstack/react-start"
 import { useFumadocsLoader } from "fumadocs-core/source/client"
@@ -25,7 +25,7 @@ export const Route = createFileRoute("/{-$lang}/docs/$")({
       })
     }
     const data = await serverLoader({ data: { slugs, lang: localeOf(params.lang) } })
-    await docs.getPage(data.path)?.preload()
+    await docsClient.getPage(data.path)?.preload()
     return data
   },
   head: ({ loaderData }) => ({
@@ -54,8 +54,9 @@ const serverLoader = createServerFn({
     }
   })
 
-function Content({ path }: { path: string }) {
-  const page = docs.getPage(path)
+function Content() {
+  const { path, title, description } = Route.useLoaderData()
+  const page = docsClient.getPage(path)
   if (!page) throw new Error(`unknown page: ${path}`)
 
   const { toc } = use(page.load())
@@ -63,8 +64,8 @@ function Content({ path }: { path: string }) {
 
   return (
     <DocsPage toc={toc}>
-      <DocsTitle>{page.title}</DocsTitle>
-      <DocsDescription>{page.description}</DocsDescription>
+      <DocsTitle>{title}</DocsTitle>
+      <DocsDescription>{description}</DocsDescription>
       <DocsBody>
         <MDX components={useMDXComponents()} />
       </DocsBody>
@@ -84,7 +85,7 @@ function Page() {
       tabMode="top"
     >
       <Suspense>
-        <Content path={data.path} />
+        <Content />
       </Suspense>
     </DocsLayout>
   )
