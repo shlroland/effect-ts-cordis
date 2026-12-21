@@ -119,6 +119,31 @@ mise exec -- bun install --frozen-lockfile
 - 去掉上述本地优化，按 [CI](../.github/workflows/check.yml) 的构建环境在本机复测。TanStack 默认按 CPU 数并发抓取，本机为 12。两次构建都在 Wrangler 重载静态资源时遇到 `ECONNRESET`。将[文档预渲染并发数](../packages/docs/vite.config.ts)限制为 2 后，三次构建中两次生成全部 100 页，另一次在抓取前等待端口超时。并发限制只影响构建期间的页面抓取。
 - 两个版本组合的路由文件均未变化。与升级前的本地产物相比，100 页的路径、标题、链接目标集合（忽略提交标识）和每页代码块数量均一致，共 442 个代码块。两版 Worker 的 Miniflare 搜索测试均通过，中英文首条结果分别为 `/docs/quickstart` 和 `/zh/docs/quickstart`。最终版本的 `wrangler deploy --dry-run` 通过，未部署。
 
+## GitHub Actions 和 Playwright（2026-12-21）
+
+- [检查](../.github/workflows/check.yml)、[CodeQL](../.github/workflows/codeql.yml) 和[发布](../.github/workflows/publish.yml)工作流继续按主版本引用 Action。`actions/checkout`、`actions/setup-node` 从 v4 升至 v7，`actions/cache` 从 v4 升至 v6，`jdx/mise-action` 从 v2 升至 v5。保留 Node 24、现有缓存键和 DSH 对照提交。三个工作流通过 actionlint 1.7.12，9 处调用的参数与对应版本的 `action.yml` 一致。未触发远程工作流。
+- [DSH Web 示例](../examples/dsh-web/demo/package.json)的 `playwright-core` 从 1.61.1 升至 1.66.1，README 和中英文安装说明同步更新。示例在根工作区之外，使用 `bun run demo:dsh:install` 独立安装。在 Node 24 和本地 Chrome 下运行 `bun test/compat/dsh/web.ts examples/dsh-web/demo/package.json --demo` 通过，覆盖插件刷新、Standard 工具、Shell 结果、模型回复和历史记录。
+
+## dprint 插件升级（2026-12-21）
+
+使用 dprint 0.67.1 在隔离副本中分别替换 [WASM 插件](https://plugins.dprint.dev/info.json)，比对 681 个文件格式化前后的内容，再执行 `dprint check`。下表记录试升时的格式差异。
+
+| 插件       | 原版本 | 试升版本 | 格式变化                                                       |
+| ---------- | ------ | -------- | -------------------------------------------------------------- |
+| Markdown   | 0.20.0 | 0.31.1   | 0 个文件                                                       |
+| JSON       | 0.21.1 | 0.28.3   | 27 个 package.json，涉及顶层字段和依赖排序。解析后值相同       |
+| TypeScript | 0.93.4 | 0.104.2  | 29 个 TS 文件和 4 个 Markdown 文件，涉及换行、导入顺序和代码块 |
+
+- **已升级 Markdown 和 JSON。** [仓库配置](../dprint.json)采用 Markdown 0.31.1 和 JSON 0.28.3。将 [`packageJson.applyConventions`](https://dprint.dev/plugins/json/config/#packagejsonapplyconventions) 设为 `false`，保留原有清单顺序。两个插件一起试升后 681 个文件均无格式变化。
+- **已升级 TypeScript 插件。** 从 0.93.4 升至 0.104.2，同时将 `semiColons` 改为 `semicolons`，保留 `"asi"`。新旧插件均拒绝对方的配置键。TypeScript 编译器仍为 7.1.2。
+- **Effect 示例统一保留 `yield*`。** 在旧版插件下给[架构文档](ARCHITECTURE.md)和[上下文预算研究](CONTEXT-BUDGET-RESEARCH.md)的 5 个代码块补上 `Effect.gen`，修复 6 处多余空格。随后补全[模型目录示例](MODEL-CAPABILITIES-RESEARCH.md)及 [agent-headless](../packages/agent-headless/README.md)、[agent-permissions](../packages/agent-permissions/README.md)、[agent-runtime](../packages/agent-runtime/README.md) 中的生成器上下文。新旧插件均保留这 4 个代码块内的 11 处 `yield*`。
+
+### TypeScript 插件配置复验
+
+- 保持 Markdown 代码块格式化开启。全局关闭算术运算符两侧空格会影响 147 个文件，还会让片段里的星号紧贴后面的表达式。调整参数和数组换行选项也未减少受影响的 TS 文件数。
+- 旧版检查通过后切换新版，681 个文件中仅 29 个 TS 文件需要格式化。逐文件比较 Bun 在 `minifyWhitespace` 下的转译结果，输出一致。[supervise.ts](../packages/core/src/engine/Instance/internal/supervise.ts) 中同一模块的类型导入移到值导入之前。对齐这两行后，29 个文件的 TypeScript 语法树结构与叶节点文本一致。
+- `bun run lint` 和 `bun run check-types` 通过。`bun run test` 使用默认超时，1041 项通过、14 项跳过、0 项失败。跳过项涉及未配置的 DSH 对照环境和 Cordis 内部行为。
+
 ## 后续候选
 
 | 依赖       | 本次核对的版本             | 验证重点                                                                                   |
