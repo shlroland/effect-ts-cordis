@@ -71,6 +71,18 @@
 
 Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙箱。
 
+## 近期优先级与 Durable 暂缓决定
+
+2026-12-20 更新。近期优先完善 Agent Host 与双向 RPC、PTC 和 Goal，继续推进 Docker 沙箱、权限与写保护。通用 Workflow 插件可以独立评估，普通 Agent 和 Goal 不强制依赖 Workflow 或 Cluster。
+
+**暂缓 Durable 开发，保留恢复所需的设计信息。** 等上述能力的运行流程稳定，或出现明确的跨进程恢复需求时，再按以下顺序评估。无需等所有 Agent 功能完成。
+
+1. 宿主级恢复。先解决输入持久化与去重，再评估中断后如何核对状态、获得授权并启动新的 Turn。
+2. 运行时级恢复。根据实际场景决定是否需要在原 Turn 内恢复审批、工具调用、模型请求和 PTC 程序。
+3. 后续再推进 Plan → Execute、Reviewer、多 Agent 编排与通用模式实验。分布式部署按需考虑。
+
+恢复设计要点、候选方案与崩溃实验见 [Durable Agent 调研](DURABLE-AGENT-RESEARCH.md#后续开发备忘)。
+
 ## 上下文管理验证
 
 - C1.1 已接入 [TokenMeter](../packages/token-meter/README.md)。手动和自动压缩共用同一套请求与文本估算规则。装配方式和兼容性见 [ADR 0008](adr/0008-token-meter.md)。
@@ -84,7 +96,7 @@ Skills 只提供指令，不自动授予权限。cwd 和路径解析不等于沙
 - [C6](CONTEXT-CAPACITY.md) 已用 12 次 DeepSeek 请求核对全量估算。按 4,096 的实验窗口，首次请求漏判 3 次，摘要请求漏判 4 次。离线回放显示，统一放大估算会误拦可用请求。
 - [C7](INPUT-RESERVE.md) 已回放 50 条请求和 32 种窗口，并完成 18 组离线长任务。修复单独成块的短摘要被重复压缩的问题。额外输入预留会增加误拦与摘要调用，暂不开放倍率配置。
 
-## 下一阶段建议：模型接入
+## 模型接入进展
 
 - [M1](MODEL-PROVIDER-PLAN.md) 已完成。根据[调研](MODEL-PROVIDER-RESEARCH.md)和 [Effect AI 扩展实验](EFFECT-AI-EXTENSIONS.md)复用现有 Responses 适配器。宿主与插件可以注册自定义 Provider，对话和摘要各自使用[模型引用](adr/0009-model-reference.md)。已验证请求选择、用量指纹、路由生命周期、取消和旧会话恢复。M1 前后 18 组 C7 离线任务结果和调用次数逐组一致。独立发包待定。
 - [M2.1 调研](MODEL-CAPABILITIES-RESEARCH.md)已对照 Pi、OpenCode、DSH 和 Codex，验证宿主目录与按 ID 请求可以分开，输出预留也不会自动限制 HTTP 请求。
@@ -149,6 +161,7 @@ write 与 edit 已接入。以下保留早期设计与候选验收条件，跨 A
 
 ## 相关现有计划
 
+- [Effect 4.2 应用评估](EFFECT-4.2-PLAN.md)涵盖运行时诊断、宿主 RPC、工具结果、进程退出状态和 Effect UI，均待逐项讨论。
 - [架构](ARCHITECTURE.md)
 - [原生插件计划](S7-NATIVE-PLUGIN-PLAN.md)
 - [DSH 兼容计划](DSH-BRIDGE-PLAN.md)

@@ -15,7 +15,7 @@ H1 已实现 [snapshot(agent)](../packages/agent-headless/src/Snapshot.ts) 与 [
 - **一次性任务**由命令持有 Agent 和连接。只需要最终文本时直接调用 `agent.send`。需要实时事件或交互审批时，先接入，再提交，等待本次提交结算后退出。
 - **长驻宿主**由应用持有 Agent，各个连接只持有自己的订阅。断开一个窗口只释放对应的资源。宿主负责决定何时取消任务和销毁 Agent。
 
-首版面向进程内 Effect 调用。HTTP、SSE、JSON-RPC、终端渲染、远程鉴权、跨进程订阅和逐 Token 持久化以后单独设计。
+首版面向进程内 Effect 调用。HTTP、SSE、JSON-RPC、终端渲染、远程鉴权、跨进程订阅和逐 Token 持久化以后单独设计。二进制构建实验、双向通信原型和接入边界见[宿主与 RPC 调研](AGENT-HOST-RPC.md)。
 
 ## 2. 已有能力与缺口
 

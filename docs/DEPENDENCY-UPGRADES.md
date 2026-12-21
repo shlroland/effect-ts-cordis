@@ -2,6 +2,56 @@
 
 2026-12-20 · 版本取自工作区清单、[锁文件](../bun.lock)、`bun outdated --recursive` 和 npm 发布标签。候选版本是本次核对的快照，实施前再确认。各项可独立决定。
 
+## 已升级的 Effect 生态
+
+`effect`、`@effect/platform-bun`、`@effect/platform-node-shared` 和 `@effect/ai-openai` 从 4.1.4 升至 4.2.1。升级 Effect 时保留了 `@effect/language-service@0.87.5`，随后在 TypeScript 7 迁移中换成 `@effect/tsgo@0.79.0`。Bun 适配器要求 `effect ^4.2.1`，因此 loader 和 app-boot 同步提高最低版本。其他库保留 `^4.1.4` 的 peer 范围。
+
+- 本机 Bun 1.5.0 下，冻结锁文件安装、lint、类型检查和独立消费端打包验证通过。
+- 临时副本首次试升时 1041 项通过、14 项跳过。实际工作区运行 `bun run check` 时 1034 项通过、14 项跳过、7 项超时。涉及工作区加载、搜索、DSH 工具审批、会话持久化和模块缓存。
+- 这 7 项按默认设置集中重跑仍有 2 项超时。仅为本次复跑设置 `bun test --timeout 30000` 后 7 项均通过。仓库默认超时未改，尚未验证默认设置下全量一次通过，也未完成固定上游源码的 DSH 对照。现有结果不足以归因于 Bun 或 Effect。
+
+新能力的适用场景、实验与待决问题见 [Effect 4.2 应用评估](EFFECT-4.2-PLAN.md)，包含运行时诊断、宿主 RPC、工具输出与 MCP、子进程退出状态、Effect UI 和路径过滤。
+
+## 已升级的 Bun 1.5.0 与类型声明
+
+[根清单](../package.json)的 `packageManager` 固定为 `bun@1.5.0`，`@types/bun` 同步固定为 1.5.0。[mise](../mise.toml)、[检查流程](../.github/workflows/check.yml)、[发布流程](../.github/workflows/publish.yml)和 [Nix 开发环境](../flake.nix)读取同一份版本声明。已发布库的最低运行时要求保持不变。
+
+- 本机 mise 的 1.4.4 目录曾包含 1.5.0 二进制。已分开安装并核对实际版本。以后用 `mise install bun` 安装项目指定版本，避免在 mise 目录中执行 `bun upgrade`。
+- 新终端和 `mise exec -- bun` 均选择 1.5.0。全新副本冻结安装通过。用 1.4.4 分别执行根目录安装、`bun run check` 和 `bun test`，[版本检查](../scripts/CheckBun.ts)均报出预期版本与实际版本。跳过生命周期脚本会绕过安装检查。
+- 在启用版本校验前，用同一份 Effect 4.2.1 代码对照上述 7 项。高负载下两版都出现相同的 6 项超时。这组数据不能用来判断版本间性能差异，未调整仓库默认测试超时。
+- 升级后 lint 和类型检查通过。`bun test --timeout 30000` 全量运行 1055 项，1032 项通过、14 项跳过、9 项失败。失败项涉及搜索、插件启动、子进程、模块加载和服务清理顺序。9 项分批复跑均通过，其中搜索用例在第二次复跑时通过。尚未验证全量一次通过。
+- Nix 开发环境已验证求值和启动脚本选用的 Bun 版本。固定版本的 DSH 上游依赖下载多次超时，未完成上游对照测试。
+
+[Bun 1.5 发布说明](https://bun.com/blog/bun-v1.5)中的原生编译可在[宿主分发调研](AGENT-HOST-RPC.md)中另行验证，重点观察动态插件加载与启动成本。
+
+## dprint、Lefthook 和 Zod（2026-12-21）
+
+- [dprint 0.64.3 → 0.67.1](https://github.com/dprint/dprint/releases/tag/0.67.1)。保留现有格式配置及三个 WASM 插件版本。全新副本冻结安装与 `bun run lint` 通过。
+- [Lefthook 2.2.2 → 2.3.3](https://github.com/evilmartians/lefthook/releases/tag/v2.3.3)。在临时 Git 仓库中用带空格的文件名验证了部分暂存、Bun Lint 自动修复、dprint 格式化和违规拦截。本仓库使用默认钩子路径。若本地显式设置了 `core.hooksPath`，新版默认会拒绝安装钩子，应先核对路径。
+- 暂缓混合运行时示例的 [Zod 4.6.7](https://github.com/colinhacks/zod/releases/tag/v4.6.7) 升级。试升时混合运行时和远程工具的 7 项测试均通过，但根项目类型检查耗尽默认约 4 GiB 的 Node 堆。临时提高到 6 GiB 后运行超过 3 分钟仍未完成，已停止。仓库未提高内存限制。
+- [示例](../examples/mixed-runtime/Run.ts)把 `z.number()` 传给 `@deepseek-ai/dsh-session-projection` 的 `stateSchema`，后者固定依赖 Zod 4.6.6。将示例恢复到同一版本，MCP 工具继续用 4.6.7。保留新版 dprint 和 Lefthook 后，默认内存设置下的 `bun run check-types` 通过，混合运行时和远程工具的 7 项测试再次通过。下次升级 DSH 时一起复核两端类型和检查成本。
+
+## 文档站补丁（2026-12-21）
+
+[文档站](../packages/docs/package.json)保持 Fumadocs 16，Core 和 UI 从 16.20.1 升至 16.20.6，MDX 保持 15.6.6。Vite 从 8.4.2 升至 8.4.4，srvx 从 1.0.8 升至 1.0.11，`@types/react` 从 19.3.3 升至 19.3.4。文档站和 [effect-oxc](../packages/effect-oxc/package.json) 的 `@types/node` 同步从 26.6.6 升至 26.6.12。
+
+- 使用同一份工作区源码和提交标识 `801b00a` 对照。两个独立副本的冻结安装和文档站类型检查均通过。两版首次按 CI 配置构建时均超过 Nitro 等待 Wrangler 启动的 10 秒上限。新版首次启用缓存重试时还出现一次预渲染连接重置。
+- 在两个副本中使用相同的临时环境变量重跑 `bun run docs:build`。设置 `NODE_COMPILE_CACHE` 指向临时目录，预先运行本机已安装的 `npx wrangler --version`，启用 `npm_config_offline=true`、`WRANGLER_LOG=error` 和 `BUN_CONFIG_MAX_HTTP_REQUESTS=4`。两版构建均返回 0，预览子进程关闭时 Nitro 均记录 143。未修改仓库的构建配置或超时。
+- 两版各生成 100 页，逐页比对路径、标题、链接目标集合和代码块数量均一致，共 442 个代码块。通过 Miniflare 向两版生成的 Worker 请求 `/api/search`，英文 `Quick start` 和中文「快速开始」的首条结果分别指向对应语言的快速开始页。英文连写 `quickstart` 在两版的前 10 条中均未命中该页。
+
+工作区复验也遇到默认启动超时。以下命令在本机完成构建并生成相同的 100 个页面。先执行冻结安装，保证离线运行时使用项目内的 Wrangler。环境变量仅作用于子 Shell。
+
+```sh
+mise exec -- bun install --frozen-lockfile
+(
+  export NODE_COMPILE_CACHE="$(mktemp -d)"
+  export npm_config_offline=true WRANGLER_SEND_METRICS=false WRANGLER_LOG=error
+  export BUN_CONFIG_MAX_HTTP_REQUESTS=4 CI=true NITRO_PRESET=cloudflare_module
+  export DOCS_COMMIT_SHA="$(git rev-parse HEAD)"
+  (cd packages/docs && npx wrangler --version) && mise exec -- bun run docs:build
+)
+```
+
 ## 已升级到 TypeScript 7.1.2（2026-12-21）
 
 工作区统一使用 `typescript@7.1.2`。根项目、文档站、effect-oxc 和 Bun 插件的 peer 均固定到这个版本。冻结安装后，锁文件、`bun pm ls --all` 和磁盘上的编译器均只有 TS 7。安装 [Bun 插件](../packages/bun-plugin/README.md)的应用也需升级到这个版本。使用已打包的 JavaScript 时无需安装编译器。
@@ -54,3 +104,32 @@
 - 根项目、文档站和 effect-oxc 类型检查、`bun run lint`、17 项架构、插件和 Logger 测试及 `bun run pack:release` 均通过。Effect 诊断覆盖 498 个文件，0 错误、0 警告、498 条提示。
 - 全量测试的前两次运行分别有 2 项和 1 项超过默认 5 秒限制，涉及会话恢复、长任务和 ModuleCache。三个文件按默认设置单独复跑，16 项均通过。第三次仅对该命令使用 `bun test --timeout 15000`，160 个文件中 1041 项通过、14 项跳过、0 项失败。跳过项涉及未配置的 DSH 对照环境和 Cordis 内部行为，未改仓库超时配置。
 - 文档站仍会触发此前 TS 6 基线也出现过的 Nitro 等待 Wrangler 启动超时。预热和直接调用本地 Wrangler 都未能稳定满足 10 秒限制。只在隔离副本中把 Nitro 的等待上限临时延长到 45 秒，使用原来的 `npx wrangler` 启动方式，构建返回 0 并生成 100 页。预览子进程关闭时仍记录 143。该调整不包含在原型补丁中。
+
+## 后续候选
+
+TanStack Router 1.170.46 → 1.171.0、Start 1.169.5 → 1.170.1 可一起验证路由生成和服务端渲染。Wrangler 4.172.1 → 4.176.0 和 Nitro 3.0.261103-rc → 3.0.261211-rc 建议分开验证，以便定位构建超时。
+
+| 依赖       | 本次核对的版本             | 验证重点                                                                                   |
+| ---------- | -------------------------- | ------------------------------------------------------------------------------------------ |
+| ACP SDK    | 1.4.0 → 2.15.0             | 单独验证协议、取消与审批                                                                   |
+| DSH 示例包 | 0.2.3-alpha.4 → 0.3.0-rc.4 | 候选来自 npm 的 `next` 标签。更新前确认与 [DSH 对照基线](DSH-BRIDGE-PLAN.md)匹配的源码提交 |
+
+## 已迁移到 Bun Lint（2026-12-21）
+
+根目录的 `lint`、`lint-fix` 和 [Lefthook](../lefthook.yml) 已改用 [Bun Lint](https://bun.com/docs/lint)。移除独立的 Oxlint CLI 和根目录重复的类型依赖，保留 [Oxlint 配置](../.oxlintrc.json)、[Effect 插件](../packages/effect-oxc/src/oxlint/index.ts)及插件自己的 `@oxlint/plugins`。dprint 继续负责格式化。
+
+- `bun run lint` 先检查 `packages` 和 `test`，再执行 `dprint check`。单独检查文件用 `bun lint --no-script path/to/file.ts`，避免命中同名项目脚本。Bun 1.4.4 会把该命令转回项目脚本，已验证 `prelint` 能在递归前拦截。
+- `bun lint --no-script --doctor packages test` 报告 422 个文件、136 条原生规则、5 条 JavaScript 规则。25 条规则需要类型信息，沿用此前配置，未启用 `--type-aware`。
+- 在全新副本中验证冻结安装、`bun run lint` 和 `bun run lint-fix`。故意违反 5 条 Effect 规则和 `no-console` 的样例报出与 Oxlint 1.94.0 相同的 6 项问题。自动修复将相对导入的扩展名改为 `.ts`，并改写 BigInt 字面量。其余 4 项继续阻止检查通过。
+- 临时 Git 仓库实测部分暂存，Lefthook 先自动修复再用 dprint 格式化，未暂存的改动保留在工作区。将违规代码暂存后，提交按预期被拦截。
+- 取消 Oxlint CLI 1.98.0 升级。此前试升报告了 [Cleanup](../packages/core/src/engine/Instance/internal/current.ts) 的两个字段和 [Context](../packages/core/src/bridge/index.ts) 的声明合并问题，尚未确认是否误报。
+- [bun fmt](https://bun.com/docs/format) 支持现有文件类型，使用 Prettier 风格。将 `dprint output-file-paths` 列出的 680 个文件传给 `bun fmt --list-different --print-width 120 --no-semi --trailing-comma none --arrow-parens always --end-of-line lf`，406 个文件有差异，包括 367 个 TS、3 个 TSX、1 个 JS、19 个 JSON 和 16 个 Markdown。若决定统一格式，单独提交全仓格式化变更。
+
+## Fumadocs 17 试升报告
+
+**结论。** 暂留当前版本，后续单独迁移。临时副本把 Core 和 UI 从 16.20.1 升到 17.0.2，MDX 从 15.6.6 升到 16.1.6。仓库文档站依赖未改。
+
+- [Fumadocs 17](https://preview.fumadocs.dev/blog/v17) 默认使用 Base UI 和 Highlights，并移除部分旧 API。[MDX 16](https://preview.fumadocs.dev/blog/mdx-v16) 默认按需加载。[文档源](../packages/docs/src/lib/source.ts)已用宏和异步加载，后续可将[文档路由](../packages/docs/src/routes/{-$lang}/docs/$.tsx)中的客户端访问迁到 `docs.client()`。
+- 两版类型检查均通过。新版中英文搜索在本地返回结果。全站 JS 分块的 gzip 体积合计增加约 5%，首屏下载量尚未测量。
+- 两版均出现 Wrangler 启动超时。新版还在预渲染期间遇到连接重置。临时延长 Nitro 等待时间、调整并发并启用重试后，新版构建退出码为 0，生成 100 个 HTML 页面，含 442 个代码块。预览进程退出时 Nitro 仍记录了 143。临时设置未写入仓库。
+- 正式迁移前先用未修改的 Nitro 复验 CI 构建，再检查语言切换、移动端侧栏、搜索弹窗、代码高亮和首屏资源。TanStack Router、Start、Vite、Nitro 和 Wrangler 的升级可分开验证。
