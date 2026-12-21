@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { dependencies } from "../../../examples/mixed-runtime/package.json"
 
 /**
  * The entry for the DSH compatibility tests in this directory.
@@ -18,6 +19,7 @@ import { dirname, join } from "node:path"
 
 /** The DSH revision these tests were written against. */
 export const PINNED_COMMIT = "22a53e17f6b4c38096bfa655da76c46f2f9887b3"
+export const PINNED_VERSION = dependencies["@deepseek-ai/dsh-agent"]
 export const NODE_VERSION = "24.22.3"
 export const DSH_SRC = process.env.DSH_SRC ?? "/tmp/dsh-src"
 
@@ -35,6 +37,8 @@ const checkDshEnvironment = (): string | undefined => {
   if (head !== PINNED_COMMIT) {
     return `DSH checkout is at ${head || "an unknown revision"}, expected ${PINNED_COMMIT}`
   }
+  const { version } = JSON.parse(readFileSync(join(DSH_SRC, "package.json"), "utf8"))
+  if (version !== PINNED_VERSION) throw new Error(`DSH source is ${version}, examples pin ${PINNED_VERSION}`)
   if (nodeBin() === undefined) return `mise has no node@${NODE_VERSION} (run mise install)`
   return undefined
 }

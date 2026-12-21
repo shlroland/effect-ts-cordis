@@ -18,6 +18,10 @@ When the `skills` addon is present, start with `.agents/skills/effect-ts/SKILL.m
 - Run `bun run lint` for Bun Lint with `.oxlintrc.json`, `packages/effect-oxc` and dprint. Use `bun run lint-fix` for automatic fixes.
 - **Instance** = Cordis `Fiber` analogue (plugin lifecycle). **Fiber** = Effect concurrency only. Never name domain types `Fiber`.
 
+## DeepSeek Harness upgrades
+
+Use the RC channel for DSH. Check npm's `next` tag for candidates and pin every DSH package to the same exact `X.Y.Z-rc.N` version. Keep the current pin if no newer RC is available. Follow [the upgrade procedure](docs/DEPENDENCY-UPGRADES.md#dsh-rc) for the source revision, fixtures and PTY patch.
+
 ## Agent skills
 
 ### Issue tracker

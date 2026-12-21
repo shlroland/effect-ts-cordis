@@ -12,6 +12,14 @@
 
 **锁文件检查。** 用 Bun 1.4.2 重放 ACP SDK 升级时，锁文件丢失了全部 `libc` 和 `hasInstallScript` 字段，Bun 1.5.0 冻结安装仍能通过。CI 在 Dependabot PR 中检查这两类字段是否仍存在。若检查失败，在 PR 分支从对应的基线提交恢复 `bun.lock`，保留清单改动，用项目指定的 Bun 运行 `bun install --lockfile-only --ignore-scripts`。如果 PR 只改了锁文件，先记下目标版本，再从基线用 `bun update <包名>` 重做更新。核对实际版本和差异后重新运行 CI。
 
+## DSH RC
+
+DSH 只跟进 RC 通道，继续由维护者统一升级。用 `npm view @deepseek-ai/dsh-agent dist-tags --json` 查看 `next`，只接受高于当前基线的 `X.Y.Z-rc.N`。如果标签指向其他通道或尚无更新的 RC，保留当前版本。清单中使用精确版本，避免浮动标签或版本范围。
+
+1. 确认所需包都已发布同一个 RC，同步混合运行时、独立安装清单、Web Demo、示例安装命令和中英文文档。更新根锁文件，核对投影层的 Zod 版本。
+2. 从上游 `dsh-vX.Y.Z-rc.N` 标签取得提交 SHA，同步 [CI](../.github/workflows/check.yml) 和[本地对照](../test/compat/dsh/dsh-host.ts)。从该提交复制 Base fixture，更新来源说明和 PTY 补丁引用，验证补丁仍能应用。
+3. 运行 `bun run check` 和[源码对照测试](DSH-BRIDGE-PLAN.md#本地复跑与-ci)，复测 SDK、Headless、ACP、PTY 和 Web 示例。
+
 ## 已升级的 Effect 生态
 
 `effect`、`@effect/platform-bun`、`@effect/platform-node-shared` 和 `@effect/ai-openai` 从 4.1.4 升至 4.2.1。升级 Effect 时保留了 `@effect/language-service@0.87.5`，随后在 TypeScript 7 迁移中换成 `@effect/tsgo@0.79.0`。Bun 适配器要求 `effect ^4.2.1`，因此 loader 和 app-boot 同步提高最低版本。其他库保留 `^4.1.4` 的 peer 范围。
