@@ -47,7 +47,7 @@
     "@etsc/token-meter": "workspace:*",
     "@types/bun": "1.5.0",
     "dprint": "^0.67.1",
-    "effect": "^4.1.4",
+    "effect": "^4.2.1",
     "effect-ts-cordis": "workspace:*",
     "lefthook": "^2.3.3",
     "typescript": "7.1.2",

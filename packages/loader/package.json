@@ -7,13 +7,13 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.1.4",
+    "@effect/platform-bun": "4.2.1",
     "@etsc/core": "workspace:*",
     "smol-toml": "^1.9.1",
     "yaml": "^2.8.2"
   },
   "peerDependencies": {
-    "effect": "^4.1.4"
+    "effect": "^4.2.1"
   },
   "files": [
     "src"

@@ -6,9 +6,9 @@
     "start": "bun Run.ts"
   },
   "dependencies": {
-    "@effect/ai-openai": "4.1.4",
+    "@effect/ai-openai": "4.2.1",
     "@etsc/core": "workspace:*",
     "@etsc/agent-runtime": "workspace:*",
-    "effect": "^4.1.4"
+    "effect": "^4.2.1"
   }
 }

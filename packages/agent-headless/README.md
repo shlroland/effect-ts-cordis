@@ -7,7 +7,7 @@ Observe an existing Agent from a trusted, in-process Effect host. The Agent's ow
 An application that already owns an Agent needs `@etsc/agent-headless` and its Effect peer. The runnable examples also import the runtime and core to create the Agent.
 
 ```sh
-bun add @etsc/agent-headless@alpha @etsc/agent-runtime@alpha @etsc/core@alpha 'effect@^4.1.4'
+bun add @etsc/agent-headless@alpha @etsc/agent-runtime@alpha @etsc/core@alpha 'effect@^4.2.1'
 ```
 
 In a repository checkout, run the [two host examples](../../examples/agent-headless/README.md) from the root. They share a local model and an in-memory tool. The long-lived example uses the optional `@etsc/agent-permissions` plugin.

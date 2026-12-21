@@ -1,6 +1,6 @@
 # @etsc/agent-runtime
 
-Effect plugins for agents, model requests, system prompts, tools, and sessions. Install `@etsc/agent-runtime@alpha` with `@etsc/app-boot@alpha`, `@etsc/session-persistence@alpha`, and Effect `^4.1.4` to use the default runtime in an ETSC application.
+Effect plugins for agents, model requests, system prompts, tools, and sessions. Install `@etsc/agent-runtime@alpha` with `@etsc/app-boot@alpha`, `@etsc/session-persistence@alpha`, and Effect `^4.2.1` to use the default runtime in an ETSC application.
 
 ```toml
 [[plugins]]

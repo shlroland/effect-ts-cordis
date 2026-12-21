@@ -27,7 +27,7 @@
         "@modelcontextprotocol/sdk": "^1.26.0",
         "@types/bun": "1.5.0",
         "dprint": "^0.67.1",
-        "effect": "^4.1.4",
+        "effect": "^4.2.1",
         "effect-ts-cordis": "workspace:*",
         "lefthook": "^2.3.3",
         "typescript": "7.1.2",
@@ -36,12 +36,12 @@
     "examples/chatbot": {
       "name": "@etsc/chatbot-example",
       "dependencies": {
-        "@effect/ai-openai": "4.1.4",
+        "@effect/ai-openai": "4.2.1",
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/app-boot": "workspace:*",
         "@etsc/session-persistence": "workspace:*",
         "@etsc/session-persistence-jsonl": "workspace:*",
-        "effect": "^4.1.4",
+        "effect": "^4.2.1",
       },
     },
     "examples/mixed-runtime": {
@@ -68,7 +68,7 @@
         "@etsc/core": "workspace:*",
         "@etsc/mixed-runtime-plugins": "workspace:*",
         "@etsc/shared": "workspace:*",
-        "effect": "^4.1.4",
+        "effect": "^4.2.1",
         "zod": "4.6.6",
       },
     },
@@ -82,16 +82,16 @@
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/bun-plugin": "workspace:*",
         "@etsc/core": "workspace:*",
-        "effect": "^4.1.4",
+        "effect": "^4.2.1",
       },
     },
     "examples/quickstart": {
       "name": "@etsc/quickstart-example",
       "dependencies": {
-        "@effect/ai-openai": "4.1.4",
+        "@effect/ai-openai": "4.2.1",
         "@etsc/agent-runtime": "workspace:*",
         "@etsc/core": "workspace:*",
-        "effect": "^4.1.4",
+        "effect": "^4.2.1",
       },
     },
     "packages/agent-headless": {
@@ -139,7 +139,7 @@
         "@etsc/loader": "workspace:*",
       },
       "peerDependencies": {
-        "effect": "^4.1.4",
+        "effect": "^4.2.1",
       },
     },
     "packages/bun-plugin": {
@@ -242,13 +242,13 @@
       "name": "@etsc/loader",
       "version": "0.1.0-alpha.1",
       "dependencies": {
-        "@effect/platform-bun": "4.1.4",
+        "@effect/platform-bun": "4.2.1",
         "@etsc/core": "workspace:*",
         "smol-toml": "^1.9.1",
         "yaml": "^2.8.2",
       },
       "peerDependencies": {
-        "effect": "^4.1.4",
+        "effect": "^4.2.1",
       },
     },
     "packages/mcp-tools": {
@@ -497,11 +497,11 @@
 
     "@dprint/win32-x64": ["@dprint/win32-x64@0.67.1", "", { "os": "win32", "cpu": "x64" }, "sha512-SwFstyrQc+m6UCr+jzv+noaBksdSaEVfv1eRzdpa1tGgsgFgbLo0i/ITBMMai/cIkQ3M8X56LjiNoknjFzQrFQ=="],
 
-    "@effect/ai-openai": ["@effect/ai-openai@4.1.4", "", { "peerDependencies": { "effect": "^4.1.4" } }, "sha512-xodZLHmt1N7Ziw94jr0nTfG/fgyMZioYKS85fyy2L1kscNurWGllaDaTQyHUSYd8wghqMoc8vV3XPei0+c9NIQ=="],
+    "@effect/ai-openai": ["@effect/ai-openai@4.2.1", "", { "peerDependencies": { "effect": "^4.2.1" } }, "sha512-+BIQrddpazg6lvS96MJ8jVYq832vHi3hVriRQQmXyi2IHFkkVQBl7aHe7avYFOke06YNDqglqCa9JvIDnBUnVA=="],
 
-    "@effect/platform-bun": ["@effect/platform-bun@4.1.4", "", { "dependencies": { "@effect/platform-node-shared": "4.1.4" }, "peerDependencies": { "effect": "^4.1.4" } }, "sha512-Vdq82GOrD5HVF43aXVwHeX+4uIOrgAnjju9MEyizzFZ3yt3A6x9prtmHej1q/zAOaeNddtkpPr2ExHEvZ13S6Q=="],
+    "@effect/platform-bun": ["@effect/platform-bun@4.2.1", "", { "dependencies": { "@effect/platform-node-shared": "4.2.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-Qlb5gRX487De7gpTTcBkpBhkLqbX2LLF9PXkXDXu1Ayz6FQ7pmWc6396aa/6tGbf1rcOl5ETlprzsGQXMOflMw=="],
 
-    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.1.4", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.22.1" }, "peerDependencies": { "effect": "^4.1.4" } }, "sha512-DWdfphHGOFJNj/mYadgpT3jIm8aRXDcPrQiGXFBH4p2H4XmA7iYMrPsI8NxVgZ7kNX0q1+FGJZJama0tINHRAg=="],
+    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.1", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ=="],
 
     "@effect/tsgo": ["@effect/tsgo@0.79.0", "", { "optionalDependencies": { "@effect/tsgo-darwin-arm64": "0.79.0", "@effect/tsgo-darwin-x64": "0.79.0", "@effect/tsgo-linux-arm": "0.79.0", "@effect/tsgo-linux-arm64": "0.79.0", "@effect/tsgo-linux-x64": "0.79.0", "@effect/tsgo-win32-arm64": "0.79.0", "@effect/tsgo-win32-x64": "0.79.0" }, "bin": { "effect-tsgo": "dist/effect-tsgo.cjs" } }, "sha512-+9FsYe09SKjfN1SGisNFQpmg8D2pR/n/hVpswrS0NSP8ehJMKMG215/JyBYFPGQsLyYjm48u4FPuY4m3IrnXcg=="],
 
@@ -1107,7 +1107,7 @@
 
     "ee-first": ["ee-first@1.1.1", "", {}, "sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow=="],
 
-    "effect": ["effect@4.1.4", "", {}, "sha512-Tgrv/9FN+TZYyOn8XSli+fVqAfwDrDAkiX5Uu9vztINb675VTQdhD0gWI5Kzvhlh9QqzjZvw72iugqw5pwoghQ=="],
+    "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 
     "effect-ts-cordis": ["effect-ts-cordis@workspace:packages/effect-ts-cordis"],
 

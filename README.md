@@ -7,7 +7,7 @@ An Effect v4 plugin runtime with a Cordis compatibility bridge. The repository u
 For new projects, install the core package with its Effect peer dependency.
 
 ```sh
-bun add @etsc/core@alpha 'effect@^4.1.4'
+bun add @etsc/core@alpha 'effect@^4.2.1'
 ```
 
 Existing projects can keep importing from `effect-ts-cordis`. That package forwards the original entry points to the same version of `@etsc/core`.
