@@ -26,6 +26,7 @@
     "./system-prompt": "./src/plugins/SystemPrompt.ts",
     "./session": "./src/plugins/Session.ts",
     "./agent-loop": "./src/plugins/AgentLoop.ts",
+    "./repeat-tool-reminder": "./src/plugins/RepeatToolReminder.ts",
     "./agents": "./src/plugins/Agents.ts"
   }
 }

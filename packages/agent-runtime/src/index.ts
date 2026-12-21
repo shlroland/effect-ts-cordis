@@ -132,4 +132,5 @@ export { compactionRecord } from "./ContextCompaction.ts"
 export { decodeSessionEvent, nativeEventRecord } from "./Session.ts"
 
 export { type CompactionBoundary, covers as compactionCovers, type StepBoundary } from "./CompactionBoundaries.ts"
+export { type RepeatToolReminderOptions, repeatToolReminderPlugin } from "./RepeatToolReminder.ts"
 export { projectSessionHistory, scanCompactionHistory } from "./Session.ts"

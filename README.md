@@ -63,6 +63,8 @@ bun run docs:build
 
 The site source lives in [`packages/docs`](packages/docs).
 
+See [Repeat tool reminders](packages/agent-runtime/README.md#repeat-tool-reminders) for setup examples and how the agent detects consecutive calls with identical results.
+
 ## Release
 
 The [publish workflow](.github/workflows/publish.yml) verifies the npm tarballs and publishes `@etsc/event`, `@etsc/core` and `effect-ts-cordis` in dependency order to the npm `alpha` tag through trusted publishing.

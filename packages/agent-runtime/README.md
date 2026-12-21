@@ -92,6 +92,54 @@ yield* launched.events.on(ToolEvents.PreExecute, (call) => Effect.log(call.name)
 
 The optional `@etsc/agent-permissions` package contributes its own approval and decision events. See [public plugin hooks](../event/README.md#public-plugin-hooks) for declaration and scope rules.
 
+## Repeat tool reminders
+
+The optional `repeat-tool-reminder` plugin warns the model when consecutive calls keep returning the same result. It adds advice to the next model request without making an extra LLM call. Tools still run, and the turn stays open. Set `maxSteps` on `AgentLoop.runTurn` if you also need a hard step limit.
+
+### Enable the plugin
+
+Add this block to the `profile.toml` that loads the runtime and session persistence plugins above.
+
+```toml
+[[plugins]]
+id = "repeat-tool-reminder"
+name = "@etsc/agent-runtime/repeat-tool-reminder"
+config = { thresholds = [3, 5, 8] }
+```
+
+For a TypeScript app, include the plugin in the same composition as the runtime. This example uses custom thresholds and in-memory sessions.
+
+```ts
+import { memorySessionPersistencePlugin, plugin as runtime, repeatToolReminderPlugin } from "@etsc/agent-runtime"
+import { Plugin } from "@etsc/core"
+
+export const app = Plugin.mergeAll(
+  memorySessionPersistencePlugin(),
+  runtime(),
+  repeatToolReminderPlugin({ thresholds: [2, 4, 6] })
+)
+```
+
+Omit `thresholds` to use the defaults below. The plugin accepts a nonempty list of integers of at least 2, removes duplicates and sorts the values in ascending order. The position of each threshold determines the advice.
+
+| Default count | Advice for the model                                       |
+| ------------- | ---------------------------------------------------------- |
+| 3             | Check whether the existing result is enough.               |
+| 5             | Try another approach or explain the blocker.               |
+| 8             | Review the repeated calls and ask for guidance if blocked. |
+
+### How detection works
+
+1. Before a new model step, the plugin's `ContextMessages` provider scans backward from the most recent completed call in visible session history. It skips context messages and pairs results with calls by ID within each assistant message. Parallel calls count in declaration order, even when they finish out of order.
+2. The scan counts consecutive matches on tool name, arguments and result. Effect's `Equal.equals` compares JSON values structurally. Object key order and call IDs can differ. Array order, string contents, success values and failure messages must match.
+3. The provider compares the count before and after the latest batch. If the batch crossed several thresholds, it adds one notice for the highest one crossed. Refreshing the same request reuses committed context. After the last threshold, the same run produces no further reminders.
+
+For example, if `read("a.ts")` returns the same text four times, the third call triggers a reminder and the fourth adds none. If the fifth read returns new text, its count starts at one. A different tool, different arguments or a new user message (including steering) also starts a new run.
+
+The count comes from visible history, so compaction can shorten it. Polling an unchanged job can trigger a reminder. Alternating calls such as `read → test → read → test` do not count as consecutive repeats.
+
+See the [plugin implementation](src/RepeatToolReminder.ts) and [behavior tests](../../test/agent/repeat-tool-reminder.test.ts).
+
 ## Context messages
 
 The agent loop supplies `ContextMessages`. Register a scoped provider for state that can change between steps. Each provider receives the same visible history and returns its complete current set of entries. Stable keys let the runtime append only additions, replacements and removals. An empty map withdraws all previously visible entries from that provider.
