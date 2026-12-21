@@ -54,7 +54,7 @@ The example uses the official Minimal agent preset and browser directory picker.
 With Google Chrome installed, run the test against the same installation. It uses a local Messages endpoint and a temporary workspace and DSH home.
 
 ```sh
-(cd "$HOME/.local/share/etsc/dsh-web" && bun add --linker hoisted --exact playwright-core@1.61.1)
+(cd "$HOME/.local/share/etsc/dsh-web" && bun add --linker hoisted --exact playwright-core@1.66.1)
 bun test/compat/dsh/web.ts "$HOME/.local/share/etsc/dsh-web/package.json"
 ```
 

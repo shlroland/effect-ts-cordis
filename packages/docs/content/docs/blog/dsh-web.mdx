@@ -21,7 +21,7 @@ web_dir="$(mktemp -d)"
 cp examples/dsh-web/install/package.json "$web_dir/"
 cp -R examples/dsh-sdk-minimal/install/patches "$web_dir/"
 bun install --linker hoisted --cwd "$web_dir"
-(cd "$web_dir" && bun add --linker hoisted --exact playwright-core@1.61.1)
+(cd "$web_dir" && bun add --linker hoisted --exact playwright-core@1.66.1)
 anchor="$web_dir/package.json"
 bun test/compat/dsh/web.ts "$anchor"
 bun test/compat/dsh/web.ts "$anchor" --native

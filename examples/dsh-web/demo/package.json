@@ -6,7 +6,7 @@
     "@deepseek-ai/dsh-web-app": "0.2.3-alpha.4"
   },
   "devDependencies": {
-    "playwright-core": "1.61.1"
+    "playwright-core": "1.66.1"
   },
   "dsh": {
     "profile": {
