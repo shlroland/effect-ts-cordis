@@ -84,8 +84,10 @@ Importing the runtime brings `ToolEvents` and `AgentLoopEvents` into the default
 import { AgentEvents, ToolEvents } from "@etsc/agent-runtime"
 import { Effect } from "effect"
 
-yield* launched.events.on(AgentEvents.PreStep, (step) => Effect.log(step.session.id))
-yield* launched.events.on(ToolEvents.PreExecute, (call) => Effect.log(call.name))
+const registerHooks = Effect.gen(function*() {
+  yield* launched.events.on(AgentEvents.PreStep, (step) => Effect.log(step.session.id))
+  yield* launched.events.on(ToolEvents.PreExecute, (call) => Effect.log(call.name))
+})
 ```
 
 `ToolEvents.PreExecute` receives a tool call and may fail with `ToolError`. `AgentEvents.PreStep` receives the model step. `AgentEvents.FinishStep` receives the committed step before steering and accepts the first decision to continue or end. `AgentEvents.RequestError` receives the step and the request error. The original string keys still work.

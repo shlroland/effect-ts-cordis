@@ -100,16 +100,18 @@ export interface Info {
 }
 
 // Host
-const company = Provider.Id.make("company")
-yield* llm.registerProvider(company, provider, {
-  models: [{
-    id: Model.Id.make("chat"),
-    contextWindow: 32768,
-    maxOutputTokens: 4096,
-    reasoningEfforts: ["off", "high"]
-  }]
+const registerModels = Effect.gen(function*() {
+  const company = Provider.Id.make("company")
+  yield* llm.registerProvider(company, provider, {
+    models: [{
+      id: Model.Id.make("chat"),
+      contextWindow: 32768,
+      maxOutputTokens: 4096,
+      reasoningEfforts: ["off", "high"]
+    }]
+  })
+  return yield* llm.listModels(company)
 })
-const models = yield* llm.listModels(company)
 ```
 
 - 目录挂在同一条注册记录上。两参数注册继续有效，已注册但未声明目录时返回空列表。未知路由沿用 `LlmError`。查询不创建客户端、不访问网络。目录只描述可展示的模型，未列出的 ID 仍交给工厂。

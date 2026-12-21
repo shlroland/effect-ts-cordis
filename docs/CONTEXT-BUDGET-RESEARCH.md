@@ -100,9 +100,11 @@ export interface InputCapacity {
 调用方传入已选模型的元数据及计量单位，`resolve` 通过 Effect 返回 `InputCapacity` 或类型化的 `ContextBudgetError`。省略 options 时默认按 Token 解析。输入值可以单独测试，解析过程无需注册服务或打开资源。
 
 ```ts
-const capacity = yield * ContextBudget.resolve(budget, {
-  unit: meter.unit,
-  model: info
+const resolveCapacity = Effect.gen(function*() {
+  return yield* ContextBudget.resolve(budget, {
+    unit: meter.unit,
+    model: info
+  })
 })
 ```
 
@@ -185,11 +187,14 @@ interface PrepareBudget {
 }
 
 // AgentLoop resolves and pins this once per logical step.
-const snapshot = yield * ContextBudgets.resolveStep(llm, { session, model, maxOutputTokens })
-const messages = yield * contextMessages.prepare({
-  sessionId: session.id,
-  history,
-  ...(snapshot === undefined ? {} : { budget: snapshot.view })
+const prepareStep = Effect.gen(function*() {
+  const snapshot = yield* ContextBudgets.resolveStep(llm, { session, model, maxOutputTokens })
+  const messages = yield* contextMessages.prepare({
+    sessionId: session.id,
+    history,
+    ...(snapshot === undefined ? {} : { budget: snapshot.view })
+  })
+  return { snapshot, messages }
 })
 ```
 

@@ -31,8 +31,10 @@ export const observe = (agent: Agent) =>
   Effect.scoped(Effect.gen(function*() {
     const connection = yield* attach(agent)
     yield* Effect.log(connection.initial.sessionId)
-    yield* Stream.runForEach(connection.events, (event) =>
-      event.kind === "text-delta" ? Effect.log(event.text) : Effect.void)
+    yield* Stream.runForEach(
+      connection.events,
+      (event) => event.kind === "text-delta" ? Effect.log(event.text) : Effect.void
+    )
   }))
 ```
 
@@ -63,16 +65,17 @@ import { Approval, Permission } from "@etsc/agent-permissions"
 import { Effect, Stream } from "effect"
 
 // Inside the connection Scope, showPending updates the UI and returns immediately.
-yield* launched.registry.get(Permission)
-const approval = yield* launched.registry.get(Approval)
-const connection = yield* attach(agent, { approval })
-const approvals = connection.approvals!
-yield* showPending(approvals.initial)
-yield* Stream.runForEach(connection.events, (event) =>
-  event.kind === "approvals-changed"
-    ? approvals.pending.pipe(Effect.flatMap(showPending))
-    : renderEvent(event)
-)
+const observeApprovals = Effect.gen(function*() {
+  yield* launched.registry.get(Permission)
+  const approval = yield* launched.registry.get(Approval)
+  const connection = yield* attach(agent, { approval })
+  const approvals = connection.approvals!
+  yield* showPending(approvals.initial)
+  yield* Stream.runForEach(connection.events, (event) =>
+    event.kind === "approvals-changed"
+      ? approvals.pending.pipe(Effect.flatMap(showPending))
+      : renderEvent(event))
+})
 ```
 
 Handle user input separately so the event reader can keep running. Call `yield* approvals.respond(id, decision)` with `"allow-once"`, `"allow-session"` or `"reject"`. Hide the session option when `onceOnly` is true. Use `yield* approvals.cancel(id)` to cancel one request. A stale, duplicate or wrong-session answer returns `false`. Refresh the list after a failed answer.

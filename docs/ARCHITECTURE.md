@@ -207,14 +207,19 @@ const AppLive = BotLive.pipe(
   Plugin.provide(LoggerLive)
 )
 
-yield * Instance.use(AppLive) // 一次挂上整图
+const mount = Effect.gen(function*() {
+  yield* Instance.use(AppLive) // 一次挂上整图
+})
 ```
 
 或并列：
 
 ```ts
 const AppLive = Plugin.mergeAll(DatabaseLive, LoggerLive, BotLive)
-yield * Instance.use(AppLive)
+
+const mount = Effect.gen(function*() {
+  yield* Instance.use(AppLive)
+})
 ```
 
 | Layer                            | Plugin                      | 含义                                 |
@@ -240,10 +245,11 @@ const AppLive = BotLive.pipe(
   Plugin.provide(LoggerLive)
 )
 
-// 挂载后：Effect.pipe
-yield * Instance.use(AppLive).pipe(
-  Effect.tap(() => Effect.log("app mounted"))
-)
+const mount = Effect.gen(function*() {
+  yield* Instance.use(AppLive).pipe(
+    Effect.tap(() => Effect.log("app mounted"))
+  )
+})
 ```
 
 ### 静态 `R` 与动态等待

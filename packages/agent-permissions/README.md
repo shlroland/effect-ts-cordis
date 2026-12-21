@@ -37,10 +37,11 @@ import { Approval, type ApprovalDecision, type ApprovalRequest, PermissionEvents
 import { Effect } from "effect"
 
 // Inside the host's scoped Effect, showApproval presents the targets to a trusted operator.
-const approval = yield* launched.registry.get(Approval)
-yield* launched.events.on(PermissionEvents.ApprovalRequested, (request) => Effect.sync(() => showApproval(request)))
-const answer = (request: ApprovalRequest, decision: ApprovalDecision) =>
-  approval.respond({ ...request, decision })
+const registerApprovals = Effect.gen(function*() {
+  const approval = yield* launched.registry.get(Approval)
+  yield* launched.events.on(PermissionEvents.ApprovalRequested, (request) => Effect.sync(() => showApproval(request)))
+  return (request: ApprovalRequest, decision: ApprovalDecision) => approval.respond({ ...request, decision })
+})
 ```
 
 For a session-scoped view, `yield* approval.changes(sessionId)` registers both request and resolution listeners in the caller's Scope and returns a stream of refresh signals. Read `approval.pending` after registration and on each signal, filtering by session ID. Signals can coalesce. [Headless connections](../agent-headless/README.md#interactive-approvals) provide this filtering and bind replies to the session.
