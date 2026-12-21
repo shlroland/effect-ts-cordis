@@ -100,22 +100,20 @@ export const make = Effect.fnUntraced(function*(): Effect.fn.Return<Logger> {
       for (const [exporterId, exporter] of exporters) {
         const report = (error: unknown) =>
           Effect.logWarning("Logger exporter failed", { exporterId, name: entry.name, error }).pipe(Effect.ignoreCause)
-        const result = yield* Effect.sync(() => {
+        yield* Effect.suspend(() => {
           const levels = exporter.levels
           const named = levels && Object.hasOwn(levels, input.name) ? levels[input.name] : undefined
           const fallback = levels && Object.hasOwn(levels, "default") ? levels.default : undefined
           const target = named ?? fallback ?? input.minimum ?? rank.info
-          if (target < input.level) return
+          if (target < input.level) return Effect.void
+          // A callback assignable to () => void may still return a promise.
           const written: unknown = exporter.export(entry)
-          return Predicate.isPromiseLike(written) ? Promise.resolve(written) : undefined
-        }).pipe(Effect.catchDefect(report))
-        // A callback assignable to () => void may still return a promise.
-        if (result !== undefined) {
-          yield* Effect.forkDetach(
-            Effect.promise(() => result).pipe(Effect.catchDefect(report)),
+          if (!Predicate.isPromiseLike(written)) return Effect.void
+          return Effect.forkDetach(
+            Effect.promise(() => Promise.resolve(written)).pipe(Effect.catchDefect(report)),
             { startImmediately: true }
-          )
-        }
+          ).pipe(Effect.asVoid)
+        }).pipe(Effect.catchDefect(report))
       }
     }),
     addExporter: (exporter) =>

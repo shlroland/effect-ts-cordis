@@ -167,7 +167,7 @@ Runtime closed.
 
 上面的示例通过 `@etsc/core` 显式声明依赖。仓库也提供 `@etsc/bun-plugin/auto`。从这里导入 `Plugin` 后，Bun 插件会读取 TypeScript 类型，把初始化函数中使用的服务写入等待列表。推导时不会运行初始化函数。只需要等待但没有读取的服务仍可用 `Plugin.requires` 补充。
 
-在仓库根目录运行 `bun examples/plugin-gen-demo.ts` 查看完整示例。其他工作区应用需安装 `@etsc/bun-plugin` 和 TypeScript 6 作为开发依赖，并在运行目录的 `bunfig.toml` 配置预加载。
+在仓库根目录运行 `bun examples/plugin-gen-demo.ts` 查看完整示例。其他工作区应用需安装 `@etsc/bun-plugin` 和 `typescript@7.1.2` 作为开发依赖，并在运行目录的 `bunfig.toml` 配置预加载。
 
 ```toml
 preload = ["@etsc/bun-plugin"]

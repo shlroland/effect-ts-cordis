@@ -87,3 +87,24 @@ test("reloading an unchanged consumer picks up a new helper dependency", async (
     await rm(dir, { recursive: true, force: true })
   }
 }, 30_000)
+
+test("inferred edits can exceed 64 KiB and preserve Unicode source positions", async () => {
+  const dir = await mkdtemp(join(import.meta.dir, ".reload-"))
+  const entry = join(dir, "Large.ts")
+  const key = "service/" + "x".repeat(65536)
+  try {
+    await writeFile(
+      entry,
+      `
+      import { Plugin } from "@etsc/bun-plugin/auto"
+      const label = "🍃"
+      const service = Plugin.service(${JSON.stringify(key)})<string>()
+      export const graph = Plugin.gen(function*() { return label + (yield* service) })
+    `
+    )
+    const { graph } = await import(entry)
+    expect(graph.nodes[0].requirements[0].pluginKey).toBe(key)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 30_000)

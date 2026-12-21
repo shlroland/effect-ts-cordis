@@ -25,13 +25,13 @@
     "lint-fix": "bun lint --no-script -c .oxlintrc.json --fix packages test && dprint fmt",
     "check": "bun run lint && bun run check-types && bun run test",
     "pack:release": "bash scripts/pack-release.sh",
-    "effect:diagnostics": "effect-language-service diagnostics --format json",
-    "prepare": "effect-language-service patch && (lefthook install || true)"
+    "effect:diagnostics": "effect-tsgo diagnostics --project tsconfig.json --format json",
+    "prepare": "effect-tsgo patch --typescript && (lefthook install || true)"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",
     "@agentclientprotocol/sdk": "1.4.0",
-    "@effect/language-service": "0.87.5",
+    "@effect/tsgo": "0.79.0",
     "@etsc/agent-headless": "workspace:*",
     "@etsc/agent-permissions": "workspace:*",
     "@etsc/agent-runtime": "workspace:*",
@@ -50,7 +50,7 @@
     "effect": "^4.1.4",
     "effect-ts-cordis": "workspace:*",
     "lefthook": "^2.3.3",
-    "typescript": "^6.0.3",
+    "typescript": "7.1.2",
     "@etsc/shared": "workspace:*",
     "@etsc/mcp-tools": "workspace:*",
     "@etsc/web-tools": "workspace:*",

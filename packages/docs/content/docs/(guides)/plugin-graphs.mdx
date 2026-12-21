@@ -167,7 +167,7 @@ Design notes · [What makes a plugin composable?](/docs/blog/plugin)
 
 The examples above declare dependencies explicitly through `@etsc/core`. Importing `Plugin` from `@etsc/bun-plugin/auto` lets the Bun plugin read TypeScript types and record required services without running the initializer. Use `Plugin.requires` for services that only gate startup and are never read.
 
-Run `bun examples/plugin-gen-demo.ts` from the repository root for a complete example. Other workspace apps need `@etsc/bun-plugin` and TypeScript 6 as dev dependencies. Configure the preload in the working directory's `bunfig.toml`.
+Run `bun examples/plugin-gen-demo.ts` from the repository root for a complete example. Other workspace apps need `@etsc/bun-plugin` and `typescript@7.1.2` as dev dependencies. Configure the preload in the working directory's `bunfig.toml`.
 
 ```toml
 preload = ["@etsc/bun-plugin"]

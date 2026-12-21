@@ -2,7 +2,8 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { isBuiltin } from "node:module"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
-import * as ts from "typescript"
+import * as ts from "typescript/ast"
+import { API } from "typescript/async"
 import { workspaces } from "../../package.json"
 
 interface Manifest {
@@ -70,9 +71,10 @@ function moduleSpecifier(node: ts.Node) {
   return undefined
 }
 
-function sourceProblems(pkg: Manifest, dir: string, file: string, text: string) {
+async function sourceProblems(api: API, pkg: Manifest, dir: string, file: string, text: string) {
   const declared = dependencies(pkg)
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest)
+  await using parsed = await api.createSourceFile(file, text)
+  const source = parsed.sourceFile
   const problems: Array<string> = []
   function check(specifier: string) {
     if (specifier.startsWith(".") || isAbsolute(specifier)) {
@@ -86,14 +88,14 @@ function sourceProblems(pkg: Manifest, dir: string, file: string, text: string) 
   }
   function visit(node: ts.Node) {
     const specifier = moduleSpecifier(node)
-    if (specifier && ts.isStringLiteralLike(specifier)) {
+    if (specifier && (ts.isStringLiteral(specifier) || ts.isNoSubstitutionTemplateLiteral(specifier))) {
       const error = check(specifier.text)
       if (error) {
         const { line } = source.getLineAndCharacterOfPosition(specifier.getStart(source))
         problems.push(`${file}:${line + 1} ${specifier.text} — ${error}`)
       }
     }
-    ts.forEachChild(node, visit)
+    node.forEachChild(visit)
   }
   visit(source)
   return problems
@@ -112,7 +114,8 @@ test("agent-runtime relies on Effect AI and leaves provider SDKs to adapters", (
   expect(external).toEqual(["effect"])
 })
 
-test("published libraries import only local files and declared dependencies", () => {
+test("published libraries import only local files and declared dependencies", async () => {
+  await using api = new API()
   const sources = new Bun.Glob("src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}")
   const problems: Array<string> = []
   for (const { dir, manifest } of packages) {
@@ -121,7 +124,7 @@ test("published libraries import only local files and declared dependencies", ()
     expect(files.length, dir).toBeGreaterThan(0)
     for (const path of files) {
       const file = join(dir, path)
-      problems.push(...sourceProblems(manifest, dir, file, readFileSync(join(root, file), "utf8")))
+      problems.push(...await sourceProblems(api, manifest, dir, file, readFileSync(join(root, file), "utf8")))
     }
   }
   expect(problems).toEqual([])
@@ -146,10 +149,12 @@ test("a declared plugin dependency cannot bypass the boundary through a shared p
   ])).toContain("cycle: a -> b -> a")
 })
 
-test("source checks include type imports, re-exports and literal module loads", () => {
+test("source checks include type imports, re-exports and literal module loads", async () => {
+  await using api = new API()
   const dir = "packages/agent-runtime"
   const file = join(dir, "src", "example.ts")
-  const problems = sourceProblems(
+  const problems = await sourceProblems(
+    api,
     { name: "@etsc/agent-runtime", peerDependencies: { effect: "*" } },
     dir,
     file,
@@ -161,6 +166,8 @@ test("source checks include type imports, re-exports and literal module loads", 
     require("other")
     import type { OpenAiClient } from "@effect/ai-openai"
     const sdk = await import("openai/resources")
+    await import(\`undeclared-template/subpath\`)
+    import legacy = require("undeclared-legacy")
     import "effect/ai"
     import "effect/Schema"
     import "node:path"
@@ -175,6 +182,8 @@ test("source checks include type imports, re-exports and literal module loads", 
     `${file}:5 @scope/pkg/subpath — missing @scope/pkg in ${dir}/package.json`,
     `${file}:6 other — missing other in ${dir}/package.json`,
     `${file}:7 @effect/ai-openai — missing @effect/ai-openai in ${dir}/package.json`,
-    `${file}:8 openai/resources — missing openai in ${dir}/package.json`
+    `${file}:8 openai/resources — missing openai in ${dir}/package.json`,
+    `${file}:9 undeclared-template/subpath — missing undeclared-template in ${dir}/package.json`,
+    `${file}:10 undeclared-legacy — missing undeclared-legacy in ${dir}/package.json`
   ])
 })

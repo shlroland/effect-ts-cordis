@@ -64,7 +64,7 @@
         "workflow": ".github/workflows/check.yml",
         "command": "bun run check"
       },
-      "prepare": "effect-language-service patch && lefthook install",
+      "prepare": "effect-tsgo patch --typescript && (lefthook install || true)",
       "catalog": "docs/DEPENDENCY-CATALOG.md"
     },
     "skills": {
@@ -84,17 +84,17 @@
       "agentsMdLearningSection": true
     },
     "language-service": {
-      "package": "@effect/language-service",
-      "typescriptMajor": 6,
+      "package": "@effect/tsgo",
+      "typescriptMajor": 7,
       "plugin": "@effect/language-service",
       "tsconfig": "tsconfig.base.json",
-      "prepare": "effect-language-service patch",
-      "vscodeUseTsgo": false,
+      "prepare": "effect-tsgo patch --typescript",
+      "vscodeUseTsgo": true,
       "diagnosticSeverity": {
         "unstableApiUsage": "suggestion"
       },
       "cli": {
-        "diagnostics": "effect-language-service diagnostics --format json",
+        "diagnostics": "effect-tsgo diagnostics --project tsconfig.json --format json",
         "scripts": [
           "effect:diagnostics"
         ]

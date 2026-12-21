@@ -1,7 +1,8 @@
 import type { CreateRule, ESTree, Visitor } from "@oxlint/plugins"
 import * as fs from "node:fs"
 import * as path from "node:path"
-import ts from "typescript"
+import * as ts from "typescript/ast"
+import { API } from "typescript/async"
 
 interface InternalExport {
   readonly fileName: string
@@ -35,12 +36,7 @@ interface FileInfo {
   readonly publicDeclarations: Array<ts.Node>
 }
 
-const cache = new Map<string, Analysis>()
 const sourceExtensions = new Set([".ts"])
-
-function getCwd(context: { readonly cwd?: string; getCwd?: () => string }): string {
-  return context.cwd ?? context.getCwd?.() ?? process.cwd()
-}
 
 function normalizePathName(filename: string): string {
   return path.resolve(filename).split(path.sep).join("/")
@@ -150,7 +146,7 @@ function resolveModule(
 }
 
 function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
-  return ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === kind)
+  return ts.canHaveModifiers(node) && (node.getModifiers() ?? []).some((modifier) => modifier.kind === kind)
 }
 
 function hasExportModifier(node: ts.Node): boolean {
@@ -180,7 +176,8 @@ function isInternalPath(fileName: string): boolean {
   return /\/src\/(?:.*\/)?internal\//.test(normalizePathName(fileName))
 }
 
-function collectBindingNames(name: ts.BindingName, out: Array<ts.Identifier>) {
+function collectBindingNames(name: ts.BindingName | undefined, out: Array<ts.Identifier>) {
+  if (!name) return
   if (ts.isIdentifier(name)) {
     out.push(name)
     return
@@ -230,7 +227,7 @@ function getDeclarationForName(node: ts.Node, name: ts.Identifier): ts.Node {
         return
       }
     }
-    ts.forEachChild(current, visit)
+    current.forEachChild(visit)
   }
   visit(node.declarationList)
   return result
@@ -248,7 +245,7 @@ function isDeclarationName(identifier: ts.Identifier): boolean {
   const parent = identifier.parent
   return (ts.isVariableDeclaration(parent) && parent.name === identifier) ||
     (ts.isBindingElement(parent) && parent.name === identifier) ||
-    (ts.isParameter(parent) && parent.name === identifier) ||
+    (ts.isParameterDeclaration(parent) && parent.name === identifier) ||
     (ts.isFunctionDeclaration(parent) && parent.name === identifier) ||
     (ts.isClassDeclaration(parent) && parent.name === identifier) ||
     (ts.isInterfaceDeclaration(parent) && parent.name === identifier) ||
@@ -265,9 +262,9 @@ function isNonReferenceName(identifier: ts.Identifier): boolean {
     (ts.isPropertyAccessExpression(parent) && parent.name === identifier) ||
     (ts.isPropertyAssignment(parent) && parent.name === identifier) ||
     (ts.isPropertyDeclaration(parent) && parent.name === identifier) ||
-    (ts.isPropertySignature(parent) && parent.name === identifier) ||
+    (ts.isPropertySignatureDeclaration(parent) && parent.name === identifier) ||
     (ts.isMethodDeclaration(parent) && parent.name === identifier) ||
-    (ts.isMethodSignature(parent) && parent.name === identifier) ||
+    (ts.isMethodSignatureDeclaration(parent) && parent.name === identifier) ||
     (ts.isGetAccessorDeclaration(parent) && parent.name === identifier) ||
     (ts.isSetAccessorDeclaration(parent) && parent.name === identifier)
 }
@@ -295,7 +292,7 @@ function getReExportedInternals(
   const exportDeclaration = specifier.parent.parent
   const importedName = (specifier.propertyName ?? specifier.name).text
   if (
-    exportDeclaration.moduleSpecifier !== undefined &&
+    ts.isExportDeclaration(exportDeclaration) && exportDeclaration.moduleSpecifier !== undefined &&
     ts.isStringLiteral(exportDeclaration.moduleSpecifier)
   ) {
     const importedFile = resolveModule(
@@ -430,7 +427,9 @@ function markDynamicImport(
   importCall: ts.CallExpression
 ) {
   const specifier = importCall.arguments[0]
-  if (specifier === undefined || !ts.isStringLiteralLike(specifier)) return
+  if (specifier === undefined || !(ts.isStringLiteral(specifier) || ts.isNoSubstitutionTemplateLiteral(specifier))) {
+    return
+  }
   const importedFile = resolveModule(specifier.text, fileInfo.sourceFile.fileName, workspacePackages)
   if (importedFile === undefined) return
   for (const exports of fileInfos.get(importedFile)?.internalExports.values() ?? []) {
@@ -450,14 +449,14 @@ function scanUsage(
       markDynamicImport(fileInfos, fileInfo, workspacePackages, node)
     } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && ts.isIdentifier(node.name)) {
       markNamespaceReference(fileInfos, fileInfo, node.expression, node.name)
-    } else if (ts.isQualifiedName(node) && ts.isIdentifier(node.left)) {
+    } else if (ts.isQualifiedName(node) && ts.isIdentifier(node.left) && ts.isIdentifier(node.right)) {
       markNamespaceReference(fileInfos, fileInfo, node.left, node.right)
     } else if (ts.isIdentifier(node) && !isNonReferenceName(node)) {
       markUsed(fileInfo.internalExports.get(node.text) ?? [], node)
       const imported = fileInfo.imports.get(node.text)
       markUsed(getExports(fileInfos, imported?.fileName, imported?.importedName ?? ""), node)
     }
-    ts.forEachChild(node, visit)
+    node.forEachChild(visit)
   }
   visit(fileInfo.sourceFile)
 }
@@ -500,7 +499,7 @@ function findInternalReferences(
         })
       }
     }
-    ts.forEachChild(current, visit)
+    current.forEachChild(visit)
   }
   visit(node)
 }
@@ -516,8 +515,8 @@ function scanTypeParameters(
     if (typeParameter.constraint !== undefined) {
       findInternalReferences(fileInfos, fileInfo, diagnostics, typeParameter.constraint)
     }
-    if (typeParameter.default !== undefined) {
-      findInternalReferences(fileInfos, fileInfo, diagnostics, typeParameter.default)
+    if (typeParameter.defaultType !== undefined) {
+      findInternalReferences(fileInfos, fileInfo, diagnostics, typeParameter.defaultType)
     }
   }
 }
@@ -539,7 +538,7 @@ function scanFunctionLikeSignature(
   fileInfos: ReadonlyMap<string, FileInfo>,
   fileInfo: FileInfo,
   diagnostics: Array<Diagnostic>,
-  node: ts.SignatureDeclarationBase
+  node: ts.SignatureDeclaration
 ) {
   scanTypeParameters(fileInfos, fileInfo, diagnostics, node.typeParameters)
   scanParameterTypes(fileInfos, fileInfo, diagnostics, node.parameters)
@@ -576,10 +575,11 @@ function scanInterfaceMemberSignature(
 ) {
   if (hasInternalJSDoc(member)) return
   if (
-    ts.isMethodSignature(member) || ts.isCallSignatureDeclaration(member) || ts.isConstructSignatureDeclaration(member)
+    ts.isMethodSignatureDeclaration(member) || ts.isCallSignatureDeclaration(member) ||
+    ts.isConstructSignatureDeclaration(member)
   ) {
     scanFunctionLikeSignature(fileInfos, fileInfo, diagnostics, member)
-  } else if (ts.isPropertySignature(member) && member.type !== undefined) {
+  } else if (ts.isPropertySignatureDeclaration(member) && member.type !== undefined) {
     findInternalReferences(fileInfos, fileInfo, diagnostics, member.type)
   } else if (ts.isIndexSignatureDeclaration(member)) {
     scanFunctionLikeSignature(fileInfos, fileInfo, diagnostics, member)
@@ -642,16 +642,13 @@ function scanPublicSignature(
   }
 }
 
-function analyze(cwd: string): Analysis {
-  const normalizedCwd = normalizePathName(cwd)
-  const cached = cache.get(normalizedCwd)
-  if (cached !== undefined) return cached
-
+async function analyze(cwd: string): Promise<Analysis> {
   const workspacePackages = findWorkspacePackages(cwd)
   const fileInfos = new Map<string, FileInfo>()
+  await using api = new API()
   for (const fileName of findSourceFiles(cwd)) {
-    const sourceFile = ts.createSourceFile(fileName, fs.readFileSync(fileName, "utf8"), ts.ScriptTarget.Latest, true)
-    const fileInfo = collectFileInfo(sourceFile, workspacePackages)
+    await using parsed = await api.createSourceFile(fileName, fs.readFileSync(fileName, "utf8"))
+    const fileInfo = collectFileInfo(parsed.sourceFile, workspacePackages)
     fileInfos.set(fileInfo.fileName, fileInfo)
   }
 
@@ -687,10 +684,11 @@ function analyze(cwd: string): Analysis {
     diagnostics.sort((self, that) => self.range[0] - that.range[0])
   }
 
-  const analysis = { diagnosticsByFile }
-  cache.set(normalizedCwd, analysis)
-  return analysis
+  return { diagnosticsByFile }
 }
+
+// Bun Lint loads this workspace plugin before invoking its synchronous visitors.
+const analysis = await analyze(path.resolve(import.meta.dirname, "../../../../.."))
 
 const rule: CreateRule = {
   meta: {
@@ -700,7 +698,6 @@ const rule: CreateRule = {
     }
   },
   create(context) {
-    const analysis = analyze(getCwd(context))
     const diagnostics = analysis.diagnosticsByFile.get(normalizePathName(context.filename)) ?? []
 
     return {
