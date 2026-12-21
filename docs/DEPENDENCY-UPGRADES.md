@@ -144,11 +144,16 @@ mise exec -- bun install --frozen-lockfile
 - 旧版检查通过后切换新版，681 个文件中仅 29 个 TS 文件需要格式化。逐文件比较 Bun 在 `minifyWhitespace` 下的转译结果，输出一致。[supervise.ts](../packages/core/src/engine/Instance/internal/supervise.ts) 中同一模块的类型导入移到值导入之前。对齐这两行后，29 个文件的 TypeScript 语法树结构与叶节点文本一致。
 - `bun run lint` 和 `bun run check-types` 通过。`bun run test` 使用默认超时，1041 项通过、14 项跳过、0 项失败。跳过项涉及未配置的 DSH 对照环境和 Cordis 内部行为。
 
+## ACP SDK（2026-12-21）
+
+[根项目](../package.json)的开发依赖 `@agentclientprotocol/sdk` 从 1.4.0 升至 2.15.0，锁文件只更新该包。默认入口仍使用稳定的 ACP v1 协议，`PROTOCOL_VERSION` 为 1。[兼容性测试](../test/compat/dsh/acp.ts)无需修改。
+
+冻结安装和根项目类型检查通过。按 [DSH ACP 示例](../examples/dsh-acp/README.md)单独安装 `dsh-base` 和 `dsh-acp-app` 0.2.3-alpha.4，使用本地模拟模型和真实 DSH 子进程，验证了初始化、工具调用与流式消息、重启后恢复会话、取消请求和关闭标准输入后正常退出。
+
 ## 后续候选
 
 | 依赖       | 本次核对的版本             | 验证重点                                                                                   |
 | ---------- | -------------------------- | ------------------------------------------------------------------------------------------ |
-| ACP SDK    | 1.4.0 → 2.15.0             | 单独验证协议、取消与审批                                                                   |
 | DSH 示例包 | 0.2.3-alpha.4 → 0.3.0-rc.4 | 候选来自 npm 的 `next` 标签。更新前确认与 [DSH 对照基线](DSH-BRIDGE-PLAN.md)匹配的源码提交 |
 
 ## 已迁移到 Bun Lint（2026-12-21）

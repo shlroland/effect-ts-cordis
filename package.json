@@ -30,7 +30,7 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",
-    "@agentclientprotocol/sdk": "1.4.0",
+    "@agentclientprotocol/sdk": "2.15.0",
     "@effect/tsgo": "0.79.0",
     "@etsc/agent-headless": "workspace:*",
     "@etsc/agent-permissions": "workspace:*",
