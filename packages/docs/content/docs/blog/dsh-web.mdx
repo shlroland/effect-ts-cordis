@@ -27,7 +27,7 @@ bun test/compat/dsh/web.ts "$anchor"
 bun test/compat/dsh/web.ts "$anchor" --native
 ```
 
-The [manifest](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/install/package.json) pins version `0.2.3-alpha.4` and references the subprocess patch from [SDK Minimal](/docs/blog/dsh-sdk). On macOS the patch lets Bun start a persistent shell using its native PTY. The [browser test](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/compat/dsh/web.ts) opens the signed link printed by the launcher, fills the official composer, and clicks Send.
+The [manifest](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/dsh-web/install/package.json) pins version `0.3.0-rc.4` and references the subprocess patch from [SDK Minimal](/docs/blog/dsh-sdk). On macOS the patch lets Bun start a persistent shell using its native PTY. The [browser test](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/compat/dsh/web.ts) opens the signed link printed by the launcher, fills the official composer, and clicks Send.
 
 ## Why does Web need the official Loader?
 
@@ -40,7 +40,7 @@ requiredServices: ["webStartup", "webServer", "webApp", "clientModules"]
 
 This excerpt comes from the default launcher. The four services are startup checks. [mountDshLoader](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/app-boot/src/DshBoot.ts#L36-L64) loads the official Loader from the external installation so it can create plugin trees at runtime. Its `entries()` enumerates entries mounted by ETSC followed by those managed by the official Loader.
 
-The [Web Profile](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/profile/cordis.patch.yml) selects the `minimal` preset, uses the browser directory picker, and disables PTC and HMR. It also omits the model settings panel and onboarding dialog because they require writable DSH configuration. The chat window still offers a reasoning effort menu.
+The [Web Profile](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/dsh-web/profile/cordis.patch.yml) selects the `minimal` preset, uses the browser directory picker, and disables HMR, PTC, and Computer Use. The Computer Use modules import the Node PTC runtime, which requires an API unavailable in Bun. It also omits the model settings panel and onboarding dialog because they require writable DSH configuration. The chat window still offers a reasoning effort menu.
 
 ## How does the default path verify tool execution?
 

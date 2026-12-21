@@ -1,3 +1,10 @@
+# The Computer Use UI imports Node PTC at load time. Skip it and its runtime group under Bun.
+- id: ui-cua
+  disabled: true
+
+- id: cua-runtime
+  disabled: true
+
 # The optional PTC runtime imports Node's stripTypeScriptTypes, which Bun does not expose.
 - id: ptc-runtime
   disabled: true

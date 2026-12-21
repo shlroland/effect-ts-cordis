@@ -84,7 +84,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: deepseek-ai/deepseek-harness
-          ref: da0d9842537f4ce472691d53ad9467eaa5a0b0a8
+          ref: 22a53e17f6b4c38096bfa655da76c46f2f9887b3
           path: dsh-parity
           persist-credentials: false
 

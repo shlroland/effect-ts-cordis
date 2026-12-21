@@ -3,6 +3,10 @@ id = "dsh-sessions"
 name = "@deepseek-ai/dsh-session-store"
 
 [[plugins]]
+id = "session-data"
+name = "@deepseek-ai/dsh-session-data-persisted"
+
+[[plugins]]
 id = "session-projections"
 name = "@deepseek-ai/dsh-session-projection"
 

@@ -11,7 +11,7 @@ const profileDir = join(fixtures, "fake-web")
 const resolveBundle = (packageName: string) =>
   packageName === "@deepseek-ai/dsh-base" ? join(fixtures, "dsh-base") : undefined
 
-const UPSTREAM_ROWS = 103
+const UPSTREAM_ROWS = 104
 
 // Rows the expressions in the upstream patch touch, keyed by the upstream package name.
 const mounted = [
@@ -126,7 +126,7 @@ describe("fake-web profile over the upstream dsh-base patch", () => {
   test("takes the desktop branch only for a desktop profile", async () => {
     expect((await load("fake-web")).seen.get("deepseek-account")?.config).toEqual({ desktopPlatform: null })
 
-    const desktop = ["darwin", "win32"].includes(process.platform) ? process.platform : null
+    const desktop = ["darwin", "win32", "linux"].includes(process.platform) ? process.platform : null
     expect((await load("desktop")).seen.get("deepseek-account")?.config).toEqual({ desktopPlatform: desktop })
   })
 

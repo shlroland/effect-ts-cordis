@@ -1,5 +1,7 @@
 - id: dsh-sessions
   name: "@deepseek-ai/dsh-session-store"
+- id: session-data
+  name: "@deepseek-ai/dsh-session-data-persisted"
 - id: session-projections
   name: "@deepseek-ai/dsh-session-projection"
 - id: system-prompt

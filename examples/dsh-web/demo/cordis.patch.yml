@@ -1,3 +1,8 @@
+# Keep Computer Use opt-in as it was before DSH 0.3.0-rc.3.
+- id: ui-cua
+  config:
+    enabled: false
+
 # Keep the Web bundle's Standard default, all preset declarations, PTC and AgentLoop.
 # ETSC owns the host profile. DSH HMR and model onboarding expect a writable DSH include.
 - id: hmr

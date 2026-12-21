@@ -1,4 +1,4 @@
-import { AgentLoop } from "@deepseek-ai/dsh-agent-loop"
+import { AgentRegistry } from "@deepseek-ai/dsh-agent"
 import { createUserMessage } from "@deepseek-ai/dsh-llm"
 import { extractTextContent } from "@deepseek-ai/dsh-llm/message"
 import { SessionId } from "@deepseek-ai/dsh-session"
@@ -25,9 +25,9 @@ const chat = Effect.scoped(Effect.gen(function*() {
     installAnchor: join(import.meta.dir, "package.json")
   })
   const ctx = yield* Cordis.Context.from(launched)
-  const loop = ctx.get("agentLoop")
+  const agents = ctx.get("agents")
   const tools = ctx.get("tools")
-  assert(loop instanceof AgentLoop)
+  assert(agents instanceof AgentRegistry)
   assert(tools instanceof ToolsService)
   tools.register(defineTool({
     name: "uppercase",
@@ -41,11 +41,9 @@ const chat = Effect.scoped(Effect.gen(function*() {
     }
   }))
   const sessionId = SessionId(yield* Uuid.v4)
-  const agent = yield* Effect.tryPromise(() =>
-    loop.create(sessionId, {
-      provider: "deepseek-official",
-      model
-    })
+  const { agent } = yield* Effect.acquireRelease(
+    Effect.tryPromise(() => agents.create({ sessionId, agentOptions: { provider: "deepseek-official", model } })),
+    (handle) => Effect.promise(() => handle.dispose())
   )
   yield* chatInTerminal(`DSH Chatbot · ${model}`, (text, onOutput) =>
     Effect.acquireUseRelease(

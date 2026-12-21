@@ -1,5 +1,4 @@
 import { AgentRegistry } from "@deepseek-ai/dsh-agent"
-import { AgentLoop } from "@deepseek-ai/dsh-agent-loop"
 import {
   createUserMessage,
   type GenerateOptions,
@@ -57,12 +56,10 @@ export const verifyDshRuntime = () =>
       installAnchor: join(import.meta.dir, "package.json")
     }).pipe(Effect.timeout("5 seconds"))
     const ctx = yield* Cordis.Context.from(launched)
-    const loop = ctx.get("agentLoop")
     const agents = ctx.get("agents")
     const llm = ctx.get("llm")
     const sessions = ctx.get("sessions")
     const tools = ctx.get("tools")
-    assert(loop instanceof AgentLoop)
     assert(agents instanceof AgentRegistry)
     assert(llm instanceof LlmRuntime)
     assert(sessions instanceof SessionStore)
@@ -87,11 +84,14 @@ export const verifyDshRuntime = () =>
       output: { schema: { type: "string" }, render: (_args, text) => [{ type: "text", text }] },
       execute: async ({ text }) => text.toUpperCase()
     }))
-    const agent = yield* Effect.tryPromise(() =>
-      loop.create(SessionId("example"), {
-        provider: "example",
-        model: "example"
-      })
+    const { agent } = yield* Effect.acquireRelease(
+      Effect.tryPromise(() =>
+        agents.create({
+          sessionId: SessionId("example"),
+          agentOptions: { provider: "example", model: "example" }
+        })
+      ),
+      (handle) => Effect.promise(() => handle.dispose())
     )
     assert.equal(sessions.get(agent.session.id), agent.session)
 

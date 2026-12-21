@@ -220,6 +220,7 @@ try {
         }
         assert.deepEqual(await details.locator("#etsc-groups button").allTextContents(), [
           "standard",
+          "chat",
           "ptc",
           "minimal",
           "cordis",
@@ -281,6 +282,7 @@ try {
         if (demo) {
           const { tools } = JSON.parse(toolResult)
           const names = tools.map((tool: { name: string }) => tool.name)
+          assert(!names.includes("cua") && !names.includes("cua_run_code"), "Computer Use should be off by default")
           for (const name of [shell, "grep", "todo_write", "subagent", "workflow"]) {
             assert(names.includes(name), `DSH Standard did not expose ${name} to the model`)
           }

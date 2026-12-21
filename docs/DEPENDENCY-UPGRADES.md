@@ -160,11 +160,15 @@ mise exec -- bun install --frozen-lockfile
 
 冻结安装和根项目类型检查通过。按 [DSH ACP 示例](../examples/dsh-acp/README.md)单独安装 `dsh-base` 和 `dsh-acp-app` 0.2.3-alpha.4，使用本地模拟模型和真实 DSH 子进程，验证了初始化、工具调用与流式消息、重启后恢复会话、取消请求和关闭标准输入后正常退出。
 
-## 后续候选
+## DeepSeek Harness 0.3.0-rc.4（2026-12-21）
 
-| 依赖       | 本次核对的版本             | 验证重点                                                                                   |
-| ---------- | -------------------------- | ------------------------------------------------------------------------------------------ |
-| DSH 示例包 | 0.2.3-alpha.4 → 0.3.0-rc.4 | 候选来自 npm 的 `next` 标签。更新前确认与 [DSH 对照基线](DSH-BRIDGE-PLAN.md)匹配的源码提交 |
+从 `0.2.3-alpha.4` 升级到 [`0.3.0-rc.4`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)。示例依赖使用精确版本，[CI 和本地对照](DSH-BRIDGE-PLAN.md)固定到 `22a53e17f6b4c38096bfa655da76c46f2f9887b3`。更新了上游 Base fixture 和 PTY 补丁文件名，补丁内容保持不变。投影注册仍使用与 DSH 一致的 Zod 4.6.6。
+
+- 混合运行时在投影服务前加载 `dsh-session-data-persisted`，创建和分叉会话时显式绑定该服务。DSH Agent 示例通过 `agents.create` 获取句柄，退出作用域时释放。
+- Web 新增 Chat 预设。Bun 示例禁用会导入 Node PTC 的自动电脑操作模块。Node Demo 保留该功能默认关闭的行为。
+- 更新外部安装目录时，重新复制对应清单和 [PTY 补丁](../examples/dsh-sdk-minimal/install/patches)，按各示例 README 重新安装。
+
+本地 `bun run check` 通过，1042 项通过、14 项跳过。另用 Node 24.22.3 和 pnpm 11.28.5 冻结安装上游依赖，13 项源码对照及双宿主冒烟测试均通过。使用本地模拟模型验证 Headless、ACP、SDK、SDK Minimal 和三种 Web 启动方式，macOS 上的 Bun PTY 测试通过。
 
 ## 已迁移到 Bun Lint（2026-12-21）
 

@@ -27,7 +27,7 @@ bun test/compat/dsh/web.ts "$anchor"
 bun test/compat/dsh/web.ts "$anchor" --native
 ```
 
-[安装清单](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/install/package.json) 固定了 `0.2.3-alpha.4`，并引用 [SDK Minimal](/zh/docs/blog/dsh-sdk) 的子进程补丁。该补丁让 macOS 上的 Bun 使用原生 PTY 启动持久 Shell。[浏览器测试](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/compat/dsh/web.ts) 打开启动器打印的签名链接，在官方页面的输入框填入消息，点击发送。
+[安装清单](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/dsh-web/install/package.json) 固定了 `0.3.0-rc.4`，并引用 [SDK Minimal](/zh/docs/blog/dsh-sdk) 的子进程补丁。该补丁让 macOS 上的 Bun 使用原生 PTY 启动持久 Shell。[浏览器测试](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/test/compat/dsh/web.ts) 打开启动器打印的签名链接，在官方页面的输入框填入消息，点击发送。
 
 ## 为什么 Web 还需要官方 Loader？
 
@@ -40,7 +40,7 @@ requiredServices: ["webStartup", "webServer", "webApp", "clientModules"]
 
 这是默认启动器的配置片段。四项服务是应用启动时的检查项。[mountDshLoader](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/packages/app-boot/src/DshBoot.ts#L36-L64) 从外部安装中加载官方 Loader，让它能在运行期间创建插件树。`entries()` 依次枚举 ETSC 已挂载的条目和官方 Loader 自己管理的条目。
 
-[Web Profile](https://github.com/shlroland/effect-ts-cordis/blob/9d269984484b32e7c81629bf505bbda6eba0423c/examples/dsh-web/profile/cordis.patch.yml) 把默认预设设为 `minimal`，使用浏览器目录选择器，禁用 PTC 和 HMR。这个示例还关闭了依赖可写 DSH 配置的模型设置面板和引导对话框。聊天窗口里的推理强度菜单仍然可用。
+[Web Profile](https://github.com/shlroland/effect-ts-cordis/blob/main/examples/dsh-web/profile/cordis.patch.yml) 把默认预设设为 `minimal`，使用浏览器目录选择器，禁用 HMR、PTC 和自动电脑操作。自动电脑操作模块会导入 Node PTC 运行时，依赖 Bun 缺少的 API。这个示例还关闭了依赖可写 DSH 配置的模型设置面板和引导对话框。聊天窗口里的推理强度菜单仍然可用。
 
 ## 默认路径怎样验证工具真的执行了？
 

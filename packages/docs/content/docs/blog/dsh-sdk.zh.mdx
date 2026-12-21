@@ -17,7 +17,7 @@ description: 从一条排队消息到跨进程恢复，跟踪 stdio 上的 JSON-
 
 ```sh
 sdk_dir="$(mktemp -d)"
-(cd "$sdk_dir" && bun add --linker hoisted --exact @deepseek-ai/dsh-base@0.2.3-alpha.4 @deepseek-ai/dsh-sdk-app@0.2.3-alpha.4)
+(cd "$sdk_dir" && bun add --linker hoisted --exact @deepseek-ai/dsh-base@0.3.0-rc.4 @deepseek-ai/dsh-sdk-app@0.3.0-rc.4)
 bun test/compat/dsh/sdk-minimal.ts "$sdk_dir/package.json" sdk
 ```
 

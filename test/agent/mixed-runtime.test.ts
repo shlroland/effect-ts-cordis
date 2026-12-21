@@ -1,6 +1,6 @@
 import { AgentLoop, Llm, Model, SessionManager, Tools } from "@etsc/agent-runtime"
 import { boot } from "@etsc/app-boot"
-import { Cordis } from "@etsc/core"
+import { Cordis, Instance } from "@etsc/core"
 import { test } from "bun:test"
 import { Effect, Exit, Schema, Scope } from "effect"
 import { LanguageModel } from "effect/ai"
@@ -11,6 +11,21 @@ import { modelStream } from "./model-stream.ts"
 
 test("TOML mounts DSH and Effect plugins over shared tools and sessions", () => verifyMixedRuntime("toml"))
 test("DSH YAML and its profile patch mount plugins over shared tools and sessions", () => verifyMixedRuntime("dsh"))
+
+test("unloading the DSH session data provider withdraws the mixed manager and its sessions", () =>
+  withMixedRuntimeProfile("toml", (profile) =>
+    Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+      const { launched } = yield* boot(profile)
+      const manager = yield* launched.registry.get(SessionManager)
+      const session = yield* manager.create
+      assert.equal(yield* manager.get(session.id), session)
+
+      const provider = (yield* launched.root.children).find((child) => child.name === "session-data")
+      assert(provider)
+      yield* Instance.dispose(provider)
+      assert.equal((yield* Effect.flip(launched.registry.get(SessionManager)))._tag, "ServiceNotFound")
+      assert.equal(yield* manager.get(session.id), undefined)
+    })))))
 
 test("the DSH pipeline cannot dispatch a replacement registered after a native step admits the call", () =>
   withMixedRuntimeProfile("toml", (profile) =>

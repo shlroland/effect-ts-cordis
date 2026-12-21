@@ -15,7 +15,7 @@ description: 跟踪一次编辑器请求，看看工具状态、回答和取消�
 
 ```sh
 acp_dir="$(mktemp -d)"
-(cd "$acp_dir" && bun add --linker hoisted --exact @deepseek-ai/dsh-base@0.2.3-alpha.4 @deepseek-ai/dsh-acp-app@0.2.3-alpha.4)
+(cd "$acp_dir" && bun add --linker hoisted --exact @deepseek-ai/dsh-base@0.3.0-rc.4 @deepseek-ai/dsh-acp-app@0.3.0-rc.4)
 bun test/compat/dsh/acp.ts "$acp_dir/package.json"
 ```
 

@@ -17,7 +17,7 @@ import { dirname, join } from "node:path"
  */
 
 /** The DSH revision these tests were written against. */
-export const PINNED_COMMIT = "da0d9842537f4ce472691d53ad9467eaa5a0b0a8"
+export const PINNED_COMMIT = "22a53e17f6b4c38096bfa655da76c46f2f9887b3"
 export const NODE_VERSION = "24.22.3"
 export const DSH_SRC = process.env.DSH_SRC ?? "/tmp/dsh-src"
 

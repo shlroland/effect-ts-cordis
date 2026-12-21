@@ -4,7 +4,7 @@ ETSC starts the published `dsh-base` and `dsh-web-app` bundles and manages plugi
 
 ## Native plugin demo
 
-Run this from the repository root with Bun and Node.js 25 (tested with 25.6.1). The launcher uses Node's TypeScript transform flag so DSH can use its official Node PTC runtime. The demo installs both DSH bundles at `0.2.3-alpha.4` in [demo](demo/package.json), independently of the Bun examples below.
+Run this from the repository root with Bun and Node.js 25 (tested with 25.6.1). The launcher uses Node's TypeScript transform flag so DSH can use its official Node PTC runtime. The demo installs both DSH bundles at `0.3.0-rc.4` in [demo](demo/package.json), independently of the Bun examples below.
 
 ```sh
 bun install --frozen-lockfile
@@ -17,9 +17,9 @@ DSH opens its signed login URL in the default browser. For manual startup use `b
 1. In the top bar, select **查看原生插件**. The panel shows the ETSC instance name, ID, status and start time.
 2. Select **运行 Ping**, reload the page and run it again. The server-side count advances on the same instance. Restarting the host creates a fresh counter. Ping needs no model key.
 3. Expand **查看插件源码** to see [Ping.ts](demo/Ping.ts). It uses `Plugin.effect`, `Instance.Current` and an Effect `Ref`. The [Web panel plugin](demo/Runtime.ts) consumes that service, subscribes to DSH's index injection event and registers authenticated routes scoped to its lifetime.
-4. Inspect the four DSH presets and their active plugin instances. These tabs only inspect the configuration. Use DSH's own selector in a new session to switch presets. `cordis` is a DSH preset name. The host stays ETSC.
+4. Inspect the five DSH presets and their active plugin instances. These tabs only inspect the configuration. Use DSH's own selector in a new session to switch presets. `cordis` is a DSH preset name. The host stays ETSC.
 
-[RunDemo.ts](RunDemo.ts) passes the native graph to `bootDsh` through its catalog. The [profile](demo/cordis.patch.yml) retains the DSH AgentLoop and the shipped Standard, PTC, Minimal and Cordis compositions, including platform-specific enablement. Standard is the default. ETSC owns the host profile, so the demo disables DSH HMR and model-settings onboarding and uses the browser directory picker.
+[RunDemo.ts](RunDemo.ts) passes the native graph to `bootDsh` through its catalog. The [profile](demo/cordis.patch.yml) retains the DSH AgentLoop and the shipped Standard, Chat, PTC, Minimal and Cordis compositions, including platform-specific enablement. Standard is the default. The demo keeps Computer Use off by default. ETSC owns the host profile, so the demo disables DSH HMR and model-settings onboarding and uses the browser directory picker.
 
 Set `DEEPSEEK_API_KEY` in the environment or the repository's `.env` for model-backed chat. The browser smoke test uses Chrome, a local model fixture and a temporary workspace. It checks the native plugin across a reload, Standard tools, a real shell result and conversation history.
 
@@ -29,7 +29,7 @@ bun test/compat/dsh/web.ts examples/dsh-web/demo/package.json --demo
 
 ## Run the Minimal preset under Bun
 
-From the repository root, install the pinned bundles in `~/.local/share/etsc/dsh-web` with the same Bun PTY patch as SDK Minimal. Run this block again to upgrade an existing installation to `0.2.3-alpha.4`. The patch lets the official Bash tool start its persistent shell on macOS.
+From the repository root, install the pinned bundles in `~/.local/share/etsc/dsh-web` with the same Bun PTY patch as SDK Minimal. Run this block again to upgrade an existing installation to `0.3.0-rc.4`. The patch lets the official Bash tool start its persistent shell on macOS.
 
 ```sh
 bun install --frozen-lockfile
@@ -47,7 +47,7 @@ bun examples/dsh-web/Run.ts "$HOME/.local/share/etsc/dsh-web/package.json" --no-
 
 Open the signed `dsh web:` URL printed by the launcher. Send a message in the default workspace. Set `DEEPSEEK_BASE_URL` to use a compatible Messages endpoint.
 
-The example uses the official Minimal agent preset and browser directory picker. The profile disables Node-specific PTC and HMR, and omits the model settings panel and onboarding dialog, which depend on writable DSH configuration.
+The example uses the official Minimal agent preset and browser directory picker. The profile disables HMR, Node-specific PTC and the Computer Use modules that import it, and omits the model settings panel and onboarding dialog, which depend on writable DSH configuration.
 
 ## Repeat the browser smoke test
 
@@ -72,7 +72,7 @@ The native profile registers an ETSC-backed AgentFactory with the DSH Agent Regi
 
 The Web plugin registers the ETSC route once. Each turn reads the current DSH selection and uses its model ID for both the request and the saved reply. If DSH has no selection, the plugin uses its configured default model. The DSH provider name stays in the session record.
 
-Use the model menu to change the reasoning effort for the next turn. DeepSeek receives Low, High, and Max as `low`, `high`, and `max`. DSH `0.2.3-alpha.4` only offers Off for a DeepSeek model whose default effort is Off.
+Use the model menu to change the reasoning effort for the next turn. DeepSeek receives Low, High, and Max as `low`, `high`, and `max`. DSH `0.3.0-rc.4` only offers Off for a DeepSeek model whose default effort is Off.
 
 This example supports one text prompt at a time. It uses an empty native tool registry.
 

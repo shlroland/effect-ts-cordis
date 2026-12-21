@@ -325,7 +325,7 @@ interface ToolDefinition {
     readonly schema: { readonly type: "string" }
     readonly render: (args: unknown, value: string) => ReadonlyArray<{ type: "text"; text: string }>
   }
-  readonly execute: (args?: unknown) => Promise<string>
+  readonly execute: (args: unknown, context: { signal: AbortSignal }) => Promise<string>
 }
 
 interface ToolRegistry {
@@ -334,6 +334,7 @@ interface ToolRegistry {
 }
 
 async function verifyScopedTools(host: Host, dir: string, target: "upstream" | "effect") {
+  const { default: SessionData } = await import(join(source, "packages/session/session-data-persisted/src/index.ts"))
   const { default: Projections } = await import(join(source, "packages/session/session-projection/src/index.ts"))
   const { default: SystemPrompt } = await import(join(source, "packages/core/system-prompt/src/index.ts"))
   const { assertSupportedJsonSchema, default: Tools } = await import(join(source, "packages/core/tools/src/index.ts"))
@@ -355,7 +356,7 @@ async function verifyScopedTools(host: Host, dir: string, target: "upstream" | "
     await toolsMount.await()
     assert.equal(host.get("tools"), undefined, "Tools must wait for its injected services")
     if (target === "effect") assert.equal(host.get(EffectTools.key), undefined)
-    for (const component of [Projections, SystemPrompt]) {
+    for (const component of [SessionData, Projections, SystemPrompt]) {
       const mount = host.plugin(component)
       mounts.splice(1, 0, mount)
       await mount.await()
@@ -500,7 +501,10 @@ async function verifyScopedTools(host: Host, dir: string, target: "upstream" | "
         ctx.tools.register(tool("scope-only", "private"))
         assert.equal(tools.get("probe")?.description, "global")
         assert.equal(tools.get("probe", key)?.description, "scoped")
-        assert.equal(await tools.get("scope-only", key)?.execute(), "private")
+        assert.equal(
+          await tools.get("scope-only", key)?.execute({}, { signal: new AbortController().signal }),
+          "private"
+        )
         assert.equal(tools.get("scope-only", {}), undefined)
       } finally {
         await dispose()
@@ -573,6 +577,9 @@ if (target === "upstream" || target === "effect") {
         "@deepseek-ai/schemastery": [join(source, "vendor/schemastery/src/index.ts")],
         "@deepseek-ai/dsh-storage": [join(source, "packages/storage/storage/src/index.ts")],
         "@deepseek-ai/dsh-scope": [join(source, "packages/core/scope/src/index.ts")],
+        "@deepseek-ai/dsh-session-data": [join(source, "packages/core/session-data/src/index.ts")],
+        "@deepseek-ai/dsh-session-store": [join(source, "packages/core/session-store/src/index.ts")],
+        "@deepseek-ai/dsh-session-persistence": [join(source, "packages/session/session-persistence/src/index.ts")],
         "@deepseek-ai/dsh-session": [join(source, "packages/core/session/src/index.ts")],
         "@deepseek-ai/dsh-llm": [join(source, "packages/llm/llm/src/index.ts")],
         "@deepseek-ai/dsh-typert-protocol": [join(source, "packages/typert/protocol/src/index.ts")],

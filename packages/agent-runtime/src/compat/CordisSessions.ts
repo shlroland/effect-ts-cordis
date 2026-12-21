@@ -1,5 +1,5 @@
 import { Plugin } from "@etsc/core"
-import { Effect, Result, Schema, Scope, Semaphore } from "effect"
+import { Effect, Option, Result, Schema, Scope, Semaphore } from "effect"
 import {
   decodeSessionEvent,
   nativeEventRecord,
@@ -73,20 +73,28 @@ interface DshSessionStore {
   readonly list: () => ReadonlyArray<DshSession>
 }
 
+const DshSessionData = Plugin.service("sessionData")<unknown>()
 const DshSessionStore = Plugin.service("sessions")<DshSessionStore>()
 const decodeDshRecordData = Schema.decodeUnknownSync(Schema.Json)
 
 export interface DshSessionsOptions {
-  readonly prepareSession?: (store: DshSessionStore) => DshSession
+  /** Require sessionData on the plugin graph when the adapter needs the provider to construct sessions. */
+  readonly prepareSession?: (store: DshSessionStore, sessionData?: unknown) => DshSession
   readonly appendNativeRecord: (session: DshSession, type: typeof nativeEventRecord, event: SessionEvent) => void
   readonly createUserMessage: (text: string) => Schema.Json
   /** Prepare an unpublished DSH session seeded with records whose seq is strictly below beforeSeq. */
-  readonly prepareFork?: (store: DshSessionStore, source: DshSession, beforeSeq: number) => DshSession
+  readonly prepareFork?: (
+    store: DshSessionStore,
+    source: DshSession,
+    beforeSeq: number,
+    sessionData?: unknown
+  ) => DshSession
 }
 
 export function cordisSessions(options: DshSessionsOptions) {
   return Plugin.effect(SessionManager, function*() {
     const store = yield* DshSessionStore
+    const sessionData = Option.getOrUndefined(yield* Effect.serviceOption(DshSessionData))
     const scope = yield* Effect.scope
     const views = new WeakMap<DshSession, Session>()
     const { prepareFork } = options
@@ -126,7 +134,7 @@ export function cordisSessions(options: DshSessionsOptions) {
                 if (turn === undefined || turn.seq !== turnStartSeq) {
                   throw new Error(`Record ${turnStartSeq} does not start the latest settled turn`)
                 }
-                return prepareFork(store, session, turn.seq)
+                return prepareFork(store, session, turn.seq, sessionData)
               })
             )
             if (result._tag === "None") return yield* new SessionError({ message: "Session has an active turn" })
@@ -171,7 +179,9 @@ export function cordisSessions(options: DshSessionsOptions) {
         ({ detach }) => Effect.sync(detach)
       ).pipe(Effect.map(({ session }) => session), Scope.provide(scope))
     return {
-      create: openSession(() => options.prepareSession === undefined ? store.prepare() : options.prepareSession(store)),
+      create: openSession(() =>
+        options.prepareSession === undefined ? store.prepare() : options.prepareSession(store, sessionData)
+      ),
       resume: (id) =>
         Effect.try({
           try: () => {
