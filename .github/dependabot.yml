@@ -1,0 +1,52 @@
+version: 2
+updates:
+  # Use the root bun.lock for all workspaces, including packages/docs.
+  - package-ecosystem: "bun"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 4
+    commit-message:
+      prefix: "chore(deps)"
+    ignore:
+      # Upgrade DSH manually as one exact RC with its source revision, PTY patch and Zod types.
+      - dependency-name: "@deepseek-ai/dsh-*"
+      - dependency-name: "zod"
+      # Bump the runtime and its types together with packageManager.
+      - dependency-name: "bun"
+      - dependency-name: "@types/bun"
+    groups:
+      effect:
+        patterns: ["effect", "@effect/ai-*", "@effect/platform-*"]
+      typescript:
+        patterns: ["typescript", "@effect/tsgo"]
+      fumadocs:
+        patterns: ["fumadocs-*"]
+      tanstack:
+        patterns: ["@tanstack/*"]
+      react:
+        patterns: ["react", "react-dom", "@types/react", "@types/react-dom"]
+      tailwind:
+        patterns: ["tailwindcss", "@tailwindcss/*"]
+      vite:
+        patterns: ["vite", "@vitejs/*"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

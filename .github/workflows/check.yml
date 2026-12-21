@@ -19,6 +19,17 @@ jobs:
         with:
           persist-credentials: false
 
+      # Older Bun updaters can strip these fields even when frozen install passes.
+      - name: Check Dependabot lockfile metadata
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        run: |
+          for field in libc hasInstallScript; do
+            if ! grep -q "\"$field\"" bun.lock; then
+              echo "::error file=bun.lock::Missing $field metadata. Regenerate with the pinned Bun version per docs/DEPENDENCY-UPGRADES.md."
+              exit 1
+            fi
+          done
+
       - name: Set up Node.js for Wrangler
         uses: actions/setup-node@v7
         with:

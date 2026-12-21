@@ -2,6 +2,16 @@
 
 2026-12-20 · 版本取自工作区清单、[锁文件](../bun.lock)、`bun outdated --recursive` 和 npm 发布标签。候选版本是本次核对的快照，实施前再确认。各项可独立决定。
 
+## 例行更新
+
+[Dependabot 配置](../.github/dependabot.yml)进入默认分支后，每周一北京时间 09:00 检查根 Bun 工作区和 GitHub Actions。Bun 依赖发布满 3 天后才纳入例行更新。两类更新最多分别保留 4 个和 2 个打开的 PR。由维护者检查 [CI](../.github/workflows/check.yml) 结果后合并。
+
+- Effect 运行时和适配器一起更新，TypeScript 和 `@effect/tsgo` 另成一组。审查时确认各库的 Effect peer 最低版本仍符合实际需要。
+- Bun 运行时和 `@types/bun` 手动同步。DSH 需要同步上游源码提交、PTY 补丁及投影层的 Zod 版本。根任务按包名跳过 Zod，也会跳过 MCP 工具的 Zod 例行更新。
+- 工作区外的 DSH 安装目录、Web 示例的 Playwright 和 dprint WASM 插件继续手动检查。更新 Playwright 时同步示例 README 和中英文文档。
+
+**锁文件检查。** 用 Bun 1.4.2 重放 ACP SDK 升级时，锁文件丢失了全部 `libc` 和 `hasInstallScript` 字段，Bun 1.5.0 冻结安装仍能通过。CI 在 Dependabot PR 中检查这两类字段是否仍存在。若检查失败，在 PR 分支从对应的基线提交恢复 `bun.lock`，保留清单改动，用项目指定的 Bun 运行 `bun install --lockfile-only --ignore-scripts`。如果 PR 只改了锁文件，先记下目标版本，再从基线用 `bun update <包名>` 重做更新。核对实际版本和差异后重新运行 CI。
+
 ## 已升级的 Effect 生态
 
 `effect`、`@effect/platform-bun`、`@effect/platform-node-shared` 和 `@effect/ai-openai` 从 4.1.4 升至 4.2.1。升级 Effect 时保留了 `@effect/language-service@0.87.5`，随后在 TypeScript 7 迁移中换成 `@effect/tsgo@0.79.0`。Bun 适配器要求 `effect ^4.2.1`，因此 loader 和 app-boot 同步提高最低版本。其他库保留 `^4.1.4` 的 peer 范围。
