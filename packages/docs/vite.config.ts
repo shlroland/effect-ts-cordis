@@ -32,6 +32,8 @@ export default defineConfig({
       pages: [{ path: "/" }, { path: "/zh" }, { path: "/docs" }, { path: "/zh/docs" }],
       prerender: {
         enabled: true,
+        // Wrangler reloads as generated HTML is written to its assets directory.
+        concurrency: 2,
         filter: (page) => !page.path.startsWith("/api/")
       }
     }),

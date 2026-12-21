@@ -111,9 +111,15 @@ mise exec -- bun install --frozen-lockfile
 - [文档站](../packages/docs/package.json) 的 TanStack Router 从 1.170.46 升至 1.171.0，Start 从 1.169.5 升至 1.170.1。冻结安装和两个子项目的类型检查均通过。重新生成的路由文件与升级前一致。
 - 首次构建仍超过 Nitro 等待 Wrangler 启动的 10 秒上限。仅在隔离副本中临时将上限延长至 45 秒，设置 `BUN_CONFIG_MAX_HTTP_REQUESTS=2` 后构建返回 0。关闭预览进程时仍记录 143。与升级前的本地构建产物相比，100 页的路径、标题、链接目标集合（忽略提交标识）和代码块数量均一致，共 442 个代码块。通过 Miniflare 请求新 Worker 的 `/api/search`，英文 `Quick start` 和中文「快速开始」的首条结果均为对应语言的快速开始页。仓库构建配置未改。
 
-## 后续候选
+## 文档站 Wrangler 和 Nitro（2026-12-21）
 
-Wrangler 4.172.1 → 4.176.0 和 Nitro 3.0.261103-rc → 3.0.261211-rc 建议分开验证，以便定位构建超时。
+- [文档站](../packages/docs/package.json)先将 Wrangler 从 4.172.1 升至 4.176.0，再将 Nitro 从 3.0.261103-rc 升至 3.0.261211-rc。两步均通过冻结安装和文档站类型检查。
+- 在隔离副本中使用 Bun 1.5.0、Node 24 和 `cloudflare_module` 预设。启用 Node 编译缓存，预热本地 Wrangler，使用离线 npm 和 `BUN_CONFIG_MAX_HTTP_REQUESTS=2`。仅升级 Wrangler 时，预览服务在 Nitro 默认的 10 秒内启动，构建返回 0 并生成 100 页。旧版 Nitro 关闭预览进程时仍记录 143。
+- 升级 Nitro 后，首次构建等待端口超时，随后 Wrangler 才报告就绪。相同配置重试成功，生成 100 页。预览进程退出时仍记录 143，构建命令返回 0。未修改 Nitro 的等待上限。
+- 去掉上述本地优化，按 [CI](../.github/workflows/check.yml) 的构建环境在本机复测。TanStack 默认按 CPU 数并发抓取，本机为 12。两次构建都在 Wrangler 重载静态资源时遇到 `ECONNRESET`。将[文档预渲染并发数](../packages/docs/vite.config.ts)限制为 2 后，三次构建中两次生成全部 100 页，另一次在抓取前等待端口超时。并发限制只影响构建期间的页面抓取。
+- 两个版本组合的路由文件均未变化。与升级前的本地产物相比，100 页的路径、标题、链接目标集合（忽略提交标识）和每页代码块数量均一致，共 442 个代码块。两版 Worker 的 Miniflare 搜索测试均通过，中英文首条结果分别为 `/docs/quickstart` 和 `/zh/docs/quickstart`。最终版本的 `wrangler deploy --dry-run` 通过，未部署。
+
+## 后续候选
 
 | 依赖       | 本次核对的版本             | 验证重点                                                                                   |
 | ---------- | -------------------------- | ------------------------------------------------------------------------------------------ |
